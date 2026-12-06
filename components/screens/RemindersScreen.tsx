@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../../lib/theme';
 import { Reminder } from '../../lib/types';
@@ -68,6 +68,17 @@ export function RemindersScreen({
 
           <ReminderInput onCreate={() => {}} onNaturalCreate={onNaturalCreate} />
 
+          <View style={styles.permNote}>
+            <Ionicons name="information-circle-outline" size={13} color={theme.colors.textDim} />
+            <Text style={styles.permNoteText}>
+              Bildirim izni kapalıysa hatırlatıcı sessiz kalır. Android 14'te "Alarms & reminders"
+              izni verilmezse uygulama kapalıyken birkaç dakika gecikebilir.
+            </Text>
+            <Pressable onPress={onOpenSettings} accessibilityRole="button" accessibilityLabel="İzin ayarları">
+              <Text style={styles.permNoteLink}>Düzelt</Text>
+            </Pressable>
+          </View>
+
           <View style={styles.filterRow}>
             <Segmented
               options={[
@@ -124,6 +135,19 @@ const styles = StyleSheet.create({
   summaryLabel: { ...theme.type.caption, fontSize: 10.5, color: theme.colors.textDim },
   divider: { width: 1, height: 26, backgroundColor: theme.colors.border },
   summarySpacer: { flex: 1 },
+  permNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: theme.radii.md,
+    backgroundColor: 'rgba(255,255,255,0.025)',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  permNoteText: { ...theme.type.caption, fontSize: 10, color: theme.colors.textDim, flex: 1, lineHeight: 14 },
+  permNoteLink: { ...theme.type.label, fontSize: 10.5, color: theme.colors.primary },
   filterRow: { marginTop: 2 },
   toolsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2 },
   toolsText: { ...theme.type.overline, fontSize: 10, color: theme.colors.textDim, textTransform: 'uppercase' },

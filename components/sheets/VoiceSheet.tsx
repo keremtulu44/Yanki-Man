@@ -3,15 +3,25 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../../lib/theme';
 import { Sheet } from '../ui/Sheet';
-import { Card, Pill, SectionTitle, Segmented } from '../ui/kit';
+import { Card, Pill, SectionTitle, Segmented, Toggle } from '../ui/kit';
 import { Prefs } from '../../lib/settings';
 import { getTurkishVoices, speakSample, stopSpeaking, VoiceOption } from '../../lib/tts';
 import { tap as hapticTap } from '../../lib/haptics';
+import { openTtsInstallScreen } from '../../lib/permissions';
 
+/**
+ * Ses sayfası.
+ *
+ * Şikâyet: "sesli okuma kadın ve kötü."
+ * Android'de Türkçe TTS'in doğal seçenekleri: Google konuşma sentezi →
+ * Ayarlar → Metin okuma → Türkçe (Türkiye) sesleri. Erkek ses çoğu cihazda
+ * yok/sınırlı; "network" (çevrimiçi) sesler cihazdaki sentetik sesten çok daha
+ * doğal. Bu sayfa: önce otomatik en doğal seçim, sonra liste + örnek + perde.
+ */
 const PITCHES = [
-  { id: '1', label: 'Doğal', value: 1.0 },
-  { id: '0.9', label: 'Derin', value: 0.9 },
-  { id: '0.75', label: 'Çok derin', value: 0.75 },
+  { id: '1.06', label: 'Doğal', value: 1.06 },
+  { id: '0.98', label: 'Sıcak', value: 0.98 },
+  { id: '0.88', label: 'Tok', value: 0.88 },
 ];
 
 export function VoiceSheet({
@@ -27,6 +37,7 @@ export function VoiceSheet({
 }) {
   const [voices, setVoices] = useState<VoiceOption[] | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
 
   const load = useCallback(async () => {
     setVoices(null);
@@ -43,8 +54,11 @@ export function VoiceSheet({
     async (id: string | null) => {
       hapticTap();
       setPreviewing(id ?? 'auto');
-      await speakSample(id, prefs.pitch);
-      setPreviewing(null);
+      try {
+        await speakSample(id, prefs.pitch);
+      } finally {
+        setPreviewing(null);
+      }
     },
     [prefs.pitch]
   );
@@ -52,27 +66,42 @@ export function VoiceSheet({
   const select = useCallback(
     (id: string | null) => {
       hapticTap();
-      onChangePrefs({ voiceId: id });
+      onChangePrefs({ voiceId: id, naturalVoice: id === null });
     },
     [onChangePrefs]
   );
 
-  const currentPitch = String(prefs.pitch ?? 0.9);
+  const currentPitch = String(prefs.pitch ?? 0.98);
+  // İlk ekranda yalnızca en iyi 5 sesi göster; "tümünü göster" ile hepsi.
+  const visibleVoices = voices ? (showAll ? voices : voices.slice(0, 5)) : [];
 
   return (
     <Sheet visible={visible} onClose={onClose} title="Ses" subtitle="Cihazındaki Türkçe sesler · örnek dinleyip seç">
       <Card style={{ gap: 10 }}>
-        <SectionTitle title="Ses tonu" icon="options-outline" />
+        <SectionTitle title="Okuma" icon="volume-medium-outline" />
+        <Toggle
+          value={prefs.tts}
+          onChange={(v) => onChangePrefs({ tts: v })}
+          label="Yanıtları sesli oku"
+          hint="Kulaklıkta yanıtı doğrudan duyarsın"
+        />
+        <Toggle
+          value={prefs.naturalVoice}
+          onChange={(v) => onChangePrefs({ naturalVoice: v })}
+          label="En doğal sesi kendim seç"
+          hint="Çevrimiçi ses varsa onu, yoksa yüksek kaliteyi kullanır"
+        />
         <Segmented
           options={PITCHES.map((p) => ({ id: p.id, label: p.label }))}
-          value={PITCHES.some((p) => p.id === currentPitch) ? currentPitch : '0.9'}
+          value={PITCHES.some((p) => p.id === currentPitch) ? currentPitch : '0.98'}
           onChange={(id) => {
             const p = PITCHES.find((x) => x.id === id);
             if (p) onChangePrefs({ pitch: p.value });
           }}
         />
         <Text style={styles.hint}>
-          Düşük perde daha tok ve daha az “robot” durur. Hız Ayarlar’daki değerle aynı kalır.
+          Perde yükseldikçe daha aydınlık; "Tok" daha derin durur. Robotlaşma genellikle cihazdaki
+          sesin kalitesinden gelir — aşağıdaki listeden farklı bir ses dene.
         </Text>
       </Card>
 
@@ -80,11 +109,7 @@ export function VoiceSheet({
         <SectionTitle
           title="Sesler"
           icon="mic-outline"
-          right={
-            voices && voices.length > 0 ? (
-              <Pill size="sm" tone="neutral" label={`${voices.length} ses`} />
-            ) : undefined
-          }
+          right={voices && voices.length > 0 ? <Pill size="sm" tone="neutral" label={`${voices.length} ses`} /> : undefined}
         />
 
         {voices === null ? (
@@ -93,31 +118,36 @@ export function VoiceSheet({
             <Text style={styles.hint}>Sesler okunuyor…</Text>
           </View>
         ) : voices.length === 0 ? (
-          <View style={{ gap: 6 }}>
+          <View style={{ gap: 8 }}>
             <Text style={styles.empty}>Cihazda Türkçe ses bulunamadı.</Text>
             <Text style={styles.hint}>
-              Google uygulaması → Ayarlar → Ses ve konuşma → Konuşma hizmeti → Ayarlar → Türkçe ses
-              verisini indir. Sonra bu sayfayı yeniden aç.
+              Bu durumda Yankı cihazın varsayılan sesiyle okur. Daha iyi bir ses için Türkçe
+              konuşma sentezi paketini indirmen gerekir.
             </Text>
+            <Pressable onPress={() => openTtsInstallScreen()} style={styles.installBtn} accessibilityRole="button">
+              <Ionicons name="download-outline" size={14} color={theme.colors.textOnPrimary} />
+              <Text style={styles.installText}>Dil paketi ayarlarını aç</Text>
+            </Pressable>
           </View>
         ) : (
           <>
             <Row
-              title="Otomatik"
-              subtitle="En uygun Türkçe sesi Yankı seçer"
+              title="Otomatik (önerilen)"
+              subtitle="Yankı en doğal sesi seçer"
               selected={!prefs.voiceId}
               previewing={previewing === 'auto'}
               onPress={() => select(null)}
               onPreview={() => preview(null)}
+              badge={prefs.naturalVoice ? 'akıllı' : undefined}
             />
-            {voices.map((v) => (
+            {visibleVoices.map((v) => (
               <Row
                 key={v.id}
                 title={v.name}
                 subtitle={[
-                  v.gender !== 'bilinmiyor' ? v.gender : 'türkçe',
+                  v.gender !== 'bilinmiyor' ? v.gender : 'Türkçe',
                   /enhanced|high/i.test(v.quality || '') ? 'yüksek kalite' : null,
-                  /network|cloud/i.test(v.id) ? 'çevrimiçi' : 'çevrimdışı',
+                  v.network ? 'çevrimiçi · daha doğal' : 'çevrimdışı',
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -125,15 +155,22 @@ export function VoiceSheet({
                 previewing={previewing === v.id}
                 onPress={() => select(v.id)}
                 onPreview={() => preview(v.id)}
+                badge={v.network ? 'doğal' : undefined}
               />
             ))}
+            {!showAll && voices.length > 5 ? (
+              <Pressable onPress={() => setShowAll(true)} style={styles.moreBtn} accessibilityRole="button">
+                <Text style={styles.moreText}>Tümünü göster ({voices.length})</Text>
+                <Ionicons name="chevron-down" size={13} color={theme.colors.primary} />
+              </Pressable>
+            ) : null}
           </>
         )}
       </Card>
 
       <Text style={styles.footnote}>
-        Not: ses kalitesi telefonun konuşma sentezi motoruna bağlıdır. Samsung / Xiaomi cihazlarda
-        Google Konuşma Sentezi’ni varsayılan yapmak genelde en doğal sonucu verir.
+        Ses kalitesi telefonun konuşma sentezi motoruna bağlı. Samsung / Xiaomi'de
+        Ayarlar → Ses → Konuşma hizmeti → Google seçmek genelde en doğal sonucu verir.
       </Text>
     </Sheet>
   );
@@ -146,6 +183,7 @@ function Row({
   previewing,
   onPress,
   onPreview,
+  badge,
 }: {
   title: string;
   subtitle: string;
@@ -153,6 +191,7 @@ function Row({
   previewing: boolean;
   onPress: () => void;
   onPreview: () => void;
+  badge?: string;
 }) {
   return (
     <Pressable
@@ -168,9 +207,16 @@ function Row({
         color={selected ? theme.colors.primary : theme.colors.textDim}
       />
       <View style={{ flex: 1, gap: 1 }}>
-        <Text style={styles.rowTitle} numberOfLines={1}>
-          {title}
-        </Text>
+        <View style={styles.titleRow}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {title}
+          </Text>
+          {badge ? (
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>{badge}</Text>
+            </View>
+          ) : null}
+        </View>
         <Text style={styles.rowSub} numberOfLines={1}>
           {subtitle}
         </Text>
@@ -198,6 +244,16 @@ const styles = StyleSheet.create({
   },
   loading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 },
   empty: { ...theme.type.bodySm, color: theme.colors.text, fontWeight: '600' },
+  installBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: theme.radii.md,
+    backgroundColor: theme.colors.primary,
+  },
+  installText: { ...theme.type.label, fontSize: 12, color: theme.colors.textOnPrimary },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -211,8 +267,18 @@ const styles = StyleSheet.create({
     minHeight: 48,
   },
   rowActive: { borderColor: 'rgba(53,224,191,0.35)', backgroundColor: theme.colors.primaryGlow },
-  rowTitle: { ...theme.type.bodySm, color: theme.colors.text, fontSize: 13, fontWeight: '600' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  rowTitle: { ...theme.type.bodySm, color: theme.colors.text, fontSize: 13, fontWeight: '600', flexShrink: 1 },
   rowSub: { ...theme.type.caption, color: theme.colors.textDim, fontSize: 10.5 },
+  badge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    backgroundColor: 'rgba(240,180,120,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(240,180,120,0.32)',
+  },
+  badgeText: { fontSize: 8.5, fontFamily: theme.fonts.bold, color: theme.colors.accent },
   play: {
     width: 34,
     height: 34,
@@ -223,4 +289,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
+  moreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 9,
+    borderRadius: theme.radii.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+  },
+  moreText: { ...theme.type.label, fontSize: 11.5, color: theme.colors.primary },
 });

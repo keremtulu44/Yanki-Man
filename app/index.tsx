@@ -30,6 +30,7 @@ import { SettingsSheet } from '../components/sheets/SettingsSheet';
 import { VoiceSheet } from '../components/sheets/VoiceSheet';
 import { RoutineSheet } from '../components/sheets/RoutineSheet';
 import { VoiceOverlay } from '../components/VoiceOverlay';
+import { Onboarding } from '../components/Onboarding';
 import { useToast } from '../components/ui/Toast';
 
 import { theme } from '../lib/theme';
@@ -176,6 +177,8 @@ export default function Home() {
   const [voiceSheet, setVoiceSheet] = useState(false);
   const [routineSheet, setRoutineSheet] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [onboardVoice, setOnboardVoice] = useState(false);
 
   const modeRef = useRef<AppMode>('idle');
   const partialRef = useRef('');
@@ -260,6 +263,7 @@ export default function Home() {
       if (!mounted) return;
       setPrefs(p);
       setHapticsEnabled(p.haptics);
+      if (!p.onboarded) setShowOnboarding(true);
     })();
 
     loadHistory();
@@ -268,7 +272,8 @@ export default function Home() {
     loadObserver();
     loadUsage();
     loadTelegram();
-    requestNotificationPermissions().catch(() => {});
+    // Bildirim izni artık ilk açılışta (Onboarding) ve hatırlatıcı kurulunca isteniyor.
+    // Burada kibarca sadece kanalları hazırlıyoruz (izin istemeden).
     ensureDefaultRoutines().then(loadObserver).catch(() => {});
 
     const unsubNotif = subscribeNotifications(setNotifications);
@@ -354,18 +359,26 @@ export default function Home() {
   const speakReply = useCallback(
     async (text: string) => {
       if (!prefs?.tts) return;
+      const clean = toSpeech(text);
+      if (!clean.trim()) return;
       const token = ++speechTokenRef.current;
       try {
-        await speak(toSpeech(text), {
+        await speak(clean, {
           language: 'tr-TR',
           rate: prefs.rate,
           pitch: prefs.pitch,
-          preferVoiceId: prefs.voiceId,
+          preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId,
+          onError: (err) => {
+            // Ses motoru çöktüğünde uygulama çökmeden kullanıcıya yolu göster.
+            toast(err, 'error');
+          },
         });
-      } catch {}
+      } catch (e: any) {
+        toast(e?.message || 'Ses okunamadı', 'error');
+      }
       if (token === speechTokenRef.current) setMode('idle');
     },
-    [prefs?.tts, prefs?.rate, prefs?.pitch, prefs?.voiceId]
+    [prefs?.tts, prefs?.rate, prefs?.pitch, prefs?.voiceId, prefs?.naturalVoice, toast]
   );
 
   /* ---------------------------------------------------------------- gönder --- */
@@ -618,6 +631,11 @@ export default function Home() {
       return;
     }
     hapticPress();
+    // TTS konuşurken mikrofonu açmak bazı cihazlarda tanıyıcıyı çökertiyor.
+    // Önce sesi kes, kısa bir nefes bırak, sonra dinle.
+    try {
+      await stopSpeaking();
+    } catch {}
     setPartialRef('');
     setMode('listening');
     setVoiceOpen(true);
@@ -644,7 +662,8 @@ export default function Home() {
           },
           onEnd: () => {
             if (modeRef.current === 'listening') {
-              setVoiceOpen(false);
+              // Sonuç gelmeden tanıma bittiyse: kullanıcının yazdığı kısmi metni
+              // çöpe atma — gönderme ekranında düzenleyebilsin.
               setMode('idle');
             }
           },
@@ -963,6 +982,21 @@ export default function Home() {
     );
   }
 
+  if (showOnboarding) {
+    return (
+      <Onboarding
+        onDone={async () => {
+          setShowOnboarding(false);
+          await updatePrefs({ onboarded: true });
+        }}
+        onVoiceSetup={() => {
+          // Karşılama içinden ses ayarı: sheet'i aç, kapanınca karşılamaya dön
+          setOnboardVoice(true);
+        }}
+      />
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.glowTop} pointerEvents="none" />
@@ -970,6 +1004,7 @@ export default function Home() {
 
       <AppHeader
         title={title}
+        listening={mode === 'listening'}
         onBack={screen === 'extras' ? () => setScreen('chat') : undefined}
         online={online}
         modelLabel={modelLabel}
@@ -1148,16 +1183,19 @@ export default function Home() {
       <RoutineSheet visible={routineSheet} onClose={() => setRoutineSheet(false)} onCreate={createRoutine} />
       {prefs ? (
         <VoiceSheet
-          visible={voiceSheet}
-          onClose={() => setVoiceSheet(false)}
+          visible={voiceSheet || onboardVoice}
+          onClose={() => {
+            setVoiceSheet(false);
+            setOnboardVoice(false);
+          }}
           prefs={prefs}
           onChangePrefs={(patch) => updatePrefs(patch)}
         />
       ) : null}
 
       <VoiceOverlay
-        visible={voiceOpen}
-        state={mode === 'thinking' ? 'thinking' : mode === 'speaking' ? 'speaking' : 'listening'}
+        visible={voiceOpen && mode === 'listening'}
+        state="listening"
         transcript={partialText}
         onCancel={stopVoice}
         onStop={stopSpeakingNow}

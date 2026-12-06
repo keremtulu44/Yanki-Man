@@ -39,7 +39,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       Animated.timing(opacity, { toValue: 0, duration: 200, useNativeDriver: true }).start(({ finished }) => {
         if (finished) setToast(null);
       });
-    }, 2800);
+    }, 3600);
   }, [opacity, translate]);
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -86,17 +86,17 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 96,
     alignItems: 'center',
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
   },
   toast: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    maxWidth: 460,
-    paddingVertical: 11,
+    maxWidth: 470,
+    paddingVertical: 12,
     paddingHorizontal: 14,
-    borderRadius: 14,
-    backgroundColor: '#1C2321',
+    borderRadius: 16,
+    backgroundColor: '#1E2624',
     borderWidth: 1,
     borderColor: theme.colors.borderLight,
     ...theme.shadow.soft,

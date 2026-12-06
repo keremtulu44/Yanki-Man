@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from '../../lib/theme';
 import { AppMode, Message } from '../../lib/types';
 import { ChatBubble } from '../ChatBubble';
@@ -113,12 +114,27 @@ export function ChatScreen({
 
       {empty ? (
         <View style={styles.hero}>
-          <Orb state={mode} size={196} onPress={onMic} accessibilityLabel="Dokun ve konuş" />
+          <LinearGradient
+            colors={[...theme.gradients.header]}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={styles.heroGlow}
+            pointerEvents="none"
+          />
+          <View style={styles.heroBadge}>
+            <View style={styles.heroBadgeDot} />
+            <Text style={styles.heroBadgeText}>GECE RADYOSU · HAZIR</Text>
+          </View>
+          <Orb state={mode} size={188} onPress={onMic} accessibilityLabel="Dokun ve konuş" />
           <View style={styles.heroText}>
             <Text style={styles.heroGreeting}>{greeting()}</Text>
-            <Text style={styles.heroSub}>Dokun ve konuş, ya da yaz. Yankı güncel sorularda kendi karar verir.</Text>
+            <Text style={styles.heroSub}>
+              {mode === 'listening'
+                ? 'Seni dinliyorum — konuşmayı bitirince kendim gönderirim.'
+                : 'Dokun ve konuş, ya da yaz. Yankı güncel sorularda kendi karar verir.'}
+            </Text>
           </View>
-          <Waveform active={mode !== 'idle'} height={26} />
+          <Waveform active={mode !== 'idle'} height={26} color={mode === 'speaking' ? theme.colors.accent : theme.colors.primary} />
           <View style={styles.suggestions}>
             {SUGGESTIONS.map((s) => (
               <Pressable
@@ -239,7 +255,22 @@ const styles = StyleSheet.create({
   },
   searchInput: { flex: 1, ...theme.type.bodySm, color: theme.colors.text, paddingVertical: 0 },
   listContent: { paddingVertical: 10, paddingBottom: 16 },
-  hero: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 22, gap: 14 },
+  hero: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 22, gap: 13, overflow: 'hidden' },
+  heroGlow: { position: 'absolute', top: 0, left: 0, right: 0, height: 420 },
+  heroBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(53,224,191,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(53,224,191,0.18)',
+    marginBottom: 2,
+  },
+  heroBadgeDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: theme.colors.primary },
+  heroBadgeText: { ...theme.type.overline, fontSize: 9.5, letterSpacing: 1.3, color: theme.colors.primary },
   heroText: { alignItems: 'center', gap: 6, marginTop: -6 },
   heroGreeting: { ...theme.type.h1, color: theme.colors.text },
   heroSub: { ...theme.type.bodySm, color: theme.colors.textMuted, textAlign: 'center', maxWidth: 300 },

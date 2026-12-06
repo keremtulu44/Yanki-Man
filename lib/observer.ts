@@ -7,6 +7,7 @@ import { getWatchlist, saveWatchItem, updateWatchAfterCheck, saveObservationLog,
 import { chatWithYanki } from './apiwrapper';
 import * as Notifications from 'expo-notifications';
 import { speak } from './tts';
+import { loadPrefs } from './settings';
 import { sendTelegramMessage, isTelegramConfigured } from './telegram';
 
 export function parseWatchCommand(input:string): Partial<WatchItem>|null{
@@ -108,11 +109,14 @@ export async function checkWatchItem(item:WatchItem):Promise<ObservationLog>{
   if(changed){
     try{
       await Notifications.scheduleNotificationAsync({
-        content:{ title:`👁️ ${item.query}`, body: summary, sound:'default', data:{watchId:item.id} },
+        content:{ title:`👁️ ${item.query}`, body: summary, sound:'default', data:{watchId:item.id}, channelId:'yanki-alerts' } as any,
         trigger: null as any,
       });
     }catch{}
-    try{ await speak(`${item.query} takipte değişiklik: ${summary}`, {language:'tr-TR', rate:1.1}); }catch{}
+    try{
+      const prefs = await loadPrefs();
+      if (prefs.tts) await speak(`${item.query} takipte değişiklik: ${summary}`, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId });
+    }catch{}
     try{
       if(await isTelegramConfigured()) await sendTelegramMessage(`👁️ Gözlemci: *${item.query}*\n${summary}\n\nYeni: ${newValue.slice(0,300)}`);
     }catch{}

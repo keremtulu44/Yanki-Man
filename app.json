@@ -2,7 +2,7 @@
   "expo": {
     "name": "Yankı",
     "slug": "yanki",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "yanki",
@@ -18,14 +18,19 @@
     ],
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.yanki.app"
+      "bundleIdentifier": "com.yanki.app",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Mikrofon izni, konuşmanızı Yankı'ya iletmek için gerekli.",
+        "NSSpeechRecognitionUsageDescription": "Konuşma tanıma, söylediklerinizi metne çevirmek için kullanılır."
+      }
     },
     "android": {
       "package": "com.yanki.app",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#08090A"
+        "backgroundColor": "#0A1412",
+        "monochromeImage": "./assets/notification-icon.png"
       },
       "edgeToEdgeEnabled": false,
       "softwareKeyboardLayoutMode": "resize",
@@ -36,8 +41,11 @@
         "android.permission.WAKE_LOCK",
         "android.permission.VIBRATE",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.USE_EXACT_ALARM",
         "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.RECEIVE_BOOT_COMPLETED"
+      ],
+      "blockedPermissions": [
+        "android.permission.USE_EXACT_ALARM",
         "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
       ]
     },
@@ -46,7 +54,12 @@
         "expo-font",
         {
           "fonts": [
-            "./assets/fonts/ionicons.ttf"
+            "./assets/fonts/ionicons.ttf",
+            "./assets/fonts/Manrope_400Regular.ttf",
+            "./assets/fonts/Manrope_500Medium.ttf",
+            "./assets/fonts/Manrope_600SemiBold.ttf",
+            "./assets/fonts/Manrope_700Bold.ttf",
+            "./assets/fonts/Manrope_800ExtraBold.ttf"
           ]
         }
       ],
@@ -55,8 +68,17 @@
       [
         "expo-notifications",
         {
-          "icon": "./assets/icon.png",
+          "icon": "./assets/notification-icon.png",
           "color": "#35E0BF"
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "backgroundColor": "#08090A"
         }
       ],
       [
@@ -75,7 +97,12 @@
         "expo-speech-recognition",
         {
           "microphonePermission": "Mikrofon izni, konuşmanızı Yankı'ya iletmek için gerekli.",
-          "speechRecognitionPermission": "Konuşma tanıma, söylediklerinizi metne çevirmek için kullanılır."
+          "speechRecognitionPermission": "Konuşma tanıma, söylediklerinizi metne çevirmek için kullanılır.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as",
+            "com.samsung.android.bixby.agent"
+          ]
         }
       ]
     ],

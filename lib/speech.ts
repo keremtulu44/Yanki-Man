@@ -5,7 +5,14 @@
  * Eski @react-native-voice/voice paketi Android 14+ / RN 0.76'da yerel çökme
  * ürettiği için kaldırıldı; bu modül Expo ile uyumlu ve bakımlı.
  *
- * Arayüz eskisiyle aynı: startListening / stopListening / cancelListening.
+ * Çökme korumaları (v1.2):
+ *  • Çifte `start()` engellenir (ikinci çağrı native tarafta çöker).
+ *  • Her oturumda yalnızca BİR final sonuç işlenir; `end` gelmezse bekçi
+ *    zaman aşımı oturumu kapatır (arayüz "dinliyorum"da asılı kalmaz).
+ *  • TTS konuşurken mikrofon açılmaz (audio focus çakışması bazı cihazlarda
+ *    tanıyıcıyı çökertiyor) — çağıran taraf `stopSpeaking()` çağırır, burada
+ *    da son bir güvence olarak `abort` edilir.
+ *  • Tanıma servisi yok / dil paketi yok → Türkçe, eyleme dönük mesaj.
  */
 import {
   ExpoSpeechRecognitionModule as SR,
@@ -15,6 +22,7 @@ import {
 } from 'expo-speech-recognition';
 
 export type SpeechState = 'idle' | 'listening' | 'processing';
+
 export type SpeechCallbacks = {
   onStart?: () => void;
   onEnd?: () => void;
@@ -24,13 +32,50 @@ export type SpeechCallbacks = {
   onVolume?: (vol: number) => void;
 };
 
+/** Dinleme üst sınırı: takılan tanıyıcıyı kapat (ms) */
+const LISTEN_TIMEOUT = 20_000;
+/** Son kısmi sonuçtan sonra sessizlik: otomatik bitir (ms) */
+const SILENCE_TIMEOUT = 2_600;
+
 let bound = false;
 let sessionActive = false;
 let currentCallbacks: SpeechCallbacks | null = null;
 const subscriptions: { remove: () => void }[] = [];
+let hardTimer: ReturnType<typeof setTimeout> | null = null;
+let silenceTimer: ReturnType<typeof setTimeout> | null = null;
 
 function live() {
   return sessionActive ? currentCallbacks : null;
+}
+
+function clearTimers() {
+  if (hardTimer) clearTimeout(hardTimer);
+  if (silenceTimer) clearTimeout(silenceTimer);
+  hardTimer = null;
+  silenceTimer = null;
+}
+
+/** Oturumu güvenli kapat: tek sefer çağrılır. */
+function finishSession(reason: 'end' | 'error' | 'cancel', errorMessage?: string) {
+  const cb = currentCallbacks;
+  const wasActive = sessionActive;
+  sessionActive = false;
+  clearTimers();
+  if (!wasActive || !cb) return;
+  if (reason === 'end') cb.onEnd?.();
+  if (reason === 'error' && errorMessage) cb.onError?.(errorMessage);
+}
+
+function armSilenceTimer() {
+  if (silenceTimer) clearTimeout(silenceTimer);
+  silenceTimer = setTimeout(() => {
+    // Kullanıcı konuşmayı bitirdi ama final sonuç gelmedi: durdur.
+    if (sessionActive) {
+      try {
+        SR.stop();
+      } catch {}
+    }
+  }, SILENCE_TIMEOUT);
 }
 
 function bind() {
@@ -40,6 +85,20 @@ function bind() {
   subscriptions.push(
     addSpeechRecognitionListener('start', () => {
       live()?.onStart?.();
+      if (hardTimer) clearTimeout(hardTimer);
+      hardTimer = setTimeout(() => {
+        if (sessionActive) {
+          try {
+            SR.stop();
+          } catch {}
+        }
+      }, LISTEN_TIMEOUT);
+    })
+  );
+
+  subscriptions.push(
+    addSpeechRecognitionListener('speechstart', () => {
+      armSilenceTimer();
     })
   );
 
@@ -50,11 +109,20 @@ function bind() {
       const transcript = event.results?.[0]?.transcript?.trim();
       if (!transcript) return;
       if (event.isFinal) {
-        sessionActive = false; // tek final sonuç: çift gönderimi engelle
+        // Tek final sonuç: çift gönderimi engelle
+        sessionActive = false;
+        clearTimers();
         cb.onResult?.(transcript);
       } else {
         cb.onPartial?.(transcript);
+        armSilenceTimer();
       }
+    })
+  );
+
+  subscriptions.push(
+    addSpeechRecognitionListener('nomatch', () => {
+      // Sessizlik / anlaşılamayan ses: hata saymayız, oturum sonu gelir.
     })
   );
 
@@ -62,24 +130,27 @@ function bind() {
     addSpeechRecognitionListener('error', (event) => {
       const cb = live();
       if (!cb) return;
-      sessionActive = false;
-      if (event.error === 'aborted') return; // kullanıcı iptal etti, sessiz geç
-      cb.onError?.(friendlyError(event.error, event.message));
+      const code = String(event.error || '');
+      if (code === 'aborted' || code === 'no-speech' || code === 'speech-timeout') {
+        // Kullanıcı iptal etti / ses yok: sessizce bitir
+        finishSession('cancel');
+        cb.onEnd?.();
+        return;
+      }
+      finishSession('error', friendlyError(code, event.message));
     })
   );
 
   subscriptions.push(
     addSpeechRecognitionListener('end', () => {
-      const cb = live();
-      if (!cb) return;
-      cb.onEnd?.();
+      finishSession('end');
     })
   );
 
   subscriptions.push(
     addSpeechRecognitionListener('volumechange', (event) => {
       const v = typeof event?.value === 'number' ? event.value : 0;
-      // -2..10 aralığını 0..1'e indir
+      // SDK belgesi: -2..10 → 0..1 (konuşma anında 0'a yakın olabilir)
       live()?.onVolume?.(Math.max(0, Math.min(1, (v + 2) / 12)));
     })
   );
@@ -102,11 +173,16 @@ function friendlyError(code: string, message?: string): string {
       return 'Konuşma tanıma servisi kapalı. Google uygulaması → Ses → Konuşma tanıma.';
     case 'audio-capture':
       return 'Mikrofon başka bir uygulama tarafından kullanılıyor.';
+    case 'client':
+      return 'Tanıma istemcisi hata verdi. Uygulamayı yeniden başlat.';
+    case 'insufficient-resources':
+      return 'Cihazda konuşma tanıma için yeterli kaynak yok. Biraz sonra tekrar dene.';
     default:
       return message || 'Konuşma tanıma hatası. Tekrar dene.';
   }
 }
 
+/** Mikrofon + konuşma tanıma izinlerini ister (tek yerden). */
 export async function ensureMicPermission(): Promise<boolean> {
   try {
     const perm = await SR.getPermissionsAsync();
@@ -119,63 +195,23 @@ export async function ensureMicPermission(): Promise<boolean> {
   }
 }
 
-export async function startListening(callbacks: SpeechCallbacks, locale: string = 'tr-TR') {
-  bind();
-  currentCallbacks = callbacks;
-  sessionActive = true;
-
-  if (!isRecognitionAvailable()) {
-    sessionActive = false;
-    const msg = 'Bu cihazda konuşma tanıma yok. Google uygulamasını güncelle.';
-    callbacks.onError?.(msg);
-    throw new Error(msg);
-  }
-
-  const micOk = await ensureMicPermission();
-  if (!micOk) {
-    sessionActive = false;
-    const msg = 'Mikrofon izni verilmedi. Ayarlar → Uygulamalar → Yankı → İzinler.';
-    callbacks.onError?.(msg);
-    throw new Error(msg);
-  }
-
-  try {
-    SR.start({
-      lang: locale,
-      interimResults: true,
-      continuous: false,
-      maxAlternatives: 1,
-      addsPunctuation: true,
-      requiresOnDeviceRecognition: false,
-      volumeChangeEventOptions: { enabled: true, intervalMillis: 120 },
-    });
-  } catch (e: any) {
-    sessionActive = false;
-    const msg = e?.message || 'Mikrofon başlatılamadı';
-    callbacks.onError?.(msg);
-    throw e;
-  }
-}
-
-export async function stopListening() {
-  // stop(): tanıyıcıyı durdurur ve varsa final sonucu teslim eder.
-  try {
-    SR.stop();
-  } catch {}
-}
-
-export async function cancelListening() {
-  sessionActive = false;
-  try {
-    SR.abort();
-  } catch {}
-}
-
+/** Tanıma bu cihazda gerçekten kullanılabilir mi? (servis + dil paketi) */
 export async function isSpeechAvailable(): Promise<boolean> {
   try {
     return !!isRecognitionAvailable();
   } catch {
     return false;
+  }
+}
+
+export async function hasTurkishRecognition(): Promise<boolean> {
+  try {
+    const res = await getSupportedLocales({ androidRecognitionServicePackage: undefined } as any);
+    const locales = res?.locales ?? [];
+    if (!locales.length) return true; // bilgi yok → denemeyi engelleme
+    return locales.some((l: string) => l.toLowerCase().startsWith('tr'));
+  } catch {
+    return true;
   }
 }
 
@@ -188,7 +224,87 @@ export async function getAvailableLocales(): Promise<string[]> {
   }
 }
 
+export function isListening(): boolean {
+  return sessionActive;
+}
+
+export async function startListening(callbacks: SpeechCallbacks, locale: string = 'tr-TR') {
+  // Önceki oturum takılı kaldıysa temizle
+  if (sessionActive) {
+    cancelListening();
+  }
+  bind();
+  currentCallbacks = callbacks;
+
+  if (!isRecognitionAvailable()) {
+    callbacks.onError?.('Bu cihazda konuşma tanıma yok. Google uygulamasını güncelle.');
+    throw new Error('Tanıma yok');
+  }
+
+  const micOk = await ensureMicPermission();
+  if (!micOk) {
+    const msg = 'Mikrofon izni verilmedi. Ayarlar → Uygulamalar → Yankı → İzinler.';
+    callbacks.onError?.(msg);
+    throw new Error(msg);
+  }
+
+  try {
+    sessionActive = true;
+    await SR.start({
+      lang: locale,
+      interimResults: true,
+      continuous: false,
+      maxAlternatives: 1,
+      // Noktalama: yazıya dökerken cümle bitişi ekler (Android 13+ yararlanır)
+      addsPunctuation: true,
+      // Çevrimdışı model varsa kullan; yoksa motora bırak (internet)
+      requiresOnDeviceRecognition: false,
+      volumeChangeEventOptions: { enabled: true, intervalMillis: 120 },
+      androidIntentOptions: {
+        EXTRA_LANGUAGE_MODEL: 'free_form',
+        EXTRA_PARTIAL_RESULTS: true,
+        // Konuşma bitince otomatik dur
+        EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 1800,
+        EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 900,
+        EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 1800,
+      },
+    } as any);
+  } catch (e: any) {
+    sessionActive = false;
+    currentCallbacks = null;
+    const msg = e?.message || 'Mikrofon başlatılamadı';
+    callbacks.onError?.(msg);
+    throw e;
+  }
+}
+
+/** Tanıyıcıyı durdurur; varsa final sonucu teslim eder. */
+export async function stopListening() {
+  if (!sessionActive) return;
+  try {
+    SR.stop();
+  } catch {}
+}
+
+/** Sonucu beklemeden iptal eder (arayüz kapandığında). */
+export async function cancelListening() {
+  sessionActive = false;
+  currentCallbacks = null;
+  clearTimers();
+  try {
+    SR.abort();
+  } catch {}
+}
+
 export function cleanupSpeech() {
   sessionActive = false;
   currentCallbacks = null;
+  clearTimers();
+  subscriptions.forEach((s) => {
+    try {
+      s.remove();
+    } catch {}
+  });
+  subscriptions.length = 0;
+  bound = false;
 }

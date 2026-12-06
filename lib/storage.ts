@@ -199,7 +199,7 @@ export async function ensureDefaultRoutines(){
   const defaults:Routine[]=[
     { id:'r1', name:'Akşam Özeti', description:'Her akşam 20:00 — günün özeti + yarınkiler', icon:'moon', trigger:{type:'time', time:'20:00'}, actions:[{type:'summary', content:'Gün özeti'}], enabled:true, lastRun:null, nextRun:getNextOccurrence('20:00'), runCount:0, createdAt:Date.now() },
     { id:'r2', name:'Sabah Brifingi', description:'Her sabah 08:00 — hava + hatırlatıcı + geceden mesajlar', icon:'sunny', trigger:{type:'time', time:'08:00'}, actions:[{type:'summary', content:'Sabah brifingi'}], enabled:true, lastRun:null, nextRun:getNextOccurrence('08:00'), runCount:0, createdAt:Date.now()+1 },
-    { id:'r3', name:'Odak Asistanı', description:'17:00-22:00 aktif saatlerde önemli bildirimleri öne çıkar', icon:'radio', trigger:{type:'interval', intervalMinutes:30}, actions:[{type:'notify', content:'Odak kontrolü'}], enabled:true, lastRun:null, nextRun:Date.now()+30*60*1000, runCount:0, createdAt:Date.now()+2 },
+    { id:'r3', name:'Odak Asistanı', description:'17:00-22:00 aktif saatlerde önemli bildirimleri öne çıkar', icon:'radio', trigger:{type:'interval', intervalMinutes:30}, actions:[{type:'notify', content:'Odak kontrolü'}], enabled:false, lastRun:null, nextRun:Date.now()+30*60*1000, runCount:0, createdAt:Date.now()+2 },
     { id:'r4', name:'Haftalık Hafıza', description:'Pazar 21:00 — haftanın özetini çıkar ve hafızaya ekle', icon:'archive', trigger:{type:'time', time:'21:00'}, actions:[{type:'summary', content:'Haftalık hafıza'}], enabled:false, lastRun:null, nextRun:getNextOccurrence('21:00'), runCount:0, createdAt:Date.now()+3 },
   ];
   for(const r of defaults) await saveRoutine(r);

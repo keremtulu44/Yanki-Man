@@ -8,14 +8,14 @@
 export const palette = {
   // Zemin: gece siyahı, hafif sıcak
   ink: '#08090A',
-  inkSoft: '#0C0E0E',
-  inkWarm: '#101312',
-  // Yüzeyler
-  shell: '#141817',
-  shellHi: '#1A1F1D',
-  shellRaised: '#222826',
-  outline: 'rgba(255,255,255,0.07)',
-  outlineStrong: 'rgba(255,255,255,0.13)',
+  inkSoft: '#0C0F0E',
+  inkWarm: '#101514',
+  // Yüzeyler — katmanlı: zemin → kart → yükseltilmiş
+  shell: '#131817',
+  shellHi: '#1A211F',
+  shellRaised: '#242C29',
+  outline: 'rgba(255,255,255,0.085)',
+  outlineStrong: 'rgba(255,255,255,0.15)',
   // Marka
   teal: '#35E0BF',
   tealDeep: '#0FA98F',
@@ -42,13 +42,18 @@ export const palette = {
 } as const;
 
 export const gradients = {
-  screen: ['#0B0F0E', '#08090A', '#08090A'] as const,
-  card: ['rgba(255,255,255,0.055)', 'rgba(255,255,255,0.012)'] as const,
-  teal: ['#4BEBCB', '#0FA98F'] as const,
-  tealSoft: ['rgba(53,224,191,0.18)', 'rgba(53,224,191,0.02)'] as const,
-  amber: ['#F7C98B', '#D08B45'] as const,
-  dusk: ['#11181A', '#0C0F10'] as const,
-  hero: ['rgba(53,224,191,0.16)', 'rgba(53,224,191,0.02)', 'rgba(0,0,0,0)'] as const,
+  screen: ['#0B1110', '#08090A', '#070908'] as const,
+  // Kart yüzeyi: üstten hafif ışık, alta doğru sönüm (cam hissi)
+  card: ['rgba(255,255,255,0.070)', 'rgba(255,255,255,0.016)', 'rgba(255,255,255,0.004)'] as const,
+  teal: ['#5CF0D2', '#0FA98F'] as const,
+  tealSoft: ['rgba(53,224,191,0.20)', 'rgba(53,224,191,0.02)'] as const,
+  amber: ['#F9D2A0', '#D08B45'] as const,
+  dusk: ['#131C1B', '#0B0F0E'] as const,
+  hero: ['rgba(53,224,191,0.19)', 'rgba(53,224,191,0.035)', 'rgba(0,0,0,0)'] as const,
+  // Kahraman üst ışığı (ana ekran, karşılama)
+  header: ['rgba(53,224,191,0.10)', 'rgba(240,180,120,0.03)', 'rgba(0,0,0,0)'] as const,
+  // Seçili yüzey (segment, satır)
+  selected: ['rgba(53,224,191,0.14)', 'rgba(53,224,191,0.05)'] as const,
 } as const;
 
 export const theme = {
@@ -87,6 +92,10 @@ export const theme = {
     scrim: palette.scrim,
     outlineStrong: palette.outlineStrong,
     tealGlowSoft: 'rgba(53,224,191,0.10)',
+    surfaceHi: palette.shellHi,
+    surfaceRaised: palette.shellRaised,
+    ink: palette.ink,
+    inkSoft: palette.inkSoft,
   },
   gradients,
   spacing: { xxs: 2, xs: 4, sm: 8, md: 12, base: 16, lg: 24, xl: 32, xxl: 48 },
@@ -100,13 +109,13 @@ export const theme = {
     h1: { fontSize: 24, lineHeight: 30, fontFamily: 'Manrope_800ExtraBold', letterSpacing: -0.4 },
     h2: { fontSize: 18, lineHeight: 24, fontFamily: 'Manrope_700Bold', letterSpacing: -0.2 },
     h3: { fontSize: 16, lineHeight: 22, fontFamily: 'Manrope_700Bold' },
-    body: { fontSize: 15, lineHeight: 22, fontFamily: 'Manrope_400Regular' },
-    bodyMedium: { fontSize: 15, lineHeight: 22, fontFamily: 'Manrope_500Medium' },
-    bodySm: { fontSize: 13.5, lineHeight: 20, fontFamily: 'Manrope_400Regular' },
+    body: { fontSize: 15, lineHeight: 23, fontFamily: 'Manrope_400Regular' },
+    bodyMedium: { fontSize: 15, lineHeight: 23, fontFamily: 'Manrope_500Medium' },
+    bodySm: { fontSize: 13.5, lineHeight: 20.5, fontFamily: 'Manrope_400Regular' },
     label: { fontSize: 12.5, lineHeight: 17, fontFamily: 'Manrope_600SemiBold' },
     overline: { fontSize: 11, lineHeight: 14, fontFamily: 'Manrope_700Bold', letterSpacing: 1.4 },
-    caption: { fontSize: 11.5, lineHeight: 15, fontFamily: 'Manrope_500Medium' },
-    mono: { fontSize: 12, lineHeight: 16, fontFamily: 'Menlo' },
+    caption: { fontSize: 11.5, lineHeight: 16, fontFamily: 'Manrope_500Medium' },
+    mono: { fontSize: 12, lineHeight: 16, fontFamily: 'monospace' },
   },
   shadow: {
     soft: {

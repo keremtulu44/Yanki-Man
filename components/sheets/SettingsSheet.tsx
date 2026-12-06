@@ -8,6 +8,7 @@ import { Card, Pill, SectionTitle, Segmented, Toggle } from '../ui/kit';
 import { Prefs } from '../../lib/settings';
 import { getApiConfig, setApiConfig, probeApiCapabilities, ApiCapabilities } from '../../lib/apiwrapper';
 import { UsageSummary, DAILY_BUDGET_TOKENS } from '../../lib/metrics';
+import { openAppSettings, openExactAlarmSettings, openTtsInstallScreen, requestNotifications } from '../../lib/permissions';
 
 export function SettingsSheet({
   visible,
@@ -166,6 +167,55 @@ export function SettingsSheet({
         ) : null}
       </Card>
 
+      {/* İzinler */}
+      <Card style={{ gap: 10 }}>
+        <SectionTitle title="Sistem izinleri" icon="shield-checkmark-outline" />
+        <Text style={styles.hint}>
+          Bildirim, tam saat ve dil paketi ayrı sistem sayfalarındadır. Yankı burada durumlarını
+          gösterir; değiştirmek için ilgili sayfayı açar.
+        </Text>
+        <Pressable
+          onPress={async () => {
+            const ok = await requestNotifications();
+            setCaps((c) => c); // yeniden çizim
+            if (!ok) openAppSettings();
+          }}
+          style={styles.permRow}
+          accessibilityRole="button"
+        >
+          <Ionicons name="notifications-outline" size={16} color={theme.colors.primary} />
+          <View style={{ flex: 1, gap: 1 }}>
+            <Text style={styles.value}>Bildirimler</Text>
+            <Text style={styles.hint}>Hatırlatıcı ve uyarılar için</Text>
+          </View>
+          <Text style={styles.permAction}>İzin ver</Text>
+        </Pressable>
+        <Pressable onPress={() => openExactAlarmSettings()} style={styles.permRow} accessibilityRole="button">
+          <Ionicons name="alarm-outline" size={16} color={theme.colors.primary} />
+          <View style={{ flex: 1, gap: 1 }}>
+            <Text style={styles.value}>Tam saat izni</Text>
+            <Text style={styles.hint}>Android 14+ · dakikası dakikasına hatırlatma</Text>
+          </View>
+          <Text style={styles.permAction}>Aç</Text>
+        </Pressable>
+        <Pressable onPress={() => openAppSettings()} style={styles.permRow} accessibilityRole="button">
+          <Ionicons name="settings-outline" size={16} color={theme.colors.textMuted} />
+          <View style={{ flex: 1, gap: 1 }}>
+            <Text style={styles.value}>Uygulama ayarları</Text>
+            <Text style={styles.hint}>Mikrofon, pil, diğer izinler</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={14} color={theme.colors.textDim} />
+        </Pressable>
+        <Pressable onPress={() => openTtsInstallScreen()} style={styles.permRow} accessibilityRole="button">
+          <Ionicons name="volume-medium-outline" size={16} color={theme.colors.textMuted} />
+          <View style={{ flex: 1, gap: 1 }}>
+            <Text style={styles.value}>Konuşma sentezi</Text>
+            <Text style={styles.hint}>Türkçe ses verisini indir / motoru seç</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={14} color={theme.colors.textDim} />
+        </Pressable>
+      </Card>
+
       {/* Kullanım */}
       <Card style={{ gap: 10 }}>
         <SectionTitle title="Bugünkü kullanım" icon="speedometer-outline" />
@@ -215,7 +265,8 @@ export function SettingsSheet({
           <View style={{ flex: 1, gap: 1 }}>
             <Text style={styles.value}>Ses ve ton</Text>
             <Text style={styles.hint}>
-              {prefs.voiceId ? 'Seçili ses' : 'Otomatik'} · perde {prefs.pitch.toFixed(2)} · hız {prefs.rate.toFixed(2)}
+              {prefs.naturalVoice || !prefs.voiceId ? 'Otomatik · en doğal ses' : 'Seçili ses'} · perde{' '}
+              {prefs.pitch.toFixed(2)} · hız {prefs.rate.toFixed(2)}
             </Text>
           </View>
           <Ionicons name="chevron-forward" size={15} color={theme.colors.textDim} />
@@ -326,6 +377,19 @@ const styles = StyleSheet.create({
     minHeight: 48,
   },
   label: { ...theme.type.label, fontSize: 11.5, color: theme.colors.textMuted },
+  permRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: theme.radii.md,
+    backgroundColor: 'rgba(255,255,255,0.025)',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    minHeight: 48,
+  },
+  permAction: { ...theme.type.label, fontSize: 11, color: theme.colors.primary },
   infoRow: {
     flexDirection: 'row',
     gap: 8,

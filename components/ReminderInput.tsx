@@ -3,6 +3,8 @@ import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-nativ
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../lib/theme';
 import { Card } from './ui/kit';
+import { notificationsVisible, requestNotificationPermissions } from '../lib/reminders';
+import { openAppSettings } from '../lib/permissions';
 
 const QUICK = [
   { label: '10 dk sonra', value: '10 dakika sonra' },
@@ -28,6 +30,21 @@ export function ReminderInput({
     }
     setBusy(true);
     try {
+      // Bildirim izni yoksa hatırlatıcı kurulur ama GÖRÜNMEZ — bunu önceden söyle.
+      const visible = await notificationsVisible();
+      if (!visible) {
+        const granted = await requestNotificationPermissions();
+        if (!granted) {
+          Alert.alert(
+            'Bildirim kapalı',
+            'Hatırlatıcı kaydedilir ama bildirim görünmez. İzin vermek için sistem ayarlarını aç.',
+            [
+              { text: 'Vazgeç', style: 'cancel' },
+              { text: 'Ayarları aç', onPress: () => openAppSettings() },
+            ]
+          );
+        }
+      }
       const ok = await onNaturalCreate(combined);
       if (ok) {
         setText('');

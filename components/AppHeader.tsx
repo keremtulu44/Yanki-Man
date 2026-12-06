@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from '../lib/theme';
+import { BrandMark } from './BrandMark';
 
 export function AppHeader({
   title,
@@ -13,11 +14,13 @@ export function AppHeader({
   onPressModel,
   onPressSettings,
   onPressClear,
+  listening,
 }: {
   title?: string;
   subtitle?: string;
   onBack?: () => void;
   online: boolean;
+  listening?: boolean;
   modelLabel: string;
   onPressModel: () => void;
   onPressSettings: () => void;
@@ -38,10 +41,7 @@ export function AppHeader({
           <Ionicons name="chevron-back" size={20} color={theme.colors.textWarm} />
         </Pressable>
       ) : (
-        <View style={styles.logo}>
-          <LinearGradient colors={[...theme.gradients.teal]} style={StyleSheet.absoluteFill} />
-          <Ionicons name="radio" size={16} color={theme.colors.textOnPrimary} />
-        </View>
+        <BrandMark size={36} active={!!online || !!listening} />
       )}
 
       <View style={styles.titleCol}>
@@ -91,15 +91,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
     backgroundColor: theme.colors.background,
-  },
-  logo: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    ...theme.shadow.glow,
   },
   back: {
     width: 36,

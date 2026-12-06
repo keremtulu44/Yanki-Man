@@ -7,7 +7,7 @@ Aktif saatler: 17:00 – 22:00
 Uyandırma: dokun-konuş (✅) · "Hey Yankı" (planlı)
 Dil: TR + EN karışık
 Tema: gece siyahı · firuze vurgu · sıcak amber
-Sürüm: v1.1.1 (yerel yönlendirme · akışlı yanıt · ses seçimi · kota ölçer)
+Sürüm: v1.2.0 (gömülü fontlar · izin rehberi · yenilenen ses · yeni marka)
 ```
 
 ---
@@ -132,9 +132,12 @@ lib/
 ├── storage.ts               # SQLite + SecureStore
 ├── settings.ts              # tercihler
 ├── theme.ts                 # tasarım sistemi v2
-└── fonts.ts                 # Manrope
+├── permissions.ts           # bildirim / tam saat / TTS sayfaları
+└── fonts.ts                 # Manrope + Ionicons (gömülü + yedek)
 scripts/
 ├── router.test.ts           # davranış testleri
+├── patch-android.js         # prebuild sonrası izin/font denetimi
+├── brand/                   # simge SVG kaynakları + üreticiler
 └── ci-signing.js            # release/debug imza seçimi
 ```
 
@@ -210,6 +213,8 @@ GitHub → Settings → Secrets and variables → Actions:
 - ✅ Faz 6–7 — araştırma ajanı, gözlemci, rutinler
 - ✅ **Faz 8 (v1.1)** — yerel yönlendirme, akışlı yanıt, kota ölçer, premium arayüz, CI APK
 - ✅ **v1.1.1** — ses çökmesi giderildi (yeni STT modülü), simge fontu gömüldü, ses seçimi
+- ✅ **v1.2.0** — eksik native modül (boş ikonlar) giderildi, fontlar APK'ya gömüldü,
+  ilk açılış izin/ses rehberi, Android 13/14 izin düzeltmeleri, yeni marka simgesi
 - ⏳ Faz 9 — “Hey Yankı” (Porcupine) + kilitli ekran foreground servis
 - ⏳ Faz 10 — gerçek Notification Listener servisi
 - ⏳ Faz 11 — sunucu proxy + çok adımlı görev yöneticisi

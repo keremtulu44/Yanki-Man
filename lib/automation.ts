@@ -9,6 +9,8 @@ import * as Notifications from 'expo-notifications';
 import { speak } from './tts';
 import { createResearchJob } from './research';
 import { sendTelegramMessage } from './telegram';
+import { loadPrefs } from './settings';
+
 
 function isTimeMatch(triggerTime:string):boolean{
   const now=new Date();
@@ -41,13 +43,16 @@ async function executeActions(routine:Routine):Promise<string[]>{
     try{
       if(action.type==='notify'){
         await Notifications.scheduleNotificationAsync({
-          content:{ title:`🤖 ${routine.name}`, body: action.content||routine.description, sound:'default' },
+          content:{ title:`🤖 ${routine.name}`, body: action.content||routine.description, sound:'default', ...(process.env.EXPO_OS!=='ios'?{channelId:'yanki-reminders'}:{}) } as any,
           trigger: null as any,
         });
         logs.push(`notify: ${action.content}`);
       } else if(action.type==='speak'){
         const text=action.content||routine.description;
-        await speak(text, {language:'tr-TR'});
+        {
+          const prefs = await loadPrefs();
+          if (prefs.tts) await speak(text, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId });
+        }
         logs.push(`speak: ${text.slice(0,40)}`);
       } else if(action.type==='summary'){
         // günün özeti gibi
@@ -56,7 +61,7 @@ async function executeActions(routine:Routine):Promise<string[]>{
         const prompt=`Rutin: ${routine.name}. Aşağıdaki sohbet ve hafızadan kısa ${action.content||'özet'} çıkar, TR, maddeler. Sohbet: ${chats.slice(-10).map(c=>c.content).join(' | ')} Hafıza: ${mems.map(m=>m.text).join(' | ')}`;
         const summary=await chatWithYanki([{role:'user', content:prompt}], {model:'fleet', max_tokens:600});
         await Notifications.scheduleNotificationAsync({
-          content:{ title:`📋 ${routine.name}`, body: summary.slice(0,200), sound:'default' },
+          content:{ title:`📋 ${routine.name}`, body: summary.slice(0,200), sound:'default', channelId:'yanki-reminders' } as any,
           trigger: null as any,
         });
         logs.push(`summary: ${summary.slice(0,60)}`);

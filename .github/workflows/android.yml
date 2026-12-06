@@ -63,8 +63,17 @@ jobs:
       - name: Expo prebuild
         run: npx expo prebuild --platform android --clean
 
-      - name: Android yamaları
+      - name: Android yamaları + denetim
         run: node scripts/patch-android.js
+
+      - name: Fontlar APK'ya gömüldü mü?
+        run: |
+          set -e
+          for f in ionicons.ttf Manrope_400Regular.ttf Manrope_700Bold.ttf Manrope_800ExtraBold.ttf; do
+            test -f "android/app/src/main/assets/fonts/$f" || (echo "::error::eksik font $f"; exit 1)
+          done
+          echo "✓ 4 font assets/fonts altında"
+          ls -lh android/app/src/main/assets/fonts/
 
       - uses: actions/setup-java@v4
         with:
@@ -121,6 +130,20 @@ jobs:
           BT="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
           "$BT/apksigner" verify --verbose "out/${{ steps.apk.outputs.name }}" | head -12 || true
           "$BT/apksigner" verify --print-certs "out/${{ steps.apk.outputs.name }}" | grep -i "SHA-256" | head -2 || true
+
+      - name: APK içerik denetimi (izin + font + simge)
+        run: |
+          set -e
+          APK="out/${{ steps.apk.outputs.name }}"
+          BT="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
+          echo "### APK içerik denetimi" >> $GITHUB_STEP_SUMMARY
+          PERMS=$("$BT/aapt2" dump permissions "$APK" 2>/dev/null || "$BT/aapt" dump permissions "$APK")
+          echo "$PERMS" | grep -q "RECORD_AUDIO" && echo "- ✓ mikrofon izni" >> $GITHUB_STEP_SUMMARY || echo "- ✗ mikrofon izni YOK" | tee -a $GITHUB_STEP_SUMMARY
+          echo "$PERMS" | grep -q "POST_NOTIFICATIONS" && echo "- ✓ bildirim izni" >> $GITHUB_STEP_SUMMARY || echo "- ✗ bildirim izni YOK" | tee -a $GITHUB_STEP_SUMMARY
+          echo "$PERMS" | grep -q "SCHEDULE_EXACT_ALARM" && echo "- ✓ tam saat izni" >> $GITHUB_STEP_SUMMARY || echo "- ✗ tam saat izni YOK" | tee -a $GITHUB_STEP_SUMMARY
+          unzip -l "$APK" | grep -q "assets/fonts/ionicons.ttf" && echo "- ✓ ionicons gömülü" >> $GITHUB_STEP_SUMMARY || echo "- ✗ ionicons YOK" | tee -a $GITHUB_STEP_SUMMARY
+          unzip -l "$APK" | grep -q "assets/fonts/Manrope_800ExtraBold.ttf" && echo "- ✓ Manrope gömülü" >> $GITHUB_STEP_SUMMARY || echo "- ✗ Manrope YOK" | tee -a $GITHUB_STEP_SUMMARY
+          unzip -l "$APK" | grep -q "res/drawable-.*/notification_icon" && echo "- ✓ bildirim simgesi" >> $GITHUB_STEP_SUMMARY || echo "- ! bildirim simgesi farklı adda" >> $GITHUB_STEP_SUMMARY
 
       - name: Artifact
         uses: actions/upload-artifact@v4

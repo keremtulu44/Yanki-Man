@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Yankı — bildirim simgesi (Android: küçük simge, TEK RENK silüet).
+  Beyaz şekiller; Android bunları temaya göre boyar. 96×96 güvenli.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <g fill="#FFFFFF">
+    <circle cx="48" cy="48" r="11"/>
+    <path d="M48 20a28 28 0 0 1 0 56v-7a21 21 0 0 0 0-42z"/>
+    <path d="M48 20a28 28 0 0 0 0 56v-7a21 21 0 0 1 0-42z" fill-opacity="0.55"/>
+    <path d="M48 9a39 39 0 0 1 0 78v-6a33 33 0 0 0 0-66z"/>
+    <path d="M48 9a39 39 0 0 0 0 78v-6a33 33 0 0 1 0-66z" fill-opacity="0.55"/>
+  </g>
+</svg>

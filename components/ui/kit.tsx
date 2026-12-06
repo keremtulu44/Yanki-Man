@@ -12,20 +12,32 @@ export function Card({
   style,
   gradient = true,
   padded = true,
+  glow = false,
 }: {
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   gradient?: boolean;
   padded?: boolean;
+  /** Kartın üst kenarında ince marka ışığı */
+  glow?: boolean;
 }) {
   return (
     <View style={[styles.card, padded && styles.cardPadded, style]}>
       {gradient ? (
         <LinearGradient
           colors={[...theme.gradients.card]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
+          start={{ x: 0.1, y: 0 }}
+          end={{ x: 0.9, y: 1 }}
           style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+      {glow ? (
+        <LinearGradient
+          colors={['rgba(53,224,191,0.16)', 'rgba(53,224,191,0)']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={styles.cardGlow}
+          pointerEvents="none"
         />
       ) : null}
       {children}
@@ -272,6 +284,13 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   cardPadded: { padding: 14 },
+  cardGlow: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 1.5,
+  },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -325,8 +344,8 @@ const styles = StyleSheet.create({
   toggleLabel: { ...theme.type.bodyMedium, color: theme.colors.text },
   toggleHint: { ...theme.type.caption, color: theme.colors.textDim },
   toggleTrack: {
-    width: 46,
-    height: 27,
+    width: 48,
+    height: 28,
     borderRadius: 14,
     backgroundColor: theme.colors.surfaceElevated,
     borderWidth: 1,
@@ -335,7 +354,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   toggleTrackOn: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
-  toggleThumb: { width: 19, height: 19, borderRadius: 10, backgroundColor: '#fff' },
+  toggleThumb: { width: 20, height: 20, borderRadius: 10, backgroundColor: '#FFFFFF' },
   toggleThumbOn: { alignSelf: 'flex-end' },
   segmented: {
     flexDirection: 'row',
@@ -355,7 +374,11 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: theme.radii.pill,
   },
-  segmentActive: { backgroundColor: theme.colors.surfaceElevated },
+  segmentActive: {
+    backgroundColor: theme.colors.primaryGlow,
+    borderWidth: 1,
+    borderColor: 'rgba(53,224,191,0.22)',
+  },
   segmentText: { ...theme.type.label, color: theme.colors.textMuted },
   segmentTextActive: { color: theme.colors.text },
   segmentCount: {

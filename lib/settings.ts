@@ -1,7 +1,13 @@
 /**
- * Yankı — kullanıcı tercihleri (SecureStore'da JSON)
+ * Yankı — kullanıcı tercihleri
+ *
+ * Not: SecureStore anahtar-değer boyutu küçük ve Android'de güvenli ama
+ * zaman zaman `setItemAsync` başarısız olabiliyor (kilit ekranı/uygulama
+ * arka planda). Tercih kaybını önlemek için önce SecureStore denenir,
+ * başarısız olursa SQLite'a yedek yazılır.
  */
 import * as SecureStore from 'expo-secure-store';
+import { getSecure, saveSecure } from './storage';
 
 export interface Prefs {
   /** auto | fast | fleet | deep | web | code */
@@ -20,6 +26,10 @@ export interface Prefs {
   voiceId: string | null;
   /** TTS perdesi — düşük = daha derin/az robotik */
   pitch: number;
+  /** İlk açılış tanıtımı bitti mi */
+  onboarded: boolean;
+  /** Sesli yanıt için "en doğal sesi" otomatik seç (varsayılan) */
+  naturalVoice: boolean;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -28,16 +38,20 @@ export const DEFAULT_PREFS: Prefs = {
   observerMinutes: 30,
   haptics: true,
   hints: true,
-  rate: 0.98,
+  rate: 0.97,
   voiceId: null,
-  pitch: 0.9,
+  pitch: 0.98,
+  onboarded: false,
+  naturalVoice: true,
 };
 
-const KEY = 'yanki.prefs.v2';
+const KEY = 'yanki.prefs.v3';
+/** v1/v2 anahtarları okunur (göç), yeni veri v3'e yazılır. */
+const LEGACY_KEYS = ['yanki.prefs.v2'];
 
 export async function loadPrefs(): Promise<Prefs> {
   try {
-    const raw = await SecureStore.getItemAsync(KEY);
+    const raw = (await SecureStore.getItemAsync(KEY)) || (await legacyRaw());
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw) as Partial<Prefs>;
     return { ...DEFAULT_PREFS, ...parsed };
@@ -46,11 +60,25 @@ export async function loadPrefs(): Promise<Prefs> {
   }
 }
 
+async function legacyRaw(): Promise<string | null> {
+  for (const key of LEGACY_KEYS) {
+    try {
+      const value = await SecureStore.getItemAsync(key);
+      if (value) return value;
+    } catch {}
+  }
+  // En son çare: storage'daki yedek
+  return getSecure(KEY);
+}
+
 export async function savePrefs(patch: Partial<Prefs>): Promise<Prefs> {
   const current = await loadPrefs();
   const next = { ...current, ...patch };
+  const raw = JSON.stringify(next);
   try {
-    await SecureStore.setItemAsync(KEY, JSON.stringify(next));
-  } catch {}
+    await SecureStore.setItemAsync(KEY, raw);
+  } catch {
+    await saveSecure(KEY, raw);
+  }
   return next;
 }

@@ -1,14 +1,23 @@
 /**
- * Yankı - Hatırlatıcılar
- * Doğal dil TR zaman ayrıştırma + expo-notifications planlama
+ * Yankı — Hatırlatıcılar
+ *
+ * Android gerçekleri (2026-12):
+ *  • Bildirim izni yoksa hatırlatıcı kurulabilir ama GÖRÜNMEZ → kullanıcıya
+ *    net söylenir, izin bir kez istenir, reddedilirse Ayarlar'a yönlendirme.
+ *  • Android 14'te SCHEDULE_EXACT_ALARM yeni kurulumda kapalıdır. expo-
+ *    notifications bu durumda alarmı INEXACT kurar → uygulama kapalıyken
+ *    birkaç dakika gecikme olabilir. UI bunu "yaklaşık" diye işaretler.
+ *  • Bildirim kanalları ilk oluşturmada kilitlenir; `lib/permissions` ile
+ *    tek yerden hazırlanır.
  */
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import { Platform } from 'react-native';
 import { Reminder } from './types';
-import { saveReminder, deleteReminder, updateReminderDone, getPendingReminders } from './storage';
+import { saveReminder, deleteReminder, updateReminderDone, getPendingReminders, getOverdueReminders } from './storage';
+import { requestNotifications } from './permissions';
 
-// Bildirim davranışı
+// Ön planda gelen bildirim: başlık + gövde görünsün (expo-notifications 0.28)
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
@@ -19,25 +28,29 @@ Notifications.setNotificationHandler({
   }),
 });
 
+/** Geriye dönük API adı — `lib/permissions` üzerinden tek yol. */
 export async function requestNotificationPermissions(): Promise<boolean> {
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('yanki-reminders', {
-      name: 'Yankı Hatırlatıcılar',
-      importance: Notifications.AndroidImportance.HIGH,
-      sound: 'default',
-      vibrationPattern: [0, 250, 250, 250],
-    });
+  if (!Device.isDevice) return true; // emülatör
+  return requestNotifications();
+}
+
+/**
+ * Bildirimler gerçekten gösterilebilir mi? (izin verilmiş mi)
+ * Planlama öncesi bunu kontrol edip kullanıcıyı uyarıyoruz.
+ */
+export async function notificationsVisible(): Promise<boolean> {
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    return status === 'granted';
+  } catch {
+    return false;
   }
-  if (!Device.isDevice) return true; // simulator
-  const { status: existing } = await Notifications.getPermissionsAsync();
-  if (existing === 'granted') return true;
-  const { status } = await Notifications.requestPermissionsAsync();
-  return status === 'granted';
 }
 
 // --- TR zaman ayrıştırıcı ---
 // Desteklenenler:
-// "10 dakika sonra", "2 saat sonra", "yarın 14:30", "bugün 18:00", "yarın sabah 9", "15:30'da", "30 dk sonra"
+// "10 dakika sonra", "2 saat sonra", "yarın 14:30", "bugün 18:00", "yarın sabah 9",
+// "15:30'da", "30 dk sonra", "sabah 8'de"
 export function parseReminderTime(input: string): { text: string; dueAt: number } | null {
   const now = new Date();
   let due: Date | null = null;
@@ -46,7 +59,7 @@ export function parseReminderTime(input: string): { text: string; dueAt: number 
   const lower = input.toLowerCase();
 
   // 1) "X dakika/dk sonra"
-  const minMatch = lower.match(/(\d+)\s*(dakika|dk|minute)\s*sonra/);
+  const minMatch = lower.match(/(\d+)\s*(dakika|dk|dak|minute)\s*sonra/);
   if (minMatch) {
     const mins = parseInt(minMatch[1], 10);
     if (mins > 0 && mins < 10080) { // 1 hafta
@@ -67,47 +80,58 @@ export function parseReminderTime(input: string): { text: string; dueAt: number 
 
   // 3) "yarın / bugün + saat"
   if (!due) {
-    const timeMatch = lower.match(/(yarın|bugün|bugun)?\s*(\d{1,2})[:\.](\d{2})\s*(?:'da|'de|da|de)?/);
+    const timeMatch = lower.match(/(yarın|bugün|bugun)?\s*(\d{1,2})[:.](\d{2})\s*(?:'da|'de|da|de)?/);
     if (timeMatch) {
       const dayWord = timeMatch[1];
       const hh = parseInt(timeMatch[2], 10);
       const mm = parseInt(timeMatch[3], 10);
       if (hh < 24 && mm < 60) {
-        due = new Date(now);
-        if (dayWord?.includes('yarın')) due.setDate(due.getDate() + 1);
-        due.setHours(hh, mm, 0, 0);
-        if (due.getTime() <= now.getTime()) {
-          // geçmiş saat → yarına al (eğer bugün demediyse)
-          if (!dayWord || !dayWord.includes('bugün')) due.setDate(due.getDate() + 1);
-          else due = null;
+        const candidate = new Date(now);
+        if (dayWord?.includes('yarın')) candidate.setDate(candidate.getDate() + 1);
+        candidate.setHours(hh, mm, 0, 0);
+        if (candidate.getTime() > now.getTime()) {
+          due = candidate;
+          remainingText = input.replace(timeMatch[0], '').trim();
+        } else if (dayWord && dayWord.includes('bugün')) {
+          // kullanıcı "bugün 09:00" dedi ama saat geçmiş: bir sonraki güne alma,
+          // dünkü saat sanılmasın diye hataya bırak
+          due = null;
+        } else if (!dayWord) {
+          candidate.setDate(candidate.getDate() + 1);
+          due = candidate;
+          remainingText = input.replace(timeMatch[0], '').trim();
         }
-        if (due) remainingText = input.replace(timeMatch[0], '').trim();
       }
     }
   }
 
   // 4) "yarın sabah 9" gibi
   if (!due) {
-    const simpleYarin = lower.match(/yarın\s*(?:sabah|akşam)?\s*(\d{1,2})(?:[:\.](\d{2}))?/);
+    const simpleYarin = lower.match(/yarın\s*(?:sabah|akşam|aksam|öğle|ogle)?\s*(\d{1,2})(?::(\d{2}))?/);
     if (simpleYarin) {
       const hh = parseInt(simpleYarin[1], 10);
       const mm = simpleYarin[2] ? parseInt(simpleYarin[2], 10) : 0;
-      due = new Date(now);
-      due.setDate(due.getDate() + 1);
-      due.setHours(hh, mm, 0, 0);
-      remainingText = input.replace(simpleYarin[0], '').trim();
+      if (hh < 24 && mm < 60) {
+        const candidate = new Date(now);
+        candidate.setDate(candidate.getDate() + 1);
+        candidate.setHours(hh, mm, 0, 0);
+        due = candidate;
+        remainingText = input.replace(simpleYarin[0], '').trim();
+      }
     }
   }
 
   // 5) "sabah 8'de" / "akşam 19:00" gibi bugün
   if (!due) {
-    const todayTime = lower.match(/(?:sabah|akşam|aksam|gece|öğlen)?\s*(\d{1,2})[:\.](\d{2})/);
+    const todayTime = lower.match(/(?:sabah|akşam|aksam|gece|öğlen|oglen)\s*(\d{1,2})(?::(\d{2}))?/);
     if (todayTime) {
       const hh = parseInt(todayTime[1], 10);
-      const mm = parseInt(todayTime[2], 10);
-      const candidate = new Date(now);
-      candidate.setHours(hh, mm, 0, 0);
-      if (candidate.getTime() > now.getTime()) {
+      const mm = todayTime[2] ? parseInt(todayTime[2], 10) : 0;
+      if (hh < 24 && mm < 60) {
+        const candidate = new Date(now);
+        // "sabah 8" saat 20:00'de söylenirse yarın sabah olmalı
+        candidate.setHours(hh, mm, 0, 0);
+        if (candidate.getTime() <= now.getTime()) candidate.setDate(candidate.getDate() + 1);
         due = candidate;
         remainingText = input.replace(todayTime[0], '').trim();
       }
@@ -119,10 +143,11 @@ export function parseReminderTime(input: string): { text: string; dueAt: number 
   // Temizle: "hatırlat", "hatirlat", emojiler, fazla boşluk
   remainingText = remainingText
     .replace(/hatırlat|hatirlat|hatırlatma/gi, '')
-    .replace(/^(da|de|için|için:?)\s+/gi, '')
+    .replace(/^[,\s]*(da|de|için|için:?)\s+/gi, '')
     .replace(/\s+/g, ' ')
+    .replace(/^[,\s.]+|[,\s.]+$/g, '')
     .trim();
-  if (!remainingText) remainingText = input.slice(0, 60);
+  if (!remainingText) remainingText = input.slice(0, 60).trim();
   if (remainingText.length < 2) remainingText = 'Hatırlatma';
 
   return { text: remainingText, dueAt: due.getTime() };
@@ -135,7 +160,7 @@ export function isReminderIntent(text: string): boolean {
     l.includes('hatirlat') ||
     l.includes('reminder') ||
     l.startsWith('hatırla') ||
-    /(\d+)\s*(dakika|dk|saat)\s*sonra/.test(l) && l.length < 80
+    (/(\d+)\s*(dakika|dk|saat)\s*sonra/.test(l) && l.length < 80)
   );
 }
 
@@ -165,24 +190,34 @@ export function formatRelative(ts: number): string {
 }
 
 // --- Bildirim planlama ---
-export async function scheduleReminderNotification(reminder: Reminder): Promise<string | undefined> {
-  try {
-    const hasPerm = await requestNotificationPermissions();
-    if (!hasPerm) return undefined;
+export interface ScheduleResult {
+  notificationId?: string;
+  /** Bildirim izni yok → hatırlatıcı yalnızca uygulama içinde görünür */
+  silent: boolean;
+}
 
+export async function scheduleReminderNotification(reminder: Reminder): Promise<ScheduleResult> {
+  try {
+    const visible = await notificationsVisible();
+    if (!visible) return { silent: true };
+
+    // Uygulama açıkken de gösterilsin diye kanal bilgisi verilir (Android 8+).
     const id = await Notifications.scheduleNotificationAsync({
       content: {
-        title: '🔔 Yankı Hatırlatıyor',
+        title: '🔔 Yankı hatırlatıyor',
         body: reminder.text,
         sound: 'default',
-        data: { reminderId: reminder.id },
+        // Bildirime dokununca uygulama açılsın
+        data: { reminderId: reminder.id, url: 'yanki://reminders' },
+        ...(Platform.OS === 'android' ? { channelId: 'yanki-reminders' } : {}),
       },
-      trigger: new Date(reminder.dueAt) as any, // date trigger
+      // Deterministik planlama: { date } biçimi (SDK 52)
+      trigger: { date: new Date(reminder.dueAt), channelId: 'yanki-reminders' } as any,
     });
-    return id;
+    return { notificationId: id, silent: false };
   } catch (e) {
     console.warn('scheduleNotification', e);
-    return undefined;
+    return { silent: true };
   }
 }
 
@@ -199,7 +234,8 @@ export async function createReminder(text: string, dueAt: number): Promise<Remin
     done: false,
     createdAt: Date.now(),
   };
-  reminder.notificationId = await scheduleReminderNotification(reminder);
+  const result = await scheduleReminderNotification(reminder);
+  reminder.notificationId = result.notificationId;
   await saveReminder(reminder);
   return reminder;
 }
@@ -213,7 +249,6 @@ export async function createReminderFromNaturalLanguage(input: string): Promise<
 export async function markReminderDone(id: string, done: boolean) {
   await updateReminderDone(id, done);
   if (done) {
-    // bildirim iptal et (zaten geçti ama)
     const pendings = await getPendingReminders();
     const r = pendings.find((x) => x.id === id);
     if (r?.notificationId) await cancelReminderNotification(r.notificationId);
@@ -227,9 +262,13 @@ export async function deleteReminderWithNotification(id: string) {
   await deleteReminder(id);
 }
 
-// App foreground'da overdue kontrolü (bildirim + ses)
-import { getOverdueReminders as getOverdue } from './storage';
+/**
+ * Uygulama açılışında: zamanı geçmiş ama bildirimi kaçmış hatırlatıcılar.
+ * Android bazen alarmı uygulama kapalıyken teslim eder; yine de tekrar
+ * göstermemek için yalnızca son 2 saati kapsarız.
+ */
 export async function checkOverdueAndNotify(): Promise<Reminder[]> {
-  const overdue = await getOverdue();
-  return overdue;
+  const overdue = await getOverdueReminders();
+  const recent = overdue.filter((r) => Date.now() - r.dueAt < 2 * 60 * 60 * 1000);
+  return recent;
 }

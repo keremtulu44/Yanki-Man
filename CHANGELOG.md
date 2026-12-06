@@ -1,5 +1,59 @@
 # Değişiklikler
 
+## v1.2.0 — 2026-12 (görsel + ses + izin)
+
+### Kritik düzeltmeler
+- **"Başta logo ve şekiller yok, ikonlar boş kutu"** → kök neden: `expo-asset`
+  font yüklerken `expo-file-system` native modülünü arıyordu, bağımlılık yoktu.
+  `expo-file-system@18.0.12` eklendi; ayrıca **6 font APK'ya gömüldü**
+  (`expo-font` plugin). Fontlar artık ilk açılışta hazır.
+- **Font aile adı**: Manrope'nin 5 ağırlığı da iç adında "Manrope" taşıyordu;
+  APK'ya gömülünce `fontFamily` eşleşmiyordu. `scripts/brand/rename-weights.py`
+  ile ağırlık adları eşitlendi.
+- **"Sesli olunca çöküyor"** → motor ısıtma (açılışta), cümle başına bekçi
+  zaman aşımı, ilk cümlede tek yeniden deneme, mikrofon öncesi `stopSpeaking()`.
+  Hiç geri çağrı gelmezse "okuyorum"da asılı kalmıyor.
+- **"Ses kadın ve kötü"** → ses puanlama (ağ sesi > yerel, erkek önceliği),
+  `naturalVoice` varsayılan, yeni perde seti (`Doğal/Sıcak/Tok`), yenilenen
+  ses sayfası (ilk 5 ses, örnek, dil paketi kısayolu).
+- **"Başta izin isteme"** → 3 adımlı `Onboarding`: tanıtım → bildirim+mikrofon →
+  ses / tam saat / dil paketi. Atla seçeneği var.
+- **İkonlar/simge**: sıfırdan çizilen "yankı halkaları + radyo lambası" simgesi
+  (SVG kaynak + 6 PNG), ayrıca **tek renk bildirim simgesi** ve Android 13
+  temalı ikon desteği (`monochromeImage`).
+
+### Android izinleri (araştırma sonrası)
+- `USE_EXACT_ALARM` **kaldırıldı** (yalnızca çalar saat/takvim; Play politikası).
+- `BIND_NOTIFICATION_LISTENER_SERVICE` **kaldırıldı** (native servis yok).
+- `SCHEDULE_EXACT_ALARM` + `RECEIVE_BOOT_COMPLETED` kaldı; eksikse hatırlatıcı
+  **inexact** kurulur ve UI bunu söyler.
+- Bildirim kanalları doğru önemle oluşturuluyor (`yanki-reminders` HIGH).
+- `lib/permissions.ts`: tek kaynak — bildirim, tam saat, uygulama ayarları,
+  TTS dil paketi sayfalarını açan yardımcılar.
+- CI: `aapt dump permissions` + APK içinde font varlığı **doğrulanıyor**;
+  eksikse build kırılır.
+
+### Görsel / deneyim
+- Tema: daha katmanlı yüzeyler (`shell` → `shellHi` → `shellRaised`), 3 duraklı
+  kart gradyanı, ince üst ışık (`Card glow`), seçili segment marka rengi.
+- `BrandMark`: başlıktaki logo artık uygulama simgesinin vektörel kopyası;
+  çevrimiçi/dinlerken nefes alıyor.
+- Ana ekran: "GECE RADYOSU · HAZIR" rozeti, üst ışık gradyanı, dinleme durumunda
+  farklı alt metin; konuşurken dalga boyu amber.
+- Toast: daha büyük, 3,6 sn (uzun hata mesajları okunabilsin).
+- `app/_layout.tsx`: splash artık fontlar hazır olana kadar kapanmıyor;
+  bildirime dokununca yönlendirme.
+
+### Altyapı
+- `expo-splash-screen@0.29.24`, `expo-intent-launcher@12.0.2` eklendi.
+- `scripts/patch-android.js` yeniden yazıldı: INTERNET izni, `queries`
+  (TTS + tanıma), cleartext, font/izin denetimleri; **idempotent**.
+- `scripts/brand/` — SVG kaynaklar + `render.js` + `rename-weights.py`.
+- `docs/ANDROID-SES-VE-IZINLER.md` — kök nedenler, izin tablosu, cihaz test
+  listesi.
+- Sürüm **1.2.0 / versionCode 4**.
+
+
 ## v1.1.0 — 2026-12
 
 ### Mimari

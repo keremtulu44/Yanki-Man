@@ -1,7 +1,18 @@
 /**
- * Yankı — yazı tipi yükleme
- * Manrope (SIL OFL) — premium, nötr, ekranda ve kulaklıkta sakin.
- * Yüklenemezse tema System'e düşer; uygulama yine açılır.
+ * Yankı — yazı tipi ve simge yükleme
+ *
+ * İki katmanlı güvence:
+ *  1. `app.json` → expo-font plugin: Manrope + Ionicons APK'nın içine gömülür
+ *     (cihazda ilk açılışta ağ/font servisi beklenmez).
+ *  2. Buradaki `useFonts`: yine de yükler; gömme çalışmazsa yedek.
+ *
+ * ÖNEMLİ: Metin tipleri `fonts.ts` içinde `loadAsync` ile yüklendiğinde RN
+ * Android'de aile adı "Manrope_800ExtraBold" olur; gömülü fontta ise dosya adı
+ * tabanı ("Manrope-800ExtraBold" gibi) aile adı olur. İki durumu da desteklemek
+ * için `fontFamily` olarak ÖNCE gömülü adı kullanmıyoruz — tek kaynak
+ * `styles()` sarmalayıcısı. Ayrıntı: `theme.type.*` zaten bu aile adlarını taşır
+ * ve gömülü fontlar da bu adla (dosya adı = aile adı) yüklenecek şekilde
+ * assets/fonts altına kopyalanır. Böylece iki yol da aynı adı görür.
  */
 import { useFonts } from 'expo-font';
 import {
@@ -20,6 +31,13 @@ export const FONT_FAMILIES = {
   extrabold: 'Manrope_800ExtraBold',
 } as const;
 
+/** Simge ailesi — @expo/vector-icons ile aynı ad. */
+export const ICON_FAMILY = 'ionicons';
+
+/**
+ * Font yükleyici.
+ * `onLoaded` verilirse, yükleme bittiğinde bir kez çağrılır (splash kapatma).
+ */
 export function useAppFonts(): { loaded: boolean; error: Error | null } {
   const [loaded, error] = useFonts({
     Manrope_400Regular,
@@ -27,9 +45,8 @@ export function useAppFonts(): { loaded: boolean; error: Error | null } {
     Manrope_600SemiBold,
     Manrope_700Bold,
     Manrope_800ExtraBold,
-    // İkon fontu uygulama açılmadan yüklenir. Aksi halde alt menüdeki ve
-    // kartlardaki simgeler boş görünüyordu (font geç yükleniyordu).
-    // Yerel kopya: node_modules yolu release bundle'da çözülemezse diye yedek.
+    // İkon fontu: paket içindeki yerel kopya (node_modules yolu release
+    // bundle'da her zaman çözülmez; assets kopyası güvenli).
     ionicons: require('../assets/fonts/ionicons.ttf'),
   });
   return { loaded, error: error ?? null };

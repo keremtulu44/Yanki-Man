@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Yankı — Android adaptive icon ÖN PLAN (1024×1024, güvenli alan 66% = ~676 px)
+  Zemin app.json'dan geliyor (#0A1412). Bu katmanda yalnızca motif var.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ringA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5CF0D2"/>
+      <stop offset="100%" stop-color="#12B79B"/>
+    </linearGradient>
+    <linearGradient id="ringB" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#35E0BF" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#0E8C77" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0.2" y1="0.1" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#A9FFEC"/>
+      <stop offset="42%" stop-color="#4BEBCB"/>
+      <stop offset="100%" stop-color="#0FA98F"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#35E0BF" stop-opacity="0.42"/>
+      <stop offset="72%" stop-color="#35E0BF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#35E0BF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lamp" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#FFF4DC"/>
+      <stop offset="55%" stop-color="#F7C98B"/>
+      <stop offset="100%" stop-color="#D08B45"/>
+    </radialGradient>
+  </defs>
+
+  <circle cx="512" cy="512" r="330" fill="url(#glow)"/>
+
+  <circle cx="512" cy="512" r="298" fill="none" stroke="url(#ringB)" stroke-width="10"/>
+  <circle cx="512" cy="512" r="232" fill="none" stroke="url(#ringA)" stroke-width="13"/>
+  <circle cx="512" cy="512" r="172" fill="none" stroke="#35E0BF" stroke-opacity="0.9" stroke-width="11"/>
+
+  <circle cx="512" cy="512" r="120" fill="#08100F" stroke="#0F3A32" stroke-width="6"/>
+  <circle cx="512" cy="512" r="94" fill="url(#core)"/>
+  <circle cx="512" cy="512" r="49" fill="url(#lamp)" stroke="#FFF8EA" stroke-opacity="0.7" stroke-width="2"/>
+  <circle cx="495" cy="493" r="15" fill="#FFFFFF" fill-opacity="0.55"/>
+</svg>

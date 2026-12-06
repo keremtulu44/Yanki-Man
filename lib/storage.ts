@@ -1,149 +1,201 @@
 /**
- * Yankı - Yerel Veri (SQLite + SecureStore)
- * Faz 2: sohbet + hatırlatıcı
- * Faz 3: hafıza (özet + memory) + arama
- * Faz 4: telegram config
+ * Yankı - Yerel Veri (SQLite)
+ * Faz 2-7: tüm tablolar
  */
 import * as SQLite from 'expo-sqlite';
 import * as SecureStore from 'expo-secure-store';
-import { Message, Reminder } from './types';
+import { Message, Reminder, WatchItem, Routine, ObservationLog } from './types';
 
-// --- SecureStore ---
-export async function saveSecure(key: string, value: string) { try { await SecureStore.setItemAsync(key, value); } catch {} }
-export async function getSecure(key: string) { try { return await SecureStore.getItemAsync(key); } catch { return null; } }
-export async function deleteSecure(key: string) { try { await SecureStore.deleteItemAsync(key); } catch {} }
+export async function saveSecure(key:string,value:string){ try{ await SecureStore.setItemAsync(key,value);}catch{} }
+export async function getSecure(key:string){ try{ return await SecureStore.getItemAsync(key);}catch{return null;} }
+export async function deleteSecure(key:string){ try{ await SecureStore.deleteItemAsync(key);}catch{} }
 
-// --- SQLite ---
-let db: SQLite.SQLiteDatabase | null = null;
-export async function getDB(): Promise<SQLite.SQLiteDatabase | null> {
-  if (db) return db;
-  try {
-    db = await SQLite.openDatabaseAsync('yanki.db');
+let db:SQLite.SQLiteDatabase|null=null;
+export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
+  if(db) return db;
+  try{
+    db=await SQLite.openDatabaseAsync('yanki.db');
     await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS chats (
-        id TEXT PRIMARY KEY NOT NULL,
-        role TEXT NOT NULL,
-        content TEXT NOT NULL,
-        model TEXT,
-        createdAt INTEGER NOT NULL
-      );
+      CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, model TEXT, createdAt INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_chats_createdAt ON chats(createdAt);
-      CREATE TABLE IF NOT EXISTS reminders (
-        id TEXT PRIMARY KEY NOT NULL,
-        text TEXT NOT NULL,
-        dueAt INTEGER NOT NULL,
-        done INTEGER DEFAULT 0,
-        createdAt INTEGER NOT NULL,
-        notificationId TEXT
-      );
+      CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, dueAt INTEGER NOT NULL, done INTEGER DEFAULT 0, createdAt INTEGER NOT NULL, notificationId TEXT);
       CREATE INDEX IF NOT EXISTS idx_reminders_dueAt ON reminders(dueAt);
-      CREATE INDEX IF NOT EXISTS idx_reminders_done ON reminders(done);
-      -- Faz 3: hafıza
-      CREATE TABLE IF NOT EXISTS memories (
-        id TEXT PRIMARY KEY NOT NULL,
-        text TEXT NOT NULL,
-        sourceChatIds TEXT,
-        createdAt INTEGER NOT NULL
-      );
+      CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, sourceChatIds TEXT, createdAt INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_memories_createdAt ON memories(createdAt);
-      CREATE TABLE IF NOT EXISTS summaries (
+      CREATE TABLE IF NOT EXISTS summaries (id TEXT PRIMARY KEY NOT NULL, periodStart INTEGER NOT NULL, periodEnd INTEGER NOT NULL, summary TEXT NOT NULL, messageCount INTEGER, createdAt INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_queue (id TEXT PRIMARY KEY NOT NULL, chatId TEXT NOT NULL, text TEXT NOT NULL, direction TEXT NOT NULL, status TEXT NOT NULL, createdAt INTEGER NOT NULL);
+      -- Faz 7: gözetmen
+      CREATE TABLE IF NOT EXISTS watchlist (
         id TEXT PRIMARY KEY NOT NULL,
-        periodStart INTEGER NOT NULL,
-        periodEnd INTEGER NOT NULL,
+        query TEXT NOT NULL,
+        source TEXT NOT NULL,
+        intervalMinutes INTEGER NOT NULL,
+        lastCheck INTEGER,
+        lastValue TEXT,
+        lastChange INTEGER,
+        enabled INTEGER DEFAULT 1,
+        alertThreshold TEXT,
+        createdAt INTEGER NOT NULL,
+        checkCount INTEGER DEFAULT 0,
+        changeCount INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_watch_enabled ON watchlist(enabled);
+      CREATE TABLE IF NOT EXISTS routines (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        icon TEXT,
+        triggerType TEXT NOT NULL,
+        triggerTime TEXT,
+        triggerInterval INTEGER,
+        triggerEvent TEXT,
+        triggerWatchId TEXT,
+        actions TEXT NOT NULL,
+        enabled INTEGER DEFAULT 1,
+        lastRun INTEGER,
+        nextRun INTEGER,
+        runCount INTEGER DEFAULT 0,
+        createdAt INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_routines_enabled ON routines(enabled);
+      CREATE TABLE IF NOT EXISTS observation_logs (
+        id TEXT PRIMARY KEY NOT NULL,
+        watchId TEXT NOT NULL,
+        watchQuery TEXT NOT NULL,
+        oldValue TEXT,
+        newValue TEXT NOT NULL,
+        changed INTEGER NOT NULL,
         summary TEXT NOT NULL,
-        messageCount INTEGER,
-        createdAt INTEGER NOT NULL
+        timestamp INTEGER NOT NULL
       );
-      -- Faz 4: telegram
-      CREATE TABLE IF NOT EXISTS telegram_queue (
-        id TEXT PRIMARY KEY NOT NULL,
-        chatId TEXT NOT NULL,
-        text TEXT NOT NULL,
-        direction TEXT NOT NULL,
-        status TEXT NOT NULL,
-        createdAt INTEGER NOT NULL
-      );
+      CREATE INDEX IF NOT EXISTS idx_logs_watchId ON observation_logs(watchId);
+      CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON observation_logs(timestamp);
     `);
     return db;
-  } catch (e) { console.warn('SQLite init failed', e); return null; }
+  }catch(e){ console.warn('SQLite init failed',e); return null; }
 }
 
 // --- Chats ---
-export interface ChatRecord { id: string; role: 'user'|'assistant'; content: string; model?: string; createdAt: number; }
-export async function saveChatMessage(msg: ChatRecord) {
-  const d = await getDB(); if (!d) return;
-  try { await d.runAsync('INSERT OR REPLACE INTO chats (id, role, content, model, createdAt) VALUES (?, ?, ?, ?, ?)', [msg.id, msg.role, msg.content, msg.model||null, msg.createdAt]); } catch {}
-}
-export async function getChatHistory(limit=200): Promise<ChatRecord[]> {
-  const d = await getDB(); if (!d) return [];
-  try { return await d.getAllAsync<ChatRecord>('SELECT * FROM chats ORDER BY createdAt ASC LIMIT ?', [limit]); } catch { return []; }
-}
-export async function searchChatHistory(query: string, limit=50): Promise<ChatRecord[]> {
-  const d = await getDB(); if (!d) return [];
-  try { return await d.getAllAsync<ChatRecord>('SELECT * FROM chats WHERE content LIKE ? ORDER BY createdAt DESC LIMIT ?', [`%${query}%`, limit]); } catch { return []; }
-}
-export async function deleteChatMessage(id: string) { const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM chats WHERE id=?',[id]); }catch{} }
-export async function clearHistory() { const d=await getDB(); if(!d) return; try{ await d.execAsync('DELETE FROM chats'); }catch{} }
-export async function getChatCount(): Promise<number> { const d=await getDB(); if(!d) return 0; try{ const r=await d.getFirstAsync<{c:number}>('SELECT COUNT(*) as c FROM chats'); return r?.c??0;}catch{return 0;} }
-export async function getRecentChats(limit=20): Promise<ChatRecord[]> {
-  const d=await getDB(); if(!d) return [];
-  try { return await d.getAllAsync<ChatRecord>('SELECT * FROM chats ORDER BY createdAt DESC LIMIT ?', [limit]); } catch { return []; }
-}
-export async function getChatsByTimeRange(start:number, end:number): Promise<ChatRecord[]> {
-  const d=await getDB(); if(!d) return [];
-  try { return await d.getAllAsync<ChatRecord>('SELECT * FROM chats WHERE createdAt BETWEEN ? AND ? ORDER BY createdAt ASC', [start,end]); } catch { return []; }
-}
+export interface ChatRecord { id:string; role:'user'|'assistant'; content:string; model?:string; createdAt:number; }
+export async function saveChatMessage(msg:ChatRecord){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO chats (id, role, content, model, createdAt) VALUES (?,?,?,?,?)',[msg.id,msg.role,msg.content,msg.model||null,msg.createdAt]); }catch{} }
+export async function getChatHistory(limit=200):Promise<ChatRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<ChatRecord>('SELECT * FROM chats ORDER BY createdAt ASC LIMIT ?',[limit]); }catch{return [];} }
+export async function searchChatHistory(q:string,limit=50):Promise<ChatRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<ChatRecord>('SELECT * FROM chats WHERE content LIKE ? ORDER BY createdAt DESC LIMIT ?',[`%${q}%`,limit]); }catch{return [];} }
+export async function deleteChatMessage(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM chats WHERE id=?',[id]); }catch{} }
+export async function clearHistory(){ const d=await getDB(); if(!d) return; try{ await d.execAsync('DELETE FROM chats'); }catch{} }
+export async function getChatCount():Promise<number>{ const d=await getDB(); if(!d) return 0; try{ const r=await d.getFirstAsync<{c:number}>('SELECT COUNT(*) as c FROM chats'); return r?.c??0;}catch{return 0;} }
+export async function getRecentChats(limit=20):Promise<ChatRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<ChatRecord>('SELECT * FROM chats ORDER BY createdAt DESC LIMIT ?',[limit]); }catch{return [];} }
+export async function getChatsByTimeRange(s:number,e:number):Promise<ChatRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<ChatRecord>('SELECT * FROM chats WHERE createdAt BETWEEN ? AND ? ORDER BY createdAt ASC',[s,e]); }catch{return [];} }
 
 // --- Reminders ---
-export async function saveReminder(r: Reminder) {
+export async function saveReminder(r:Reminder){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO reminders (id, text, dueAt, done, createdAt, notificationId) VALUES (?,?,?,?,?,?)',[r.id,r.text,r.dueAt,r.done?1:0,r.createdAt,r.notificationId||null]); }catch{} }
+export async function getReminders(filter:'all'|'pending'|'done'='all'):Promise<Reminder[]>{ const d=await getDB(); if(!d) return []; try{ let rows:any[]; if(filter==='pending') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 ORDER BY dueAt ASC'); else if(filter==='done') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=1 ORDER BY dueAt DESC'); else rows=await d.getAllAsync<any>('SELECT * FROM reminders ORDER BY dueAt ASC'); return rows.map(r=>({id:r.id,text:r.text,dueAt:r.dueAt,done:!!r.done,createdAt:r.createdAt,notificationId:r.notificationId||undefined})); }catch{return [];} }
+export async function getPendingReminders():Promise<Reminder[]>{ return getReminders('pending'); }
+export async function updateReminderDone(id:string,done:boolean){ const d=await getDB(); if(!d) return; try{ await d.runAsync('UPDATE reminders SET done=? WHERE id=?',[done?1:0,id]); }catch{} }
+export async function deleteReminder(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM reminders WHERE id=?',[id]); }catch{} }
+export async function getOverdueReminders():Promise<Reminder[]>{ const d=await getDB(); if(!d) return []; try{ const rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 AND dueAt <= ?',[Date.now()]); return rows.map(r=>({...r,done:!!r.done})); }catch{return [];} }
+export async function clearDoneReminders(){ const d=await getDB(); if(!d) return; try{ await d.execAsync('DELETE FROM reminders WHERE done=1'); }catch{} }
+
+// --- Faz 3 ---
+export interface MemoryRecord { id:string; text:string; sourceChatIds?:string; createdAt:number; }
+export async function saveMemory(text:string, sourceChatIds:string[]=[]):Promise<MemoryRecord>{ const d=await getDB(); if(!d) throw new Error('DB yok'); const rec:MemoryRecord={id:Date.now().toString(36)+Math.random().toString(36).slice(2,5), text, sourceChatIds:sourceChatIds.join(','), createdAt:Date.now()}; await d.runAsync('INSERT INTO memories (id, text, sourceChatIds, createdAt) VALUES (?,?,?,?)',[rec.id,rec.text,rec.sourceChatIds||'',rec.createdAt]); return rec; }
+export async function getMemories(limit=50):Promise<MemoryRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<MemoryRecord>('SELECT * FROM memories ORDER BY createdAt DESC LIMIT ?',[limit]); }catch{return [];} }
+export async function searchMemories(q:string,limit=20):Promise<MemoryRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<MemoryRecord>('SELECT * FROM memories WHERE text LIKE ? ORDER BY createdAt DESC LIMIT ?',[`%${q}%`,limit]); }catch{return [];} }
+export async function deleteMemory(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM memories WHERE id=?',[id]); }catch{} }
+export interface SummaryRecord { id:string; periodStart:number; periodEnd:number; summary:string; messageCount:number; createdAt:number; }
+export async function saveSummary(rec:SummaryRecord){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO summaries (id, periodStart, periodEnd, summary, messageCount, createdAt) VALUES (?,?,?,?,?,?)',[rec.id,rec.periodStart,rec.periodEnd,rec.summary,rec.messageCount,rec.createdAt]); }catch{} }
+export async function getSummaries(limit=10):Promise<SummaryRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<SummaryRecord>('SELECT * FROM summaries ORDER BY periodEnd DESC LIMIT ?',[limit]); }catch{return [];} }
+export async function getLatestSummary():Promise<SummaryRecord|null>{ const d=await getDB(); if(!d) return null; try{ return await d.getFirstAsync<SummaryRecord>('SELECT * FROM summaries ORDER BY periodEnd DESC LIMIT 1')||null; }catch{return null;} }
+export async function getTelegramQueue():Promise<any[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<any>('SELECT * FROM telegram_queue ORDER BY createdAt DESC LIMIT 50'); }catch{return [];} }
+
+// --- Faz 7: Watchlist ---
+export async function saveWatchItem(item:WatchItem){
   const d=await getDB(); if(!d) return;
-  try{ await d.runAsync('INSERT OR REPLACE INTO reminders (id, text, dueAt, done, createdAt, notificationId) VALUES (?, ?, ?, ?, ?, ?)', [r.id, r.text, r.dueAt, r.done?1:0, r.createdAt, r.notificationId||null]); }catch(e){console.warn(e);}
+  try{
+    await d.runAsync('INSERT OR REPLACE INTO watchlist (id, query, source, intervalMinutes, lastCheck, lastValue, lastChange, enabled, alertThreshold, createdAt, checkCount, changeCount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      [item.id, item.query, item.source, item.intervalMinutes, item.lastCheck, item.lastValue, item.lastChange, item.enabled?1:0, item.alertThreshold, item.createdAt, item.checkCount, item.changeCount]);
+  }catch(e){ console.warn('saveWatchItem',e); }
 }
-export async function getReminders(filter:'all'|'pending'|'done'='all'): Promise<Reminder[]> {
+export async function getWatchlist(enabledOnly=false):Promise<WatchItem[]>{
+  const d=await getDB(); if(!d) return [];
+  try{
+    const rows=await d.getAllAsync<any>(enabledOnly ? 'SELECT * FROM watchlist WHERE enabled=1 ORDER BY createdAt DESC' : 'SELECT * FROM watchlist ORDER BY createdAt DESC');
+    return rows.map(r=>({ id:r.id, query:r.query, source:r.source, intervalMinutes:r.intervalMinutes, lastCheck:r.lastCheck, lastValue:r.lastValue, lastChange:r.lastChange, enabled:!!r.enabled, alertThreshold:r.alertThreshold, createdAt:r.createdAt, checkCount:r.checkCount||0, changeCount:r.changeCount||0 }));
+  }catch{return [];}
+}
+export async function getWatchItem(id:string):Promise<WatchItem|null>{
+  const d=await getDB(); if(!d) return null;
+  try{ const r=await d.getFirstAsync<any>('SELECT * FROM watchlist WHERE id=?',[id]); if(!r) return null; return { id:r.id, query:r.query, source:r.source, intervalMinutes:r.intervalMinutes, lastCheck:r.lastCheck, lastValue:r.lastValue, lastChange:r.lastChange, enabled:!!r.enabled, alertThreshold:r.alertThreshold, createdAt:r.createdAt, checkCount:r.checkCount||0, changeCount:r.changeCount||0 }; }catch{return null;}
+}
+export async function deleteWatchItem(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM watchlist WHERE id=?',[id]); await d.runAsync('DELETE FROM observation_logs WHERE watchId=?',[id]); }catch{} }
+export async function updateWatchAfterCheck(id:string, newValue:string, changed:boolean){
+  const d=await getDB(); if(!d) return;
+  try{
+    const item=await getWatchItem(id); if(!item) return;
+    await d.runAsync('UPDATE watchlist SET lastCheck=?, lastValue=?, lastChange=?, checkCount=?, changeCount=? WHERE id=?',
+      [Date.now(), newValue, changed?Date.now():item.lastChange, item.checkCount+1, changed?item.changeCount+1:item.changeCount, id]);
+  }catch{}
+}
+
+// --- Routines ---
+export async function saveRoutine(r:Routine){
+  const d=await getDB(); if(!d) return;
+  try{
+    await d.runAsync('INSERT OR REPLACE INTO routines (id, name, description, icon, triggerType, triggerTime, triggerInterval, triggerEvent, triggerWatchId, actions, enabled, lastRun, nextRun, runCount, createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [r.id, r.name, r.description, r.icon, r.trigger.type, r.trigger.time||null, r.trigger.intervalMinutes||null, r.trigger.event||null, r.trigger.watchId||null, JSON.stringify(r.actions), r.enabled?1:0, r.lastRun, r.nextRun, r.runCount, r.createdAt]);
+  }catch(e){ console.warn('saveRoutine',e); }
+}
+export async function getRoutines(enabledOnly=false):Promise<Routine[]>{
+  const d=await getDB(); if(!d) return [];
+  try{
+    const rows=await d.getAllAsync<any>(enabledOnly?'SELECT * FROM routines WHERE enabled=1 ORDER BY createdAt DESC':'SELECT * FROM routines ORDER BY createdAt DESC');
+    return rows.map(r=>({ id:r.id, name:r.name, description:r.description, icon:r.icon, trigger:{ type:r.triggerType, time:r.triggerTime||undefined, intervalMinutes:r.triggerInterval||undefined, event:r.triggerEvent||undefined, watchId:r.triggerWatchId||undefined }, actions: JSON.parse(r.actions||'[]'), enabled:!!r.enabled, lastRun:r.lastRun, nextRun:r.nextRun, runCount:r.runCount||0, createdAt:r.createdAt }));
+  }catch{return [];}
+}
+export async function getRoutine(id:string):Promise<Routine|null>{
+  const d=await getDB(); if(!d) return null;
+  try{ const r=await d.getFirstAsync<any>('SELECT * FROM routines WHERE id=?',[id]); if(!r) return null; return { id:r.id, name:r.name, description:r.description, icon:r.icon, trigger:{ type:r.triggerType, time:r.triggerTime, intervalMinutes:r.triggerInterval, event:r.triggerEvent, watchId:r.triggerWatchId }, actions: JSON.parse(r.actions), enabled:!!r.enabled, lastRun:r.lastRun, nextRun:r.nextRun, runCount:r.runCount, createdAt:r.createdAt }; }catch{return null;}
+}
+export async function deleteRoutine(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM routines WHERE id=?',[id]); }catch{} }
+export async function updateRoutineAfterRun(id:string){
+  const d=await getDB(); if(!d) return;
+  try{
+    const r=await getRoutine(id); if(!r) return;
+    const next = r.trigger.type==='interval' ? Date.now() + (r.trigger.intervalMinutes||60)*60*1000 : r.trigger.type==='time' ? getNextOccurrence(r.trigger.time||'20:00') : null;
+    await d.runAsync('UPDATE routines SET lastRun=?, nextRun=?, runCount=? WHERE id=?',[Date.now(), next, r.runCount+1, id]);
+  }catch{}
+}
+function getNextOccurrence(timeStr:string):number{
+  const [hh,mm]=timeStr.split(':').map(Number);
+  const now=new Date(); const next=new Date(); next.setHours(hh||20, mm||0, 0,0);
+  if(next.getTime()<=now.getTime()) next.setDate(next.getDate()+1);
+  return next.getTime();
+}
+export async function ensureDefaultRoutines(){
+  const existing=await getRoutines(); if(existing.length>0) return;
+  const defaults:Routine[]=[
+    { id:'r1', name:'Akşam Özeti', description:'Her akşam 20:00 — günün özeti + yarınkiler', icon:'moon', trigger:{type:'time', time:'20:00'}, actions:[{type:'summary', content:'Gün özeti'}], enabled:true, lastRun:null, nextRun:getNextOccurrence('20:00'), runCount:0, createdAt:Date.now() },
+    { id:'r2', name:'Sabah Brifingi', description:'Her sabah 08:00 — hava + hatırlatıcı + geceden mesajlar', icon:'sunny', trigger:{type:'time', time:'08:00'}, actions:[{type:'summary', content:'Sabah brifingi'}], enabled:true, lastRun:null, nextRun:getNextOccurrence('08:00'), runCount:0, createdAt:Date.now()+1 },
+    { id:'r3', name:'Odak Asistanı', description:'17:00-22:00 aktif saatlerde önemli bildirimleri öne çıkar', icon:'radio', trigger:{type:'interval', intervalMinutes:30}, actions:[{type:'notify', content:'Odak kontrolü'}], enabled:true, lastRun:null, nextRun:Date.now()+30*60*1000, runCount:0, createdAt:Date.now()+2 },
+    { id:'r4', name:'Haftalık Hafıza', description:'Pazar 21:00 — haftanın özetini çıkar ve hafızaya ekle', icon:'archive', trigger:{type:'time', time:'21:00'}, actions:[{type:'summary', content:'Haftalık hafıza'}], enabled:false, lastRun:null, nextRun:getNextOccurrence('21:00'), runCount:0, createdAt:Date.now()+3 },
+  ];
+  for(const r of defaults) await saveRoutine(r);
+}
+
+// --- Observation Logs ---
+export async function saveObservationLog(log:ObservationLog){
+  const d=await getDB(); if(!d) return;
+  try{ await d.runAsync('INSERT INTO observation_logs (id, watchId, watchQuery, oldValue, newValue, changed, summary, timestamp) VALUES (?,?,?,?,?,?,?,?)',[log.id, log.watchId, log.watchQuery, log.oldValue, log.newValue, log.changed?1:0, log.summary, log.timestamp]); }catch{}
+}
+export async function getObservationLogs(limit=50, watchId?:string):Promise<ObservationLog[]>{
   const d=await getDB(); if(!d) return [];
   try{
     let rows:any[];
-    if(filter==='pending') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 ORDER BY dueAt ASC');
-    else if(filter==='done') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=1 ORDER BY dueAt DESC');
-    else rows=await d.getAllAsync<any>('SELECT * FROM reminders ORDER BY dueAt ASC');
-    return rows.map(r=>({ id:r.id, text:r.text, dueAt:r.dueAt, done:!!r.done, createdAt:r.createdAt, notificationId:r.notificationId||undefined }));
+    if(watchId) rows=await d.getAllAsync<any>('SELECT * FROM observation_logs WHERE watchId=? ORDER BY timestamp DESC LIMIT ?',[watchId, limit]);
+    else rows=await d.getAllAsync<any>('SELECT * FROM observation_logs ORDER BY timestamp DESC LIMIT ?',[limit]);
+    return rows.map(r=>({ id:r.id, watchId:r.watchId, watchQuery:r.watchQuery, oldValue:r.oldValue, newValue:r.newValue, changed:!!r.changed, summary:r.summary, timestamp:r.timestamp }));
   }catch{return [];}
 }
-export async function getPendingReminders(): Promise<Reminder[]> { return getReminders('pending'); }
-export async function updateReminderDone(id:string, done:boolean){ const d=await getDB(); if(!d) return; try{ await d.runAsync('UPDATE reminders SET done=? WHERE id=?',[done?1:0,id]); }catch{} }
-export async function deleteReminder(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM reminders WHERE id=?',[id]); }catch{} }
-export async function getOverdueReminders(): Promise<Reminder[]>{ const d=await getDB(); if(!d) return []; try{ const rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 AND dueAt <= ?',[Date.now()]); return rows.map(r=>({ ...r, done:!!r.done })); }catch{return [];} }
-export async function clearDoneReminders(){ const d=await getDB(); if(!d) return; try{ await d.execAsync('DELETE FROM reminders WHERE done=1'); }catch{} }
-
-// --- Faz 3: Memories ---
-export interface MemoryRecord { id:string; text:string; sourceChatIds?:string; createdAt:number; }
-export async function saveMemory(text:string, sourceChatIds:string[]=[]): Promise<MemoryRecord> {
-  const d=await getDB(); if(!d) throw new Error('DB yok');
-  const rec: MemoryRecord = { id: Date.now().toString(36)+Math.random().toString(36).slice(2,5), text, sourceChatIds: sourceChatIds.join(','), createdAt: Date.now() };
-  await d.runAsync('INSERT INTO memories (id, text, sourceChatIds, createdAt) VALUES (?,?,?,?)', [rec.id, rec.text, rec.sourceChatIds||'', rec.createdAt]);
-  return rec;
-}
-export async function getMemories(limit=50): Promise<MemoryRecord[]> {
+export async function getRecentAlerts(limit=20):Promise<ObservationLog[]>{
   const d=await getDB(); if(!d) return [];
-  try{ return await d.getAllAsync<MemoryRecord>('SELECT * FROM memories ORDER BY createdAt DESC LIMIT ?',[limit]); }catch{return [];}
+  try{ const rows=await d.getAllAsync<any>('SELECT * FROM observation_logs WHERE changed=1 ORDER BY timestamp DESC LIMIT ?',[limit]); return rows.map(r=>({ id:r.id, watchId:r.watchId, watchQuery:r.watchQuery, oldValue:r.oldValue, newValue:r.newValue, changed:!!r.changed, summary:r.summary, timestamp:r.timestamp })); }catch{return [];}
 }
-export async function searchMemories(query:string, limit=20): Promise<MemoryRecord[]> {
-  const d=await getDB(); if(!d) return [];
-  try{ return await d.getAllAsync<MemoryRecord>('SELECT * FROM memories WHERE text LIKE ? ORDER BY createdAt DESC LIMIT ?', [`%${query}%`, limit]); }catch{return [];}
-}
-export async function deleteMemory(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM memories WHERE id=?',[id]); }catch{} }
-
-// Summaries
-export interface SummaryRecord { id:string; periodStart:number; periodEnd:number; summary:string; messageCount:number; createdAt:number; }
-export async function saveSummary(rec: SummaryRecord){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO summaries (id, periodStart, periodEnd, summary, messageCount, createdAt) VALUES (?,?,?,?,?,?)',[rec.id, rec.periodStart, rec.periodEnd, rec.summary, rec.messageCount, rec.createdAt]); }catch{} }
-export async function getSummaries(limit=10): Promise<SummaryRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<SummaryRecord>('SELECT * FROM summaries ORDER BY periodEnd DESC LIMIT ?',[limit]); }catch{return [];} }
-export async function getLatestSummary(): Promise<SummaryRecord|null>{ const d=await getDB(); if(!d) return null; try{ return await d.getFirstAsync<SummaryRecord>('SELECT * FROM summaries ORDER BY periodEnd DESC LIMIT 1')||null; }catch{return null;} }
-
-// --- Faz 4: Telegram queue (offline sync) ---
-export interface TelegramQueueRow { id:string; chatId:string; text:string; direction:'in'|'out'; status:'pending'|'sent'|'failed'; createdAt:number; }
-export async function enqueueTelegramMessage(chatId:string, text:string, direction:'in'|'out'): Promise<void> {
-  const d=await getDB(); if(!d) return;
-  const id = Date.now().toString(36)+Math.random().toString(36).slice(2,5);
-  try{ await d.runAsync('INSERT INTO telegram_queue (id, chatId, text, direction, status, createdAt) VALUES (?,?,?,?,?,?)',[id, chatId, text, direction, 'pending', Date.now()]); }catch{}
-}
-export async function getTelegramQueue(): Promise<TelegramQueueRow[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<any>('SELECT * FROM telegram_queue ORDER BY createdAt DESC LIMIT 50'); }catch{return [];} }

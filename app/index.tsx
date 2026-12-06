@@ -1,8 +1,7 @@
 /**
- * Yankı - Faz 5 + 6 + Görsel Upgrade: Gece Radyosu
- * Faz 5: Bildirim okuma (mock + native)
- * Faz 6: Araştırma ajanı (web→deep)
- * Görsel: sıcak antrasit gradient + glow + premium kartlar
+ * Yankı - Faz 7: Gözlemci Ajan + Otomasyon Rutinleri (uzun, ayrıntılı)
+ * + Faz 5-6 korunuyor + Görsel Gece Radyosu premium
+ * Öz: "Şunu takip et" → müziği kesip bildirir + zamanlı rutinler
  */
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, TextInput, Pressable, FlatList, KeyboardAvoidingView, Platform, Alert, ActivityIndicator, ScrollView } from 'react-native';
@@ -19,18 +18,24 @@ import { ResearchCard } from '../components/ResearchCard';
 import { SearchBar } from '../components/SearchBar';
 import { MemoryCard } from '../components/MemoryCard';
 import { TelegramSettings } from '../components/TelegramSettings';
+import { ObserverRadar } from '../components/ObserverRadar';
+import { WatchlistCard } from '../components/WatchlistCard';
+import { RoutineCard } from '../components/RoutineCard';
+import { ObserverLogItem } from '../components/ObserverLogItem';
 import { theme } from '../lib/theme';
 import { chatWithYanki, getApiConfig, ChatMessage } from '../lib/apiwrapper';
 import { startListening, stopListening, isSpeechAvailable } from '../lib/speech';
 import { speak, stopSpeaking, addTTSListener } from '../lib/tts';
-import { Message, AppMode, Reminder, ActiveTab, MemoryRecord, SummaryRecord, NotificationItem, ResearchJob } from '../lib/types';
+import { Message, AppMode, Reminder, ActiveTab, MemoryRecord, SummaryRecord, NotificationItem, ResearchJob, WatchItem, Routine, ObservationLog } from '../lib/types';
 import { saveChatMessage, getChatHistory, clearHistory, getChatCount, getReminders, clearDoneReminders, deleteMemory as deleteMemoryDB } from '../lib/storage';
-import { getMemories, getSummaries } from '../lib/storage';
+import { getMemories, getSummaries, getWatchlist, deleteWatchItem, saveWatchItem, getObservationLogs, getRecentAlerts, getRoutines, deleteRoutine, saveRoutine, ensureDefaultRoutines } from '../lib/storage';
 import { isReminderIntent, createReminderFromNaturalLanguage, markReminderDone, deleteReminderWithNotification, checkOverdueAndNotify } from '../lib/reminders';
 import { buildSmartContext, maybeSummarize, extractAndSaveMemory } from '../lib/memory';
 import { getTelegramConfig, sendTelegramMessage, startTelegramPolling, stopTelegramPolling, isTelegramConfigured } from '../lib/telegram';
 import { getNotifications, subscribeNotifications, markRead, markAllRead, clearAll, addMockNotification, summarizeNotifications, getUnreadCount } from '../lib/notifications';
 import { getResearchJobs, subscribeResearch, createResearchJob, deleteResearchJob, clearResearchJobs } from '../lib/research';
+import { parseWatchCommand, createWatchItem, checkWatchItem, runAllChecks, startObserverPolling, stopObserverPolling, getObserverStats } from '../lib/observer';
+import { parseRoutineCommand, startRoutinePolling, stopRoutinePolling, runRoutineNow } from '../lib/automation';
 
 export default function Home(){
   const [messages, setMessages] = useState<Message[]>([]);
@@ -51,6 +56,13 @@ export default function Home(){
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [researchJobs, setResearchJobs] = useState<ResearchJob[]>([]);
   const [researchInput, setResearchInput] = useState('');
+  const [watchlist, setWatchlist] = useState<WatchItem[]>([]);
+  const [routines, setRoutines] = useState<Routine[]>([]);
+  const [logs, setLogs] = useState<ObservationLog[]>([]);
+  const [alerts, setAlerts] = useState<ObservationLog[]>([]);
+  const [observerStats, setObserverStats] = useState<{total:number; active:number; alerts:number; lastCheck:number|null}>({total:0, active:0, alerts:0, lastCheck:null});
+  const [observerScanning, setObserverScanning] = useState(false);
+  const [watchInput, setWatchInput] = useState('');
   const [chatCount, setChatCount] = useState(0);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [telegramOk, setTelegramOk] = useState(false);
@@ -61,30 +73,62 @@ export default function Home(){
     try{
       const h=await getChatHistory(200);
       if(h.length>0) setMessages(h.map(r=>({id:r.id, role:r.role as any, content:r.content, timestamp:r.createdAt, model:r.model||undefined})));
-      else setMessages([{id:'welcome', role:'assistant', content:'Selam, ben Yankı 🌙 — Gece Radyosu\n\nFaz 5+6 aktif:\n• Bildirimleri okurum, özetlerim\n• Derin araştırma: web (Exa) → deep analiz\n\n"Yarın 09:00 hatırlat" veya "yapay zeka nedir araştır" de. Tasarım yenilendi ✨', timestamp:Date.now()}]);
+      else setMessages([{id:'welcome', role:'assistant', content:'Selam, ben Yankı 🌙 — Gece Radyosu\n\nFaz 7 aktif: Gözlemci + Otomasyon\n• "doları takip et" → değişince müziği kesip söylerim\n• Rutinler: Akşam Özeti 20:00, Sabah Brifingi 08:00\n\nKomutlar: "takip et", "/araştır", "hatırla", "rutin ekle"', timestamp:Date.now()}]);
       setChatCount(await getChatCount());
     }catch{} finally{ setHistoryLoaded(true); }
   },[]);
   const loadReminders = useCallback(async()=>{ try{ setReminders(await getReminders('all')); }catch{} },[]);
   const loadMemories = useCallback(async()=>{ try{ const [mems,sums]=await Promise.all([getMemories(50), getSummaries(5)]); setMemories(mems); setSummaries(sums);}catch{} },[]);
   const loadTelegram = useCallback(async()=>{ setTelegramOk(await isTelegramConfigured()); },[]);
+  const loadObserver = useCallback(async()=>{
+    try{
+      const [wl, rt, lg, al, st] = await Promise.all([getWatchlist(false), getRoutines(false), getObservationLogs(30), getRecentAlerts(20), getObserverStats()]);
+      setWatchlist(wl); setRoutines(rt); setLogs(lg); setAlerts(al); setObserverStats(st);
+    }catch{}
+  },[]);
 
   useEffect(()=>{
     setApiOk(!!(cfg.url && cfg.key && !cfg.key.includes('buraya-gercek')));
-    loadHistory(); loadReminders(); loadMemories(); loadTelegram();
+    loadHistory(); loadReminders(); loadMemories(); loadTelegram(); loadObserver();
+    ensureDefaultRoutines().then(loadObserver);
     const iv=setInterval(async()=>{ const o=await checkOverdueAndNotify(); if(o.length>0) loadReminders(); },60000);
     startTelegramPolling(async()=>{ loadHistory(); loadMemories(); }).catch(()=>{});
     const unsubNotifs=subscribeNotifications(setNotifications);
     const unsubResearch=subscribeResearch(setResearchJobs);
-    return ()=>{ clearInterval(iv); stopTelegramPolling(); unsubNotifs(); unsubResearch(); };
+    startObserverPolling(5*60*1000);
+    startRoutinePolling(60*1000);
+    // observer stats refresh
+    const obsIv=setInterval(()=>loadObserver(), 30000);
+    return ()=>{ clearInterval(iv); clearInterval(obsIv); stopTelegramPolling(); unsubNotifs(); unsubResearch(); stopObserverPolling(); stopRoutinePolling(); };
   },[]);
 
-  // search
   useEffect(()=>{ if(!searchQuery.trim()){ setFilteredMessages(null); return; } const l=searchQuery.toLowerCase(); setFilteredMessages(messages.filter(m=>m.content.toLowerCase().includes(l))); },[searchQuery,messages]);
   useEffect(()=>{ if(!memorySearch.trim()){ setFilteredMemories(null); return; } const l=memorySearch.toLowerCase(); setFilteredMemories(memories.filter(m=>m.text.toLowerCase().includes(l))); },[memorySearch, memories]);
   useEffect(()=>{ const unsub=addTTSListener(s=>{ if(s==='speaking') setMode('speaking'); else if(s==='idle' && mode==='speaking') setMode('idle'); }); return ()=>{unsub();}; },[mode]);
 
   const addMessage=(m:Message)=>{ setMessages(prev=>[...prev,m]); setChatCount(c=>c+1); saveChatMessage({id:m.id, role:m.role, content:m.content, model:m.model, createdAt:m.timestamp}); setTimeout(()=>flatRef.current?.scrollToEnd({animated:true}),100); };
+
+  const handleCreateWatch=async(inputText:string):Promise<boolean>=>{
+    const parsed=parseWatchCommand(inputText);
+    if(parsed && parsed.query){
+      const item=await createWatchItem(parsed.query, parsed.source as any, parsed.intervalMinutes||60);
+      await loadObserver();
+      addMessage({id:`watch-${Date.now()}`, role:'assistant', content:`👁️ Takibe aldım: "${item.query}"\n📡 Kaynak: ${item.source} · ${item.intervalMinutes}dk aralık\nTarama başlayınca değişiklikte müziği kesip bildireceğim.`, timestamp:Date.now()});
+      if(ttsEnabled) setTimeout(()=>speak(`${item.query} takibe alındı`),500);
+      setWatchInput('');
+      setActiveTab('observer');
+      return true;
+    }
+    // manuel fallback
+    if(inputText.trim().length>2 && watchInput.trim()){
+      const item=await createWatchItem(inputText.trim(), 'web', 60);
+      await loadObserver();
+      addMessage({id:`watch2-${Date.now()}`, role:'assistant', content:`👁️ Takip: "${item.query}" eklendi`, timestamp:Date.now()});
+      setWatchInput('');
+      return true;
+    }
+    return false;
+  };
 
   const handleNaturalReminder=async(inputText:string):Promise<boolean>=>{
     const r=await createReminderFromNaturalLanguage(inputText);
@@ -101,9 +145,20 @@ export default function Home(){
   const handleSend=async(textRaw?:string)=>{
     const text=(textRaw??input).trim(); if(!text) return;
     if(text.toLowerCase().startsWith('/telegram')){ setActiveTab('telegram'); setInput(''); return; }
-    if(text.toLowerCase().startsWith('/araştır') || text.toLowerCase().startsWith('/arastir')){
-      const q=text.replace(/\/araştır|\/arastir/i,'').trim() || text;
-      setActiveTab('research'); setResearchInput(q); handleResearch(q); setInput(''); return;
+    if(text.toLowerCase().startsWith('/araştır')||text.toLowerCase().startsWith('/arastir')){ const q=text.replace(/\/araştır|\/arastir/i,'').trim()||text; setActiveTab('research'); setResearchInput(q); handleResearch(q); setInput(''); return; }
+    if(text.toLowerCase().includes('rutin') && parseRoutineCommand(text)){
+      const p=parseRoutineCommand(text);
+      if(p){
+        const r={ id:Date.now().toString(36), name:p.name||'Yeni Rutin', description:p.description||text, icon:p.icon||'sparkles', trigger:p.trigger as any, actions:p.actions as any, enabled:true, lastRun:null, nextRun: Date.now()+ (p.trigger?.intervalMinutes||60)*60000, runCount:0, createdAt:Date.now() } as Routine;
+        await saveRoutine(r); await loadObserver();
+        addMessage({id:`rtn-${Date.now()}`, role:'assistant', content:`🤖 Rutin eklendi: "${r.name}" → ${r.trigger.type} ${r.trigger.time||r.trigger.intervalMinutes+'dk'}`, timestamp:Date.now()});
+        setInput(''); setActiveTab('observer'); return;
+      }
+    }
+    // takip et?
+    if(parseWatchCommand(text)){
+      const ok=await handleCreateWatch(text);
+      if(ok){ setInput(''); setPartialText(''); return; }
     }
     if(isReminderIntent(text)){ const ok=await handleNaturalReminder(text); if(ok){ setInput(''); setPartialText(''); return; } }
     const userMsg:Message={id:Date.now().toString(), role:'user', content:text, timestamp:Date.now()};
@@ -129,59 +184,37 @@ export default function Home(){
     setPartialText(''); setMode('listening');
     try{ await startListening({onStart:()=>setMode('listening'), onPartial:t=>setPartialText(t), onResult:t=>{ setPartialText(t); setMode('idle'); handleSend(t); }, onError:()=>setMode('idle'), onEnd:()=>setMode('idle'), onVolume:()=>{}}, 'tr-TR'); }catch(e:any){ setMode('idle'); Alert.alert('Hata',e.message); }
   };
-
-  const handleResearch=async(q?:string)=>{
-    const query=(q||researchInput).trim(); if(!query){ Alert.alert('Soru yaz','Örn: Yapay zeka 2026 trendleri'); return; }
-    await createResearchJob(query); setResearchInput('');
-  };
-
+  const handleResearch=async(q?:string)=>{ const query=(q||researchInput).trim(); if(!query){ Alert.alert('Soru yaz','Örn: Yapay zeka 2026'); return; } await createResearchJob(query); setResearchInput(''); };
   const handleClear=()=>{
     if(activeTab==='chat') Alert.alert('Temizle?', `${chatCount} mesaj`, [{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:async()=>{ await clearHistory(); setMessages([{id:`w-${Date.now()}`, role:'assistant', content:'Temizlendi 🌙', timestamp:Date.now()}]); setChatCount(1); setSearchQuery(''); }}]);
     else if(activeTab==='reminders') Alert.alert('Bitenleri sil?', 'Tamamlananlar', [{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:async()=>{ await clearDoneReminders(); loadReminders(); }}]);
-    else if(activeTab==='notifications') Alert.alert('Bildirimleri temizle?', 'Tümü silinecek', [{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:()=>clearAll()}]);
+    else if(activeTab==='notifications') Alert.alert('Bildirimleri temizle?', 'Tümü', [{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:()=>clearAll()}]);
     else if(activeTab==='research') Alert.alert('Araştırmaları sil?', 'Tümü', [{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:()=>clearResearchJobs()}]);
   };
-  const openSettings=()=>Alert.alert('Yankı Gece Radyosu', `Tab: ${activeTab}\nModel: ${selectedModel}\nAPI: ${cfg.url?'✅':'⚠️'}\nGeçmiş: ${chatCount} | Hafıza: ${memories.length} | Özet: ${summaries.length}\nBildirim: ${getUnreadCount()} okunmadı | Araştırma: ${researchJobs.length}\nTelegram: ${telegramOk?'✅':'⚠️'}\n\nFaz 5: Bildirim okuma (mock→native)\nFaz 6: web(Exa)+deep araştırma`, [{text:'Kapat'}]);
-
-  const handleAskYankiFromNotif=async(item:NotificationItem)=>{
-    setActiveTab('chat');
-    const q=`Şu bildirimi yorumla: [${item.app} - ${item.title}] ${item.text}`;
-    handleSend(q);
-  };
-  const handleSummarizeAll=async()=>{
-    if(notifications.length===0){ Alert.alert('Yok','Bildirim yok'); return; }
-    setMode('thinking');
-    const summary=await summarizeNotifications(notifications.filter(n=>!n.read));
-    addMessage({id:`sum-${Date.now()}`, role:'assistant', content:`🔔 Bildirim özeti:\n\n${summary}`, timestamp:Date.now()});
-    setMode('idle'); setActiveTab('chat');
-    if(ttsEnabled) speak(summary);
-  };
+  const openSettings=()=>Alert.alert('Yankı Gece Radyosu v7', `Tab: ${activeTab}\nModel: ${selectedModel}\nAPI: ${cfg.url?'✅':'⚠️'} | ${selectedModel}\nGeçmiş: ${chatCount} | Hafıza: ${memories.length}\nTakip: ${observerStats.active}/${observerStats.total} aktif | ${alerts.length} uyarı\nRutin: ${routines.length} | Bildirim: ${getUnreadCount()}\n\nFaz7: Gözlemci 5dk polling + Rutin 60sn`, [{text:'Kapat'}]);
 
   const models: Array<{id:'fast'|'fleet'|'deep'|'web', label:string}>=[{id:'fast',label:'fast'},{id:'fleet',label:'fleet'},{id:'deep',label:'deep'},{id:'web',label:'web'}];
   const pending=reminders.filter(r=>!r.done); const done=reminders.filter(r=>r.done);
   const displayMessages=filteredMessages ?? messages;
   const displayMemories=filteredMemories ?? memories;
-  const unreadCount=getUnreadCount();
 
   return (
     <SafeAreaView style={styles.safe} edges={['top','bottom']}>
-      {/* Gece Radyosu arkaplan glow */}
       <View style={styles.bgGlow1} pointerEvents="none" />
       <View style={styles.bgGlow2} pointerEvents="none" />
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS==='ios'?'padding':undefined}>
         <YankiHeader onClear={handleClear} onSettings={openSettings} isConnected={!!apiOk} />
-        {/* Görsel tab bar - scrollable */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabBar} style={styles.tabBarWrap}>
-          {(['chat','reminders','research','notifications','memory','telegram'] as ActiveTab[]).map(tab=>{
-            const icons:Record<string,string>={chat:'chatbubble', reminders:'alarm', research:'compass', notifications:'notifications', memory:'bulb', telegram:'paper-plane'};
-            const labels:Record<string,string>={chat:'Sohbet', reminders:'Hatırlat', research:'Araştır', notifications:'Bildirim', memory:'Hafıza', telegram:'Telegram'};
-            const counts:Record<string,number>={chat:chatCount, reminders:pending.length, research:researchJobs.filter(j=>j.status!=='done'&&j.status!=='error').length, notifications:unreadCount, memory:memories.length, telegram:telegramOk?1:0};
+          {(['chat','observer','reminders','research','notifications','memory','telegram'] as ActiveTab[]).map(tab=>{
+            const icons:Record<string,string>={chat:'chatbubble', observer:'scan', reminders:'alarm', research:'compass', notifications:'notifications', memory:'bulb', telegram:'paper-plane'};
+            const labels:Record<string,string>={chat:'Sohbet', observer:'Gözlemci', reminders:'Hatırlat', research:'Araştır', notifications:'Bildirim', memory:'Hafıza', telegram:'Telegram'};
+            const counts:Record<string,number>={chat:chatCount, observer:observerStats.active, reminders:pending.length, research:researchJobs.filter(j=>j.status!=='done'&&j.status!=='error').length, notifications:getUnreadCount(), memory:memories.length, telegram:telegramOk?1:0};
             const isActive=activeTab===tab;
             return (
               <Pressable key={tab} onPress={()=>setActiveTab(tab)} style={[styles.tab, isActive&&styles.tabActive]}>
                 <Ionicons name={icons[tab] as any} size={13} color={isActive?theme.colors.textOnPrimary:theme.colors.textMuted} />
                 <Text style={[styles.tabText, isActive&&styles.tabTextActive]}>{labels[tab]}</Text>
-                {counts[tab]>0 && <View style={[styles.badge, isActive&&styles.badgeActive, tab==='notifications'&&unreadCount>0&&styles.badgeImp]}><Text style={[styles.badgeText, isActive&&styles.badgeTextActive]}>{counts[tab]}</Text></View>}
+                {counts[tab]>0 && <View style={[styles.badge, isActive&&styles.badgeActive, tab==='observer'&&alerts.length>0&&styles.badgeAlert]}><Text style={[styles.badgeText, isActive&&styles.badgeTextActive]}>{counts[tab]}</Text></View>}
               </Pressable>
             );
           })}
@@ -193,16 +226,11 @@ export default function Home(){
               <Text style={[styles.chipText, selectedModel===m.id&&styles.chipTextActive]}>{m.label}</Text>
             </Pressable>
           ))}
-          <View style={styles.livePill}>
-            <View style={[styles.liveDot, {backgroundColor: apiOk?theme.colors.primary:theme.colors.error}]} />
-            <Text style={styles.liveText}>{apiOk?'canlı':'offline'}</Text>
-          </View>
-          <Pressable onPress={()=>setTtsEnabled(v=>!v)} style={[styles.tts, ttsEnabled&&styles.ttsOn]}>
-            <Ionicons name={ttsEnabled?'volume-high':'volume-mute'} size={12} color={ttsEnabled?theme.colors.textOnPrimary:theme.colors.textMuted} />
-          </Pressable>
+          <View style={styles.livePill}><View style={[styles.liveDot, {backgroundColor: apiOk?theme.colors.primary:theme.colors.error}]} /><Text style={styles.liveText}>{apiOk?'canlı':'offline'}</Text></View>
+          <Pressable onPress={()=>setTtsEnabled(v=>!v)} style={[styles.tts, ttsEnabled&&styles.ttsOn]}><Ionicons name={ttsEnabled?'volume-high':'volume-mute'} size={12} color={ttsEnabled?theme.colors.textOnPrimary:theme.colors.textMuted} /></Pressable>
         </View>
 
-        {!apiOk && <View style={styles.warn}><Ionicons name="cloud-offline-outline" size={14} color="#92400E"/><Text style={styles.warnText}>Offline — geçmiş & hafıza burada, bildirimler mock</Text></View>}
+        {!apiOk && <View style={styles.warn}><Ionicons name="cloud-offline-outline" size={14} color="#92400E"/><Text style={styles.warnText}>Offline — geçmiş & hafıza & gözlemci burada</Text></View>}
 
         {activeTab==='chat' ? (
           <>
@@ -212,11 +240,11 @@ export default function Home(){
             )}
             {mode==='listening' && <View style={styles.preview}><View style={styles.dot}/><Text style={styles.previewLabel}>Dinliyorum</Text><Text style={styles.previewText} numberOfLines={1}>{partialText||'Konuş...'}</Text></View>}
             {mode==='speaking' && <View style={styles.preview}><Ionicons name="volume-high" size={14} color="#F59E0B"/><Text style={[styles.previewLabel,{color:'#F59E0B'}]}>Okuyorum</Text><Pressable onPress={()=>stopSpeaking()} style={styles.stop}><Text style={styles.stopText}>durdur</Text></Pressable></View>}
-            <View style={styles.wave}><Waveform active={mode==='listening'||mode==='speaking'} color={mode==='speaking'?'#F59E0B':theme.colors.primary} /><Text style={styles.hint}>17:00–22:00 · Gece Radyosu · "/araştır Yapay zeka" dene</Text></View>
+            <View style={styles.wave}><Waveform active={mode==='listening'||mode==='speaking'} color={mode==='speaking'?'#F59E0B':theme.colors.primary} /><Text style={styles.hint}>Gece Radyosu · 17-22 aktif · "doları takip et" veya "/araştır"</Text></View>
             <View style={styles.mic}><MicButton state={mode} onPress={handleMicPress} /><Text style={styles.micLabel}>{mode==='listening'?'Dinliyorum':mode==='thinking'?'Düşünüyorum…':mode==='speaking'?'Okuyorum':'Dokun — Yankı uyanır'}</Text></View>
             <View style={styles.inputBar}>
               <View style={styles.inputWrap}>
-                <TextInput value={input} onChangeText={setInput} placeholder='Yaz... "/araştır", "hatırlat", "hatırla"' placeholderTextColor={theme.colors.textDim} style={styles.input} multiline maxLength={2000} onSubmitEditing={()=>handleSend()} />
+                <TextInput value={input} onChangeText={setInput} placeholder='Yaz... "takip et", "/araştır", "hatırla"' placeholderTextColor={theme.colors.textDim} style={styles.input} multiline maxLength={2000} onSubmitEditing={()=>handleSend()} />
                 {input.length>0 && <Pressable onPress={()=>setInput('')}><Ionicons name="close-circle" size={18} color={theme.colors.textDim}/></Pressable>}
               </View>
               <Pressable onPress={()=>handleSend()} disabled={!input.trim()||mode==='thinking'} style={[styles.send, (!input.trim()||mode==='thinking')&&styles.sendDis]}>
@@ -224,26 +252,70 @@ export default function Home(){
               </Pressable>
             </View>
           </>
+        ) : activeTab==='observer' ? (
+          <ScrollView style={{flex:1}} contentContainerStyle={{paddingBottom:24, gap:12}}>
+            <ObserverRadar activeCount={observerStats.active} totalCount={observerStats.total} alerts={alerts.length} isScanning={observerScanning || watchlist.some(w=>w.enabled)} />
+            <View style={styles.observerControls}>
+              <Pressable onPress={async()=>{ setObserverScanning(true); await runAllChecks(); await loadObserver(); setObserverScanning(false); }} style={styles.scanBtn}>
+                <Ionicons name="scan-outline" size={14} color={theme.colors.textOnPrimary}/><Text style={styles.scanText}>{observerScanning?'Taranıyor...':'Şimdi tara'}</Text>
+              </Pressable>
+              <View style={styles.observerStats}><Text style={styles.obStatsText}>Son tarama: {observerStats.lastCheck ? new Date(observerStats.lastCheck).toLocaleTimeString('tr-TR') : 'hiç'}</Text></View>
+            </View>
+            {/* Takip ekle */}
+            <View style={styles.watchInputWrap}>
+              <View style={styles.watchInputBox}>
+                <Ionicons name="eye-outline" size={16} color={theme.colors.primary}/>
+                <TextInput value={watchInput} onChangeText={setWatchInput} placeholder='Takip: örn. dolar kuru, hava Malatya, X gündemi' placeholderTextColor={theme.colors.textDim} style={styles.watchInput} />
+              </View>
+              <Pressable onPress={async()=>{
+                if(!watchInput.trim()){ Alert.alert('Yaz','Ne takip edeyim?'); return; }
+                await handleCreateWatch(watchInput);
+              }} style={styles.watchAddBtn}><Ionicons name="add" size={18} color={theme.colors.textOnPrimary}/></Pressable>
+            </View>
+            <View style={styles.quickWatches}>
+              {['dolar kuru','hava durumu Malatya','altın fiyatı','X gündemi'].map(q=>(
+                <Pressable key={q} onPress={async()=>{ await handleCreateWatch(q); }} style={styles.quickWatch}><Text style={styles.quickWatchText}>{q}</Text></Pressable>
+              ))}
+            </View>
+            {/* Watchlist */}
+            <View style={styles.sectionHeader}><Ionicons name="eye" size={12} color={theme.colors.primary}/><Text style={styles.sectionTitle}>Takip Listesi ({watchlist.length})</Text></View>
+            {watchlist.length===0 ? <View style={styles.center}><Ionicons name="scan-outline" size={28} color={theme.colors.textDim}/><Text style={styles.centerText}>Henüz takip yok</Text><Text style={styles.sub}>Yukarıya yaz veya sesli "doları takip et" de</Text></View> : watchlist.map(item=>(
+              <WatchlistCard key={item.id} item={item} onToggle={async(id,enabled)=>{ const it=watchlist.find(w=>w.id===id); if(it){ it.enabled=enabled; await saveWatchItem(it); loadObserver(); }}} onDelete={async id=>{ Alert.alert('Sil?','Takip silinecek',[{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:async()=>{ await deleteWatchItem(id); loadObserver(); }}]); }} onCheck={async id=>{ const it=watchlist.find(w=>w.id===id); if(it){ setObserverScanning(true); await checkWatchItem(it); await loadObserver(); setObserverScanning(false); }}} />
+            ))}
+            {/* Rutinler */}
+            <View style={styles.sectionHeader}><Ionicons name="timer-outline" size={12} color="#F59E0B"/><Text style={styles.sectionTitle}>Otomasyon Rutinleri ({routines.length})</Text><Pressable onPress={async()=>{
+              const name=`Rutin ${routines.length+1}`;
+              Alert.prompt?.('Yeni Rutin','İsim:', async (text)=>{
+                if(!text) return;
+                const r={ id:Date.now().toString(36), name:text, description:'Özel rutin', icon:'sparkles', trigger:{type:'interval' as const, intervalMinutes:60}, actions:[{type:'notify' as const, content:text}], enabled:true, lastRun:null, nextRun:Date.now()+60*60*1000, runCount:0, createdAt:Date.now() } as Routine;
+                await saveRoutine(r); loadObserver();
+              });
+            }} style={styles.addRoutineBtn}><Text style={styles.addRoutineText}>+ Ekle</Text></Pressable></View>
+            {routines.map(r=>(
+              <RoutineCard key={r.id} routine={r} onToggle={async(id,en)=>{ const it=routines.find(x=>x.id===id); if(it){ it.enabled=en; await saveRoutine(it); loadObserver(); }}} onDelete={async id=>{ Alert.alert('Sil?','Rutin silinecek',[{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:async()=>{ await deleteRoutine(id); loadObserver(); }}]); }} onRun={async id=>{ await runRoutineNow(id); loadObserver(); Alert.alert('Çalıştı','Rutin tetiklendi'); }} />
+            ))}
+            {/* Loglar */}
+            <View style={styles.sectionHeader}><Ionicons name="time-outline" size={12} color={theme.colors.textDim}/><Text style={styles.sectionTitle}>Gözlem Günlüğü ({logs.length})</Text></View>
+            {logs.length===0 ? <Text style={styles.subCenter}>Henüz gözlem yok — "Şimdi tara" de</Text> : logs.map(l=> <ObserverLogItem key={l.id} log={l} />)}
+            {alerts.length>0 && <View style={[styles.sectionHeader, {marginTop:8}]}><Ionicons name="warning" size={12} color={theme.colors.warning}/><Text style={[styles.sectionTitle, {color:theme.colors.warning}]}>Uyarılar ({alerts.length})</Text></View>}
+            {alerts.map(a=> <ObserverLogItem key={a.id} log={a} />)}
+          </ScrollView>
         ) : activeTab==='reminders' ? (
-          <FlatList data={[...pending, ...done]} keyExtractor={r=>r.id} ListHeaderComponent={<><ReminderInput onCreate={()=>{}} onNaturalCreate={handleNaturalReminder} />{pending.length===0&&done.length===0 ? <View style={styles.center}><Ionicons name="alarm-outline" size={28} color={theme.colors.textDim}/><Text style={styles.centerText}>Henüz yok</Text><Text style={styles.sub}>Örn: "yarın 09:00 toplantı"</Text></View> : <View style={styles.sectionHead}><Text style={styles.sectionText}>{pending.length} aktif · {done.length} tamamlandı</Text></View>}</>} renderItem={({item})=> <ReminderCard reminder={item} onToggle={async(id,done)=>{ await markReminderDone(id,done); setReminders(await getReminders('all')); }} onDelete={async(id)=>{ Alert.alert('Sil?','Silinecek',[{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:async()=>{ await deleteReminderWithNotification(id); setReminders(await getReminders('all')); }}]); }}/>} contentContainerStyle={{paddingBottom:24, paddingTop:4}} style={{flex:1}} />
+          <FlatList data={[...pending, ...done]} keyExtractor={r=>r.id} ListHeaderComponent={<><ReminderInput onCreate={()=>{}} onNaturalCreate={handleNaturalReminder} />{pending.length===0&&done.length===0 ? <View style={styles.center}><Ionicons name="alarm-outline" size={28} color={theme.colors.textDim}/><Text style={styles.centerText}>Henüz yok</Text><Text style={styles.sub}>Örn: "yarın 09:00 toplantı"</Text></View> : <View style={styles.sectionHeader}><Text style={styles.sectionTitle}>{pending.length} aktif · {done.length} tamamlandı</Text></View>}</>} renderItem={({item})=> <ReminderCard reminder={item} onToggle={async(id,done)=>{ await markReminderDone(id,done); setReminders(await getReminders('all')); }} onDelete={async(id)=>{ Alert.alert('Sil?','Silinecek',[{text:'İptal', style:'cancel'}, {text:'Sil', style:'destructive', onPress:async()=>{ await deleteReminderWithNotification(id); setReminders(await getReminders('all')); }}]); }}/>} contentContainerStyle={{paddingBottom:24, paddingTop:4}} style={{flex:1}} />
         ) : activeTab==='research' ? (
           <View style={{flex:1}}>
             <View style={styles.researchInputWrap}>
               <View style={styles.researchInputBox}>
                 <Ionicons name="compass-outline" size={16} color={theme.colors.primary} />
-                <TextInput value={researchInput} onChangeText={setResearchInput} placeholder="Araştır: örn. Yapay zeka 2026, enflasyon yorumu..." placeholderTextColor={theme.colors.textDim} style={styles.researchInput} multiline />
+                <TextInput value={researchInput} onChangeText={setResearchInput} placeholder="Araştır: örn. Yapay zeka 2026..." placeholderTextColor={theme.colors.textDim} style={styles.researchInput} multiline />
               </View>
               <Pressable onPress={()=>handleResearch()} style={styles.researchBtn}>
                 <Ionicons name="search" size={16} color={theme.colors.textOnPrimary} /><Text style={styles.researchBtnText}>Araştır</Text>
               </Pressable>
             </View>
-            <View style={styles.researchHint}>
-              <Ionicons name="information-circle-outline" size={11} color={theme.colors.textDim}/><Text style={styles.researchHintText}>web (Exa) → deep: kaynaklı, sentezlenmiş analiz</Text>
-            </View>
+            <View style={styles.researchHint}><Ionicons name="information-circle-outline" size={11} color={theme.colors.textDim}/><Text style={styles.researchHintText}>web (Exa) → deep sentez</Text></View>
             {researchJobs.length===0 ? (
-              <View style={styles.center}><Ionicons name="compass-outline" size={32} color={theme.colors.textDim}/><Text style={styles.centerText}>Henüz araştırma yok</Text><Text style={styles.sub}>Yukarıya sor, Yankı web'de arayıp derin analiz yapacak</Text>
-                <Pressable onPress={()=>{ setResearchInput('2026 yapay zeka trendleri neler?'); handleResearch('2026 yapay zeka trendleri neler?'); }} style={styles.demoBtn}><Text style={styles.demoText}>Demo: 2026 YZ trendleri</Text></Pressable>
-              </View>
+              <View style={styles.center}><Ionicons name="compass-outline" size={32} color={theme.colors.textDim}/><Text style={styles.centerText}>Henüz araştırma yok</Text><Text style={styles.sub}>Yankı web'de arayıp analiz yapacak</Text><Pressable onPress={()=>{ setResearchInput('2026 yapay zeka trendleri'); handleResearch('2026 yapay zeka trendleri'); }} style={styles.demoBtn}><Text style={styles.demoText}>Demo: 2026 YZ</Text></Pressable></View>
             ) : (
               <FlatList data={researchJobs} keyExtractor={j=>j.id} renderItem={({item})=> <ResearchCard job={item} onDelete={async id=>{ deleteResearchJob(id); }} onAskYanki={q=>{ setActiveTab('chat'); handleSend(q); }} />} contentContainerStyle={{paddingVertical:8, paddingBottom:24}} style={{flex:1}} />
             )}
@@ -251,23 +323,22 @@ export default function Home(){
         ) : activeTab==='notifications' ? (
           <View style={{flex:1}}>
             <View style={styles.notifHeader}>
-              <View style={styles.notifStat}><View style={[styles.notifDot, {backgroundColor: unreadCount>0?theme.colors.primary:theme.colors.textDim}]} /><Text style={styles.notifStatText}>{unreadCount} okunmadı · {notifications.length} toplam</Text></View>
-              <Pressable onPress={handleSummarizeAll} style={styles.summarizeBtn}><Ionicons name="sparkles" size={12} color={theme.colors.primary}/><Text style={styles.summarizeText}>Özetle</Text></Pressable>
+              <View style={styles.notifStat}><View style={[styles.notifDot, {backgroundColor: getUnreadCount()>0?theme.colors.primary:theme.colors.textDim}]} /><Text style={styles.notifStatText}>{getUnreadCount()} okunmadı · {notifications.length}</Text></View>
+              <Pressable onPress={async()=>{
+                const sum=await summarizeNotifications(notifications.filter(n=>!n.read));
+                addMessage({id:`sum-${Date.now()}`, role:'assistant', content:`🔔 Özet:\n\n${sum}`, timestamp:Date.now()}); setActiveTab('chat');
+              }} style={styles.summarizeBtn}><Ionicons name="sparkles" size={12} color={theme.colors.primary}/><Text style={styles.summarizeText}>Özetle</Text></Pressable>
               <Pressable onPress={()=>markAllRead()} style={styles.markBtn}><Text style={styles.markText}>Hepsi okundu</Text></Pressable>
             </View>
-            {/* Görsel uyarı - Notification Listener */}
             <View style={styles.listenerCard}>
               <View style={styles.listenerIcon}><Ionicons name="notifications-outline" size={18} color={theme.colors.primary}/></View>
-              <View style={{flex:1, gap:4}}>
-                <Text style={styles.listenerTitle}>Bildirim İzni {Platform.OS==='android' ? '(Native)' : '(Mock)'}</Text>
-                <Text style={styles.listenerText}>Expo Go'da mock bildirimler. Prebuild APK'da gerçek Android Notification Listener devreye girer — WhatsApp/SMS anlık okunur.</Text>
-              </View>
-              <Pressable onPress={()=>{ addMockNotification('WhatsApp','Demo','Yeni mock bildirim eklendi!', true); }} style={styles.addMockBtn}><Ionicons name="add" size={14} color={theme.colors.textOnPrimary}/></Pressable>
+              <View style={{flex:1, gap:4}}><Text style={styles.listenerTitle}>Bildirim İzni (Native)</Text><Text style={styles.listenerText}>Expo Go mock · APK'da gerçek Notification Listener</Text></View>
+              <Pressable onPress={()=>{ addMockNotification('WhatsApp','Demo','Yeni mock bildirim!', true); }} style={styles.addMockBtn}><Ionicons name="add" size={14} color={theme.colors.textOnPrimary}/></Pressable>
             </View>
-            <FlatList data={notifications} keyExtractor={n=>n.id} renderItem={({item})=> <NotificationCard item={item} onRead={markRead} onAskYanki={handleAskYankiFromNotif} />} contentContainerStyle={{paddingVertical:8, paddingBottom:24}} style={{flex:1}} ListEmptyComponent={<View style={styles.center}><Ionicons name="notifications-off-outline" size={28} color={theme.colors.textDim}/><Text style={styles.centerText}>Bildirim yok</Text></View>} />
+            <FlatList data={notifications} keyExtractor={n=>n.id} renderItem={({item})=> <NotificationCard item={item} onRead={markRead} onAskYanki={async item=>{ setActiveTab('chat'); handleSend(`Şunu yorumla: [${item.app}] ${item.text}`); }} />} contentContainerStyle={{paddingVertical:8, paddingBottom:24}} style={{flex:1}} ListEmptyComponent={<View style={styles.center}><Ionicons name="notifications-off-outline" size={28} color={theme.colors.textDim}/><Text style={styles.centerText}>Bildirim yok</Text></View>} />
           </View>
         ) : activeTab==='memory' ? (
-          <FlatList data={filteredMemories ?? memories} keyExtractor={m=>m.id} ListHeaderComponent={
+          <FlatList data={displayMemories} keyExtractor={m=>m.id} ListHeaderComponent={
             <>
               <View style={styles.memoryHeader}>
                 <View style={styles.memoryStat}><Ionicons name="bulb" size={14} color={theme.colors.primary}/><Text style={styles.statText}>{memories.length} anı</Text></View>
@@ -282,11 +353,11 @@ export default function Home(){
         ) : (
           <ScrollView style={{flex:1}} contentContainerStyle={{gap:12, paddingBottom:24}}>
             <TelegramSettings onConnected={async()=>setTelegramOk(await isTelegramConfigured())} />
-            <View style={styles.tgInfo}><Text style={styles.tgTitle}>Durum: {telegramOk ? '✅ Bağlı' : '⚠️ Token ekle'}</Text><Text style={styles.tgText}>Bot aktifse Yankı yanıtları Telegram'a da gider.</Text><Pressable onPress={async()=>{ const c=await getTelegramConfig(); if(!c.botToken) Alert.alert('Eksik','Token ekle'); else { sendTelegramMessage('Yankı Faz 6 test ✅').then(()=>Alert.alert('Gönderildi','Telegram\'a gitti')).catch(e=>Alert.alert('Hata',e.message)); }}} style={styles.tgTestBtn}><Ionicons name="paper-plane" size={14} color={theme.colors.primary}/><Text style={styles.tgTestText}>Test gönder</Text></Pressable></View>
+            <View style={styles.tgInfo}><Text style={styles.tgTitle}>Durum: {telegramOk ? '✅ Bağlı' : '⚠️ Token ekle'}</Text><Text style={styles.tgText}>Bot aktifse Yankı yanıtları Telegram'a da gider.</Text><Pressable onPress={async()=>{ const c=await getTelegramConfig(); if(!c.botToken) Alert.alert('Eksik','Token ekle'); else { sendTelegramMessage('Yankı Faz 7 test ✅').then(()=>Alert.alert('Gönderildi','Telegram\'a gitti')).catch(e=>Alert.alert('Hata',e.message)); }}} style={styles.tgTestBtn}><Ionicons name="paper-plane" size={14} color={theme.colors.primary}/><Text style={styles.tgTestText}>Test gönder</Text></Pressable></View>
           </ScrollView>
         )}
 
-        <Text style={styles.footer}>Gece Radyosu · Faz 5 Bildirim · Faz 6 Araştırma · Hafıza akıllı · Telegram polling</Text>
+        <Text style={styles.footer}>Faz 7 Gözlemci · 5dk polling + Rutin 60sn · Gece Radyosu · 17-22 aktif</Text>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -299,13 +370,13 @@ const styles=StyleSheet.create({
   flex:{flex:1},
   tabBarWrap:{ maxHeight:46, borderBottomWidth:1, borderBottomColor:theme.colors.border, backgroundColor:theme.colors.backgroundWarm },
   tabBar:{ gap:6, paddingHorizontal:12, paddingVertical:8, alignItems:'center' },
-  tab:{ flexDirection:'row', gap:5, alignItems:'center', paddingHorizontal:12, paddingVertical:7, borderRadius:999, backgroundColor:theme.colors.surface, borderWidth:1, borderColor:theme.colors.border },
+  tab:{ flexDirection:'row', gap:5, alignItems:'center', paddingHorizontal:10, paddingVertical:7, borderRadius:999, backgroundColor:theme.colors.surface, borderWidth:1, borderColor:theme.colors.border },
   tabActive:{ backgroundColor:theme.colors.primary, borderColor:theme.colors.primary, shadowColor:theme.colors.primary, shadowOpacity:0.3, shadowRadius:8, elevation:4 },
   tabText:{fontSize:11, fontWeight:'700', color:theme.colors.textMuted},
   tabTextActive:{color:theme.colors.textOnPrimary},
   badge:{ minWidth:16, height:16, borderRadius:8, backgroundColor:theme.colors.backgroundWarm, borderWidth:1, borderColor:theme.colors.border, alignItems:'center', justifyContent:'center', paddingHorizontal:4 },
   badgeActive:{ backgroundColor:theme.colors.textOnPrimary, borderColor:theme.colors.textOnPrimary },
-  badgeImp:{ backgroundColor:theme.colors.error, borderColor:theme.colors.error },
+  badgeAlert:{ backgroundColor:theme.colors.warning, borderColor:theme.colors.warning },
   badgeText:{fontSize:9, fontWeight:'800', color:theme.colors.textMuted},
   badgeTextActive:{color:theme.colors.primary},
   modelBar:{flexDirection:'row', gap:8, paddingHorizontal:12, paddingVertical:6, borderBottomWidth:1, borderBottomColor:theme.colors.border, alignItems:'center'},
@@ -323,6 +394,7 @@ const styles=StyleSheet.create({
   center:{alignItems:'center', gap:8, padding:32},
   centerText:{fontSize:14, fontWeight:'600', color:theme.colors.textMuted},
   sub:{fontSize:12, color:theme.colors.textDim, textAlign:'center'},
+  subCenter:{textAlign:'center', fontSize:11, color:theme.colors.textDim, padding:12},
   list:{flex:1},
   thinking:{flexDirection:'row', gap:8, alignItems:'center', paddingHorizontal:16, paddingVertical:10},
   thinkingText:{fontSize:12, color:theme.colors.textMuted, fontStyle:'italic'},
@@ -342,8 +414,22 @@ const styles=StyleSheet.create({
   input:{flex:1, fontSize:15, color:theme.colors.text, paddingVertical:10, maxHeight:100},
   send:{width:44, height:44, borderRadius:12, backgroundColor:theme.colors.primary, alignItems:'center', justifyContent:'center'},
   sendDis:{backgroundColor:theme.colors.surfaceElevated, borderWidth:1, borderColor:theme.colors.border},
-  sectionHead:{paddingHorizontal:16, paddingVertical:8},
-  sectionText:{fontSize:11, fontWeight:'700', color:theme.colors.textDim, textTransform:'uppercase'},
+  sectionHeader:{flexDirection:'row', gap:6, paddingHorizontal:16, paddingVertical:8, alignItems:'center', backgroundColor:theme.colors.backgroundWarm, borderBottomWidth:1, borderBottomColor:theme.colors.border},
+  sectionTitle:{fontSize:11, fontWeight:'800', color:theme.colors.textMuted, textTransform:'uppercase', letterSpacing:0.5},
+  observerControls:{flexDirection:'row', gap:8, paddingHorizontal:16, alignItems:'center'},
+  scanBtn:{flexDirection:'row', gap:6, paddingHorizontal:14, paddingVertical:8, borderRadius:999, backgroundColor:theme.colors.primary, alignItems:'center'},
+  scanText:{fontSize:12, fontWeight:'800', color:theme.colors.textOnPrimary},
+  observerStats:{flex:1, padding:10, borderRadius:10, backgroundColor:theme.colors.surface, borderWidth:1, borderColor:theme.colors.border},
+  obStatsText:{fontSize:11, color:theme.colors.textDim, textAlign:'center'},
+  watchInputWrap:{flexDirection:'row', gap:8, paddingHorizontal:16, alignItems:'center'},
+  watchInputBox:{flex:1, flexDirection:'row', gap:8, alignItems:'center', backgroundColor:theme.colors.surface, borderWidth:1, borderColor:theme.colors.border, borderRadius:12, paddingHorizontal:12, height:42},
+  watchInput:{flex:1, fontSize:13, color:theme.colors.text},
+  watchAddBtn:{width:42, height:42, borderRadius:12, backgroundColor:theme.colors.primary, alignItems:'center', justifyContent:'center'},
+  quickWatches:{flexDirection:'row', gap:6, paddingHorizontal:16, flexWrap:'wrap'},
+  quickWatch:{paddingHorizontal:10, paddingVertical:6, borderRadius:999, backgroundColor:theme.colors.surface, borderWidth:1, borderColor:theme.colors.border},
+  quickWatchText:{fontSize:11, fontWeight:'600', color:theme.colors.textMuted},
+  addRoutineBtn:{marginLeft:'auto', paddingHorizontal:10, paddingVertical:4, borderRadius:999, backgroundColor:theme.colors.primaryGlow, borderWidth:1, borderColor:'rgba(45,212,191,0.3)'},
+  addRoutineText:{fontSize:11, fontWeight:'700', color:theme.colors.primary},
   researchInputWrap:{flexDirection:'row', gap:8, padding:12, backgroundColor:theme.colors.backgroundWarm, borderBottomWidth:1, borderBottomColor:theme.colors.border, alignItems:'flex-end'},
   researchInputBox:{flex:1, flexDirection:'row', gap:8, alignItems:'center', backgroundColor:theme.colors.surface, borderWidth:1, borderColor:theme.colors.border, borderRadius:12, paddingHorizontal:12, minHeight:46, paddingVertical:6},
   researchInput:{flex:1, fontSize:13, color:theme.colors.text, maxHeight:80},

@@ -1,9 +1,50 @@
 export type AppMode = 'idle' | 'listening' | 'thinking' | 'speaking';
 export interface Message { id:string; role:'user'|'assistant'; content:string; timestamp:number; model?:string; isError?:boolean; }
 export interface Reminder { id:string; text:string; dueAt:number; done:boolean; createdAt:number; notificationId?:string; }
-export type ActiveTab = 'chat' | 'reminders' | 'memory' | 'research' | 'notifications' | 'telegram';
+export type ActiveTab = 'chat' | 'reminders' | 'memory' | 'research' | 'notifications' | 'telegram' | 'observer';
 export interface MemoryRecord { id:string; text:string; sourceChatIds?:string; createdAt:number; }
 export interface SummaryRecord { id:string; periodStart:number; periodEnd:number; summary:string; messageCount:number; createdAt:number; }
 export interface TelegramConfig { botToken:string; chatId:string; enabled:boolean; }
 export interface NotificationItem { id:string; app:string; title:string; text:string; timestamp:number; read:boolean; important?:boolean; }
 export interface ResearchJob { id:string; query:string; status:'idle'|'searching'|'analyzing'|'done'|'error'; webResults?:string; result?:string; sources?:string[]; createdAt:number; durationMs?:number; }
+// Faz 7
+export type WatchSource = 'web' | 'telegram' | 'notification' | 'custom';
+export type RoutineTriggerType = 'time' | 'interval' | 'event' | 'watch';
+export type RoutineActionType = 'notify' | 'speak' | 'research' | 'telegram' | 'summary';
+export interface WatchItem {
+  id:string;
+  query:string;
+  source:WatchSource;
+  intervalMinutes:number;
+  lastCheck:number|null;
+  lastValue:string|null;
+  lastChange:number|null;
+  enabled:boolean;
+  alertThreshold:string;
+  createdAt:number;
+  checkCount:number;
+  changeCount:number;
+}
+export interface Routine {
+  id:string;
+  name:string;
+  description:string;
+  icon:string;
+  trigger:{ type:RoutineTriggerType; time?:string; intervalMinutes?:number; event?:string; watchId?:string; };
+  actions:{ type:RoutineActionType; content?:string; query?:string }[];
+  enabled:boolean;
+  lastRun:number|null;
+  nextRun:number|null;
+  runCount:number;
+  createdAt:number;
+}
+export interface ObservationLog {
+  id:string;
+  watchId:string;
+  watchQuery:string;
+  oldValue:string|null;
+  newValue:string;
+  changed:boolean;
+  summary:string;
+  timestamp:number;
+}

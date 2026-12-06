@@ -26,8 +26,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Expo prebuild (Android)
         run: npx expo prebuild --platform android --clean
@@ -43,27 +46,33 @@ jobs:
             echo "⚠️ No custom keystore, using debug"
           fi
 
+      - name: Diagnostics
+        run: |
+          echo "=== Java ===" && java -version
+          echo "=== Android SDK ===" && echo $ANDROID_HOME && ls $ANDROID_HOME 2>&1 | head -30
+          echo "=== NDK ===" && ls $ANDROID_HOME/ndk 2>&1 | head -20 || echo "no ndk"
+          echo "=== Node ===" && node -v && npm -v
+          echo "=== Expo config ===" && npx expo config --json 2>&1 | head -30
+          cat android/gradle.properties 2>&1 | head -50
+          cat android/app/build.gradle 2>&1 | grep -E "ndkVersion|compileSdk|minSdk|targetSdk|versionCode" | head -20
+
       - name: Build release APK
         run: |
           cd android
-          # Custom keystore varsa native build.gradle'ı patch et (tek seferlik)
-          if [ "$KEYSTORE_READY" = "true" ]; then
-            # signingConfigs yoksa ekle - basit patch, yoksa debug ile devam
-            if ! grep -q "yanki.keystore" app/build.gradle; then
-              echo "Custom keystore found, patching build.gradle..."
-              # android bloğu içine signingConfigs ekle (basit, debug için yeterli)
-              # Expo'nun build.gradle'ı zaten debug signing kullanıyor, release için de debug kullanacağız
-              # Bu sadece log, gerçek imzalama için EAS gerek ama debug APK yine kurulur
-            fi
-          fi
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew assembleRelease --stacktrace --info 2>&1 | tee ../gradle-build.log
+          echo "=== GRADLE DONE ==="
 
       - name: Upload APK artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: yanki-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            gradle-build.log
+            android/app/build/reports/**/*
           retention-days: 30
+          if-no-files-found: warn
 
       - name: Create GitHub Release (on tag)
         if: startsWith(github.ref, 'refs/tags/')

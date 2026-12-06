@@ -5,6 +5,19 @@
  */
 
 import Voice from '@react-native-voice/voice';
+import { Audio } from 'expo-av';
+
+/** Android'de RECORD_AUDIO çalışma zamanı izni olmadan SpeechRecognizer sessizce hata verir. */
+export async function ensureMicPermission(): Promise<boolean> {
+  try {
+    const perm = await Audio.getPermissionsAsync();
+    if (perm.granted) return true;
+    const req = await Audio.requestPermissionsAsync();
+    return !!req.granted;
+  } catch {
+    return true; // izin API'si yoksa engine kendi sorar
+  }
+}
 
 export type SpeechState = 'idle' | 'listening' | 'processing';
 export type SpeechCallbacks = {
@@ -50,6 +63,8 @@ async function ensureInit(callbacks: SpeechCallbacks) {
 export async function startListening(callbacks: SpeechCallbacks, locale: string = 'tr-TR') {
   await ensureInit(callbacks);
   try {
+    const micOk = await ensureMicPermission();
+    if (!micOk) throw new Error('Mikrofon izni verilmedi. Ayarlar → Uygulamalar → Yankı → İzinler.');
     const available = await Voice.isAvailable();
     if (!available) throw new Error('SpeechRecognizer bu cihazda desteklenmiyor');
 

@@ -1,38 +1,138 @@
 /**
- * Yankı - Gece Radyosu Tema (Faz 5-6 görsel upgrade)
- * Sıcak antrasit + firuze + vurgu katmanları
+ * Yankı — Tasarım Sistemi v2 (Gece Radyosu · Premium)
+ *
+ * Tek kaynak: renk, tipografi, boşluk, gölge, gradyan.
+ * Eski anahtarlar korunur (geriye dönük uyum), üzerine yeni katman eklendi.
  */
+
+export const palette = {
+  // Zemin: gece siyahı, hafif sıcak
+  ink: '#08090A',
+  inkSoft: '#0C0E0E',
+  inkWarm: '#101312',
+  // Yüzeyler
+  shell: '#141817',
+  shellHi: '#1A1F1D',
+  shellRaised: '#222826',
+  outline: 'rgba(255,255,255,0.07)',
+  outlineStrong: 'rgba(255,255,255,0.13)',
+  // Marka
+  teal: '#35E0BF',
+  tealDeep: '#0FA98F',
+  tealSoft: '#8AF4DF',
+  tealGlow: 'rgba(53,224,191,0.16)',
+  tealGlowStrong: 'rgba(53,224,191,0.34)',
+  // Sıcak vurgu (radyо lambası)
+  amber: '#F0B478',
+  amberDeep: '#D08B45',
+  // Metin
+  cream: '#F4F6F4',
+  creamWarm: '#E7E3D9',
+  mute: '#9BA6A1',
+  dim: '#6A7470',
+  // Durum
+  danger: '#F26D6D',
+  dangerSoft: 'rgba(242,109,109,0.12)',
+  ok: '#35E0BF',
+  warn: '#F0B478',
+  // Cam / katman
+  glass: 'rgba(20,24,23,0.82)',
+  scrim: 'rgba(4,5,5,0.72)',
+  onTeal: '#04201B',
+} as const;
+
+export const gradients = {
+  screen: ['#0B0F0E', '#08090A', '#08090A'] as const,
+  card: ['rgba(255,255,255,0.055)', 'rgba(255,255,255,0.012)'] as const,
+  teal: ['#4BEBCB', '#0FA98F'] as const,
+  tealSoft: ['rgba(53,224,191,0.18)', 'rgba(53,224,191,0.02)'] as const,
+  amber: ['#F7C98B', '#D08B45'] as const,
+  dusk: ['#11181A', '#0C0F10'] as const,
+  hero: ['rgba(53,224,191,0.16)', 'rgba(53,224,191,0.02)', 'rgba(0,0,0,0)'] as const,
+} as const;
+
 export const theme = {
   colors: {
-    background: '#141413',
-    backgroundWarm: '#1A1A18',
-    surface: '#1E1E1C',
-    surfaceHover: '#252520',
-    surfaceElevated: '#2A2A28',
-    border: '#2E2E2C',
-    borderLight: '#3A3A38',
-    primary: '#2DD4BF',
-    primaryDark: '#14B8A6',
-    primaryLight: '#5EEAD4',
-    primaryGlow: 'rgba(45, 212, 191, 0.15)',
-    primaryGlowStrong: 'rgba(45, 212, 191, 0.35)',
-    text: '#F5F3ED',
-    textWarm: '#E8E0D6',
-    textMuted: '#9A9590',
-    textDim: '#6B6560',
-    textOnPrimary: '#0F1E1C',
-    success: '#2DD4BF',
-    warning: '#F59E0B',
-    error: '#EF4444',
-    listening: '#2DD4BF',
-    speaking: '#F59E0B',
-    idle: '#6B6560',
+    // geriye dönük
+    background: palette.ink,
+    backgroundWarm: palette.inkWarm,
+    surface: palette.shell,
+    surfaceHover: palette.shellHi,
+    surfaceElevated: palette.shellRaised,
+    border: palette.outline,
+    borderLight: palette.outlineStrong,
+    primary: palette.teal,
+    primaryDark: palette.tealDeep,
+    primaryLight: palette.tealSoft,
+    primaryGlow: palette.tealGlow,
+    primaryGlowStrong: palette.tealGlowStrong,
+    text: palette.cream,
+    textWarm: palette.creamWarm,
+    textMuted: palette.mute,
+    textDim: palette.dim,
+    textOnPrimary: palette.onTeal,
+    success: palette.ok,
+    warning: palette.warn,
+    error: palette.danger,
+    listening: palette.teal,
+    speaking: palette.amber,
+    idle: palette.dim,
+    overlay: palette.glass,
+    glass: palette.glass,
     // yeni
-    overlay: 'rgba(20,20,19,0.85)',
-    glass: 'rgba(30,30,28,0.7)',
+    accent: palette.amber,
+    accentDeep: palette.amberDeep,
+    cream: palette.cream,
+    dangerSoft: palette.dangerSoft,
+    scrim: palette.scrim,
+    outlineStrong: palette.outlineStrong,
+    tealGlowSoft: 'rgba(53,224,191,0.10)',
   },
-  spacing: { xs:4, sm:8, md:16, lg:24, xl:32, xxl:48 },
-  radii: { sm:8, md:12, lg:16, xl:20, pill:999 },
-  fonts: { regular:'System', medium:'System', bold:'System' },
+  gradients,
+  spacing: { xxs: 2, xs: 4, sm: 8, md: 12, base: 16, lg: 24, xl: 32, xxl: 48 },
+  radii: { xs: 8, sm: 10, md: 14, lg: 18, xl: 24, xxl: 32, pill: 999 },
+  /**
+   * Tipografi ölçeği — Manrope.
+   * `lib/fonts.ts` yüklenmezse System'e düşer (fallback aynı satırda tanımlı).
+   */
+  type: {
+    display: { fontSize: 32, lineHeight: 38, fontFamily: 'Manrope_800ExtraBold', letterSpacing: -0.6 },
+    h1: { fontSize: 24, lineHeight: 30, fontFamily: 'Manrope_800ExtraBold', letterSpacing: -0.4 },
+    h2: { fontSize: 18, lineHeight: 24, fontFamily: 'Manrope_700Bold', letterSpacing: -0.2 },
+    h3: { fontSize: 16, lineHeight: 22, fontFamily: 'Manrope_700Bold' },
+    body: { fontSize: 15, lineHeight: 22, fontFamily: 'Manrope_400Regular' },
+    bodyMedium: { fontSize: 15, lineHeight: 22, fontFamily: 'Manrope_500Medium' },
+    bodySm: { fontSize: 13.5, lineHeight: 20, fontFamily: 'Manrope_400Regular' },
+    label: { fontSize: 12.5, lineHeight: 17, fontFamily: 'Manrope_600SemiBold' },
+    overline: { fontSize: 11, lineHeight: 14, fontFamily: 'Manrope_700Bold', letterSpacing: 1.4 },
+    caption: { fontSize: 11.5, lineHeight: 15, fontFamily: 'Manrope_500Medium' },
+    mono: { fontSize: 12, lineHeight: 16, fontFamily: 'Menlo' },
+  },
+  shadow: {
+    soft: {
+      shadowColor: '#000000',
+      shadowOpacity: 0.35,
+      shadowRadius: 18,
+      shadowOffset: { width: 0, height: 10 },
+      elevation: 8,
+    },
+    glow: {
+      shadowColor: palette.teal,
+      shadowOpacity: 0.35,
+      shadowRadius: 22,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 12,
+    },
+  },
+  fonts: {
+    regular: 'Manrope_400Regular',
+    medium: 'Manrope_500Medium',
+    semibold: 'Manrope_600SemiBold',
+    bold: 'Manrope_700Bold',
+    extrabold: 'Manrope_800ExtraBold',
+  },
+  /** Dokunma hedefi minimumu (erişilebilirlik) */
+  hit: 44,
 } as const;
+
 export type Theme = typeof theme;

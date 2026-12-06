@@ -1,0 +1,218 @@
+import React, { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { theme } from '../../lib/theme';
+import { Sheet } from '../ui/Sheet';
+import { Segmented } from '../ui/kit';
+import { Routine } from '../../lib/types';
+
+const TIMES = ['08:00', '12:00', '17:00', '20:00', '22:00'];
+const INTERVALS = [30, 60, 180, 360];
+const ACTION_LABELS: Record<string, string> = {
+  notify: 'Bildirim',
+  speak: 'Sesli oku',
+  summary: 'Özet çıkar',
+};
+
+export function RoutineSheet({
+  visible,
+  onClose,
+  onCreate,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  onCreate: (routine: Routine) => Promise<void> | void;
+}) {
+  const [name, setName] = useState('');
+  const [triggerType, setTriggerType] = useState<'time' | 'interval'>('time');
+  const [time, setTime] = useState('20:00');
+  const [intervalMinutes, setIntervalMinutes] = useState(60);
+  const [action, setAction] = useState<'notify' | 'speak' | 'summary'>('notify');
+  const [content, setContent] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!visible) {
+      setName('');
+      setContent('');
+      setAction('notify');
+      setTriggerType('time');
+      setTime('20:00');
+      setIntervalMinutes(60);
+      setSaving(false);
+    }
+  }, [visible]);
+
+  const canSave = name.trim().length > 1 && !saving;
+
+  const save = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    const now = Date.now();
+    const trigger =
+      triggerType === 'time'
+        ? { type: 'time' as const, time }
+        : { type: 'interval' as const, intervalMinutes };
+    const nextRun =
+      triggerType === 'time'
+        ? nextOccurrence(time)
+        : now + intervalMinutes * 60 * 1000;
+
+    const routine: Routine = {
+      id: `rt-${now.toString(36)}${Math.random().toString(36).slice(2, 4)}`,
+      name: name.trim(),
+      description:
+        content.trim() ||
+        (action === 'summary' ? 'Sohbet ve hafızadan özet' : triggerType === 'time' ? `Her gün ${time}` : `${intervalMinutes} dakikada bir`),
+      icon: 'sparkles',
+      trigger,
+      actions: [{ type: action, content: content.trim() || undefined }],
+      enabled: true,
+      lastRun: null,
+      nextRun,
+      runCount: 0,
+      createdAt: now,
+    };
+    try {
+      await onCreate(routine);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Yeni rutin" subtitle="Yankı belirli zamanda kendi kendine çalışır">
+      <View style={styles.field}>
+        <Text style={styles.label}>Rutin adı</Text>
+        <TextInput
+          value={name}
+          onChangeText={setName}
+          placeholder="Örn. Akşam brifingi"
+          placeholderTextColor={theme.colors.textDim}
+          style={styles.input}
+          maxLength={40}
+        />
+      </View>
+
+      <View style={styles.field}>
+        <Text style={styles.label}>Ne zaman?</Text>
+        <Segmented
+          options={[
+            { id: 'time', label: 'Belirli saat' },
+            { id: 'interval', label: 'Aralık' },
+          ]}
+          value={triggerType}
+          onChange={setTriggerType}
+        />
+        {triggerType === 'time' ? (
+          <View style={styles.chips}>
+            {TIMES.map((t) => (
+              <Pressable
+                key={t}
+                onPress={() => setTime(t)}
+                style={[styles.chip, time === t && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, time === t && styles.chipTextActive]}>{t}</Text>
+              </Pressable>
+            ))}
+            <TextInput
+              value={time}
+              onChangeText={setTime}
+              placeholder="SS:DD"
+              placeholderTextColor={theme.colors.textDim}
+              style={[styles.input, styles.timeInput]}
+              keyboardType="numbers-and-punctuation"
+              maxLength={5}
+            />
+          </View>
+        ) : (
+          <View style={styles.chips}>
+            {INTERVALS.map((m) => (
+              <Pressable
+                key={m}
+                onPress={() => setIntervalMinutes(m)}
+                style={[styles.chip, intervalMinutes === m && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, intervalMinutes === m && styles.chipTextActive]}>
+                  {m < 60 ? `${m} dk` : `${m / 60} saat`}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+
+      <View style={styles.field}>
+        <Text style={styles.label}>Ne yapsın?</Text>
+        <View style={styles.chips}>
+          {(['notify', 'speak', 'summary'] as const).map((a) => (
+            <Pressable key={a} onPress={() => setAction(a)} style={[styles.chip, action === a && styles.chipActive]}>
+              <Text style={[styles.chipText, action === a && styles.chipTextActive]}>{ACTION_LABELS[a]}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <TextInput
+          value={content}
+          onChangeText={setContent}
+          placeholder={action === 'summary' ? 'Özet konusu (opsiyonel)' : 'Mesaj / not (opsiyonel)'}
+          placeholderTextColor={theme.colors.textDim}
+          style={[styles.input, styles.multiline]}
+          multiline
+          maxLength={200}
+        />
+      </View>
+
+      <Pressable onPress={save} disabled={!canSave} style={[styles.save, !canSave && { opacity: 0.45 }]}>
+        <LinearGradient colors={[...theme.gradients.teal]} style={styles.saveGradient}>
+          <Text style={styles.saveText}>{saving ? 'Kaydediliyor…' : 'Rutini oluştur'}</Text>
+        </LinearGradient>
+      </Pressable>
+      <Text style={styles.note}>
+        Not: Rutinler uygulama açıkken çalışır. Android’de uygulama kapalıyken zamanlanmış bildirimler için hatırlatıcı kullan.
+      </Text>
+    </Sheet>
+  );
+}
+
+function nextOccurrence(timeStr: string): number {
+  const [hh, mm] = timeStr.split(':').map(Number);
+  const next = new Date();
+  next.setHours(Number.isFinite(hh) ? hh : 20, Number.isFinite(mm) ? mm : 0, 0, 0);
+  if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
+  return next.getTime();
+}
+
+const styles = StyleSheet.create({
+  field: { gap: 8 },
+  label: { ...theme.type.label, color: theme.colors.textMuted, fontSize: 11.5 },
+  input: {
+    ...theme.type.bodySm,
+    color: theme.colors.text,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    minHeight: 44,
+  },
+  multiline: { minHeight: 64, textAlignVertical: 'top' },
+  timeInput: { width: 78, textAlign: 'center' },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, alignItems: 'center' },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: theme.radii.pill,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  chipActive: { backgroundColor: theme.colors.primaryGlow, borderColor: 'rgba(53,224,191,0.45)' },
+  chipText: { ...theme.type.label, fontSize: 11.5, color: theme.colors.textMuted },
+  chipTextActive: { color: theme.colors.primary },
+  save: { borderRadius: theme.radii.md, overflow: 'hidden', marginTop: 4 },
+  saveGradient: { alignItems: 'center', justifyContent: 'center', paddingVertical: 14 },
+  saveText: { ...theme.type.label, fontSize: 14, color: theme.colors.textOnPrimary },
+  note: { ...theme.type.caption, fontSize: 10.5, color: theme.colors.textDim, lineHeight: 15 },
+});

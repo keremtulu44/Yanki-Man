@@ -1,210 +1,225 @@
 # 🔔 YANKI — Gece Radyosu
 
-> Kulaklıkla çalışan kişisel AI asistanı. Eller serbest, müzik dinlerken, yürürken, otururken.
+> Kulaklıkla çalışan kişisel AI asistanı. Eller serbest; yürürken, çalışırken, dinlenirken.
 
 ```
-Aktif saatler: 17:00 - 22:00
-Uyandırma: "Hey Yankı" (Faz 1b) + Dokun-Konuş (Faz 1a ✅)
+Aktif saatler: 17:00 – 22:00
+Uyandırma: dokun-konuş (✅) · "Hey Yankı" (planlı)
 Dil: TR + EN karışık
-Tema: Koyu — Gece Radyosu · turkuaz vurgu
+Tema: gece siyahı · firuze vurgu · sıcak amber
+Sürüm: v1.1.0 (yerel yönlendirme + akışlı yanıt + kota ölçer)
 ```
 
 ---
 
 ## 1. Ne yapar?
 
-- **Anlık cevap:** Sor → hızlı bilgi (fast/fleet)
-- **Takip:** "Şunu takip et" → değişiklik olunca müziği kesip bildirir (Faz 3+)
-- **Veri okuma:** Hazır verileri kulaklıkta sesli okur
-- **Hatırlatma:** Zamanlanmış işler (Faz 2)
-- **Uzun araştırma:** Gerektiğinde deep + web (Exa) ile derin analiz
+- **Hızlı yanıt:** kısa soruya 1–2 cümle, “Detaylandır” ile uzatma
+- **Güncel bilgi:** borsa, kur, hava, haber gibi sorularda **tek çağrıda** web araması (Exa)
+- **Derin araştırma:** web → deep sentez, kaynaklı yanıt
+- **Gözlemci:** “doları takip et” → anlamlı değişimde müziği kesip bildirir
+- **Hatırlatıcı:** doğal dil (“yarın 09:00 toplantı”) → cihazda zamanlanır
+- **Hafıza:** seninle ilgili notlar + dönem özetleri
+- **Rutinler:** belirli saatte özet / bildirim / sesli okuma
+- **Bildirim kutusu:** gelen bildirimleri tek dokunuşta özetler
+- **Telegram:** yanıtlar ve hatırlatıcılar Telegram’a da gider
 
 Yankı bir sohbet botu değil — **takip eden ve bildiren** asistandır.
 
 ---
 
-## 2. Hızlı Başlat
+## 2. APK (telefondan kur)
+
+En son test APK’sı **Releases** sayfasında:
+
+```
+https://github.com/keremtulu44/Yanki-Man/releases
+```
+
+- `test-…` etiketli *pre-release* → test APK (debug keystore ile imzalı)
+- `v1.1.0` etiketli sürüm → gizli anahtarlarla imzalanmış üretim APK’sı
+
+Kurulum: APK’ya dokun → “bilinmeyen kaynaklara izin ver” → kur. Aynı imzayla
+gelen güncellemeler üzerine kurulabilir.
+
+> Her push’ta CI otomatik olarak APK üretir. `main`’e veya `v*` etiketine giden
+> build’ler sürüm APK’sı, dal build’leri test APK’sı olarak yayınlanır.
+
+---
+
+## 3. Hızlı başlat
 
 ```bash
-# Klonla
 git clone https://github.com/keremtulu44/Yanki-Man.git
 cd Yanki-Man
-
-# Paketleri kur
 npm install
-
-# .env doldur (private repo → anahtar commit edilebilir)
-cp .env.example .env
-# EXPO_PUBLIC_APIWRAPPER_URL ve KEY'i gir
-
-# Çalıştır (Expo Go veya emulator)
-npm start
-# → QR'ı Expo Go ile okut
+cp .env.example .env      # API adresi + anahtar
+npm start                 # Expo Go / emulator
 ```
 
-### Android APK (CI)
-
-- `main`'e push → GitHub Actions otomatik APK üretir → **Artifacts**'ten indir
-- Tag `v1.0.0` → Release'e APK eklenir → telefondan doğrudan kur
-
-Versiyon artırmak için `app.json` → `version` ve `android.versionCode` artır.
-
----
-
-## 3. ApiWrapper
-
-OpenAI uyumlu endpoint:
+Kontroller:
 
 ```bash
-curl -X POST "https://<SUNUCU-ADRESİNİZ>/v1/chat/completions" \
-  -H "Authorization: Bearer <APIWRAPPER_API_KEY>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "fast",
-    "messages": [{"role":"user","content":"Merhaba Yankı"}],
-    "stream": false
-  }'
+npm run test:router       # yönlendirici davranış testleri (23 senaryo)
+npx tsc --noEmit          # tip kontrolü
+npx expo export --platform android   # bundle doğrulama (Android SDK gerekmez)
 ```
 
-### Modeller
-
-| Model | Ne için | Arkası |
-|-------|---------|--------|
-| `fast` | Sesli sohbet, hızlı yanıt — **varsayılan** | Hız öncelikli |
-| `fleet` | Genel sohbet, default | Groq / NVIDIA / CF / Gemini'den biri |
-| `deep` | Araştırma, karar desteği | Uzun context |
-| `web` | Web araması + özet | Exa → fleet ile özet |
-| `code` | Kod üretimi | İleride |
-| `vision` | Görsel analiz | İleride |
-| `max` / `free` / `auto` | `fleet` aliasları | — |
-
-Sağlayıcı dağılımı (otomatik yedeklemeli):
-
-- **Groq ×2** — `openai/gpt-oss-120b` + `openai/gpt-oss-20b` · 10 req/dk/yuva · ~200k token/gün/yuva
-- **NVIDIA ×2** — `meta/llama-3.3-70b` + `deepseek-v4-flash` · 5 req/dk · 4.096 max çıktı token
-- **Cloudflare ×2** — `zai/glm-4.7-flash` + `llama-3.3-70b-fp8` · 10 req/dk · neuron kotası
-- **Gemini ×2** — `gemini-3.8-flash` + `3.5-flash-lite` · 5 req/dk
-- **Exa ×2** — arama kredisi (LLM token değil)
-
-> Hata/kota durumunda yanıt başlamamışsa başka sağlayıcı denenir. Yanıt başladıktan sonra birleştirilmez.
-
-### Token
-
-- Varsayım: **1 istek ≈ 1.500 token** (500 giriş + 1.000 yanıt)
-- Çıktı tavanı: **8.192 token** (NVIDIA'da 4.096)
-- 100 istek ≈ 150k token · 1.000 istek ≈ 1.5M token (planlama sayısı, sayaçtan doğrula)
-
----
-
-## 4. Proje Yapısı (Faz 1a)
-
-```
-yanki/
-├── .github/workflows/build-apk.yml   # CI → APK
-├── app/
-│   ├── _layout.tsx                   # Expo Router layout (dark statusbar)
-│   └── index.tsx                     # Ana ekran: Dokun-Konuş
-├── components/
-│   ├── MicButton.tsx                 # Yankı halkaları animasyonu
-│   ├── Waveform.tsx                  # Ses dalga formu
-│   ├── ChatBubble.tsx
-│   └── YankiHeader.tsx
-├── lib/
-│   ├── apiwrapper.ts                 # OpenAI uyumlu client
-│   ├── speech.ts                     # Android SpeechRecognizer (Voice)
-│   ├── tts.ts                        # Android TTS (expo-speech, erkek sesi)
-│   ├── storage.ts                    # SQLite + SecureStore (Faz 2 hazır)
-│   ├── theme.ts                      # Gece Radyosu renkleri
-│   └── types.ts
-├── assets/                           # icon / splash / adaptive-icon
-├── app.json                          # Expo config (com.yanki.app)
-├── package.json
-├── .env.example
-└── .env                              # private repo → commit edilebilir
-```
-
----
-
-## 5. Tasarım — Gece Radyosu
-
-- **Zemin:** sıcak koyu antrasit `#141413` (soğuk siyah değil)
-- **Vurgu:** turkuaz / firuze `#2DD4BF`
-- **Metin:** sıcak beyaz `#F5F3ED` · muted `#9A9590`
-- **Motif:** eşmerkezli yankı halkaları + ses dalga formu
-- **Tipografi:** System (TR karakter destekli), geniş harf aralığı başlık
-- **His:** özenle tasarlanmış radyo — jenerik AI değil
-
-Kaçınılanlar: mor-mavi gradient, kart yağmuru, Inter/Roboto default, jenerik düzen.
-
----
-
-## 6. Keystore (kritik)
-
-> Aynı keystore ile imzalanmayan APK **üzerine kurulamaz**.
+APK’yı yerelde üretmek (Android SDK + JDK 17 gerekir):
 
 ```bash
-keytool -genkeypair -v -keystore yanki.keystore -alias yanki -keyalg RSA -keysize 2048 -validity 10000
-# şifreleri NOT ET
-
-# Base64'e çevir (Linux/Mac)
-base64 -w 0 yanki.keystore > yanki-keystore-base64.txt
-# Windows PowerShell:
-# [Convert]::ToBase64String([IO.File]::ReadAllBytes("yanki.keystore")) > yanki-keystore-base64.txt
+npm run build:android
+# çıktı: android/app/build/outputs/apk/release/app-release.apk
 ```
 
-GitHub → Settings → Secrets → Actions:
+---
 
-- `KEYSTORE_BASE64` · `KEYSTORE_PASSWORD` · `KEY_ALIAS=yanki` · `KEY_PASSWORD`
+## 4. Mimari — neden yönetici model yok?
 
-Yedekle: USB + şifre yöneticisi. Kaybedersen güncelleme yapamazsın.
+Her mesajda ayrı bir “yönetici LLM” çağırmak gecikmeyi +0,6–1,3 sn artırır ve
+günlük istek kapasitesini yarıya indirir (≈266 → ≈133). Yankı bunun yerine
+**yerel, deterministik bir router** kullanır: 0 ms, 0 ek istek, cevap için tek API çağrısı.
+
+```
+ses/metin → yerel router → önbellek → hafıza bağlamı → TEK API çağrısı (akış) → yanıt
+                                                        ↓ kullanıcı isterse
+                                                    “Detaylandır” (1 istek)
+```
+
+Ayrıntılı hesap, niyet tablosu ve kota gerçeği: [`docs/MIMARI.md`](docs/MIMARI.md)
+
+| Niyet | Model | Çıktı | Gecikme |
+|---|---|---|---|
+| selam / kısa soru | `fast` | 220 token | ~1 sn |
+| varsayılan | `fleet` | 520 token | ~1–2 sn |
+| güncel veri | `web` | 900 token | ~2–4 sn |
+| araştırma / analiz | `deep` | 2.200 token | ~4–8 sn |
+| kod | `code` | 1.600 token | ~2–4 sn |
+
+Kota korumaları: 3 dk web önbelleği · gözlemci taban 30 dk + arka planda durur ·
+değişim karşılaştırması önce yerel · “önce kısa” çıktı sınırları · günlük kullanım sayacı.
 
 ---
 
-## 7. Yol Haritası
+## 5. Proje yapısı
 
-- ✅ **Faz 1a:** Dokun-Konuş + koyu tema + dalga formu + TTS (bu branch)
-- ⏳ **Faz 1b:** "Hey Yankı" (Porcupine) + kilitli ekran + foreground service 17-22
-- ⏳ **Faz 2:** SQLite geçmiş + hatırlatıcılar
-- ⏳ **Faz 3:** Akıllı hafıza (özet + arama)
-- ⏳ **Faz 4:** Telegram botu
-- ⏳ **Faz 5:** Notification Listener (WhatsApp/SMS okuma)
-- ⏳ **Faz 6:** Araştırma ajanı (web + deep)
-- ⏳ **Faz 7:** Gözlemci + otomasyon
-- ⏳ **Faz 8:** Finans botu
+```
+app/
+├── _layout.tsx              # SafeArea + Toast + font yükleme
+└── index.tsx                # orkestrasyon (ekranlar arası durum)
+components/
+├── screens/                 # Chat / Observer / Reminders / Research / Extras
+├── sheets/                  # Model / Ayarlar / Rutin / Hızlı işlem / Menü
+├── ui/                      # Card, Pill, Sheet, Toggle, Segmented, Toast
+├── Orb.tsx                  # marka küresi (nefes alan)
+├── Composer.tsx             # yazma + mikrofon + gönder
+├── VoiceOverlay.tsx         # tam ekran dinleme (düzenlenebilir transkript)
+├── RichText.tsx             # hafif markdown
+├── ChatBubble.tsx           # sohbet balonları
+├── BottomNav.tsx / AppHeader.tsx
+└── …Card.tsx                # takip, rutin, hatırlatıcı, bildirim, hafıza, araştırma
+lib/
+├── router.ts                # yerel niyet yönlendirici + testler
+├── assistant.ts             # router → bağlam → tek çağrı
+├── apiwrapper.ts            # OpenAI uyumlu istemci: SSE, timeout, retry, fallback
+├── cache.ts                 # kısa ömürlü yanıt önbelleği
+├── metrics.ts               # token/gecikme ölçümü, günlük bütçe
+├── memory.ts                # özet + ilgili hafıza (light mod)
+├── observer.ts              # takip + değişim algılama
+├── automation.ts            # rutinler
+├── reminders.ts             # TR zaman ayrıştırma + bildirim
+├── speech.ts / tts.ts       # STT + TTS
+├── storage.ts               # SQLite + SecureStore
+├── settings.ts              # tercihler
+├── theme.ts                 # tasarım sistemi v2
+└── fonts.ts                 # Manrope
+scripts/
+├── router.test.ts           # davranış testleri
+└── ci-signing.js            # release/debug imza seçimi
+```
 
 ---
 
-## 8. Teknoloji
+## 6. Tasarım — Gece Radyosu v2
 
-- Mobil: **React Native (Expo SDK 52, Expo Router 4)**
-- STT: **Android SpeechRecognizer** (`@react-native-voice/voice`, TR/EN)
-- TTS: **Android TextToSpeech** (`expo-speech`, erkek sesi)
-- Veri: **SQLite** (`expo-sqlite`, yerel — internetsiz geçmiş)
-- Build: **GitHub Actions CI → APK** (EAS yok)
-- Maliyet: kişisel kullanımda neredeyse sıfır (native ses + Actions ücretsiz)
+- **Zemin:** `#08090A` gece siyahı · yüzey `#141817` · çizgi `%7 beyaz`
+- **Vurgu:** firuze `#35E0BF` · sıcak amber `#F0B478`
+- **Tipografi:** Manrope (400–800) · ölçekli başlık/gövde/etiket
+- **Motif:** eşmerkezli yankı halkaları, nefes alan küre, ince gradyanlar
+- **Navigasyon:** 5 sekmeli alt bar + menü sayfası (hafıza, bildirim, telegram, ayarlar)
+- **Erişilebilirlik:** en az 44 px dokunma hedefi, `accessibilityLabel`, `accessibilityRole`
+- **Animasyon:** RN Animated (reanimated bağımlılığı yok) — düşük cihazlarda da akıcı
+
+Kaçınılanlar: mor-mavi gradient, kart yağmuru, 9–10 px mikro yazılar, jenerik AI görünümü.
 
 ---
 
-## 9. Ortam Değişkenleri
+## 7. İmzalama (CI)
+
+İki mod var, ikisi de otomatik:
+
+| Durum | İmza | Sonuç |
+|---|---|---|
+| Secret yok | Expo debug keystore | kurulabilir **test APK** |
+| `SIGNING_KEYSTORE_BASE64` + `SIGNING_PASSWORD` var | senin keystore’un | üretim APK’sı |
+
+Keystore üretimi:
+
+```bash
+keytool -genkeypair -v -keystore yanki.keystore -alias yanki \
+  -keyalg RSA -keysize 2048 -validity 10000
+base64 -w 0 yanki.keystore > yanki-base64.txt
+```
+
+GitHub → Settings → Secrets and variables → Actions:
+
+- `SIGNING_KEYSTORE_BASE64` (tek satır, `MII…` ile başlar)
+- `SIGNING_PASSWORD`
+- `SIGNING_ALIAS` (opsiyonel, varsayılan `yanki`)
+
+> Aynı keystore ile imzalanmayan APK, öncekinin **üzerine kurulamaz**. Yedekle.
+
+---
+
+## 8. Ortam değişkenleri
 
 `.env.example` → `.env`:
 
 | Değişken | Açıklama |
-|----------|----------|
+|---|---|
 | `EXPO_PUBLIC_APIWRAPPER_URL` | `https://<SUNUCU>/v1/chat/completions` |
-| `EXPO_PUBLIC_APIWRAPPER_KEY` | `Bearer <APIWRAPPER_API_KEY>` |
-| `EXPO_PUBLIC_MODEL_FAST` | `fast` (varsayılan) |
+| `EXPO_PUBLIC_APIWRAPPER_KEY` | ApiWrapper erişim anahtarı |
+| `EXPO_PUBLIC_MODEL_FAST` | `fast` |
 | `EXPO_PUBLIC_MODEL_FLEET` | `fleet` |
 | `EXPO_PUBLIC_MODEL_DEEP` | `deep` |
+| `EXPO_PUBLIC_MODEL_WEB` | `web` |
 | `EXPO_PUBLIC_TTS_RATE` | `1.0` |
-| `EXPO_PUBLIC_TTS_PITCH` | `0.95` (erkek için hafif düşük) |
+| `EXPO_PUBLIC_TTS_PITCH` | `0.95` |
 
-Bu repo **private ve tek kullanıcı** olduğu için `.env` commit edilebilir — `.gitignore` bilerek `.env`'i ignore etmiyor.
+> **Güvenlik:** `EXPO_PUBLIC_*` değerleri APK’nın içine gömülür. Kişisel testte sorun
+> değil; APK’yı paylaşacaksan anahtarı cihazda Ayarlar → API bölümünden gir ve build
+> sırasında `.env`’e yazma. Kalıcı çözüm: küçük bir sunucu proxy’si.
 
 ---
 
-## 10. Lisans
+## 9. Yol haritası
 
-Kişisel kullanım. Keystore ve API anahtarlarını paylaşma.
+- ✅ Faz 1a — dokun-konuş, gece teması, TTS
+- ✅ Faz 2–3 — SQLite geçmiş, hatırlatıcılar, hafıza + özet
+- ✅ Faz 4–5 — Telegram, bildirim kutusu
+- ✅ Faz 6–7 — araştırma ajanı, gözlemci, rutinler
+- ✅ **Faz 8 (v1.1)** — yerel yönlendirme, akışlı yanıt, kota ölçer, premium arayüz, CI APK
+- ⏳ Faz 9 — “Hey Yankı” (Porcupine) + kilitli ekran foreground servis
+- ⏳ Faz 10 — gerçek Notification Listener servisi
+- ⏳ Faz 11 — sunucu proxy + çok adımlı görev yöneticisi
 
-— 6 Aralık 2026 · Yankı v1.0.0 (Faz 1a)
+---
+
+## 10. Teknoloji
+
+- **React Native / Expo SDK 52**, Expo Router 4, TypeScript strict
+- **STT:** `@react-native-voice/voice` (TR/EN) · izin: `expo-av`
+- **TTS:** `expo-speech` (TR ses, hız ayarlı)
+- **Veri:** `expo-sqlite` (geçmiş, hafıza, kullanım) + `expo-secure-store` (anahtar, tercih)
+- **UI:** RN Animated, LinearGradient, Manrope, Ionicons
+- **CI:** GitHub Actions → imzalı APK + artifact + release (EAS yok)

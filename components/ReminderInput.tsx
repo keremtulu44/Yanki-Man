@@ -1,133 +1,156 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, StyleSheet, Pressable, Alert } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../lib/theme';
+import { Card } from './ui/kit';
 
-type Props = {
-  onCreate: (text: string, dueAt: number) => void;
-  onNaturalCreate: (input: string) => Promise<boolean>;
-};
-
-const QUICK_CHIPS = [
+const QUICK = [
   { label: '10 dk sonra', value: '10 dakika sonra' },
   { label: '1 saat sonra', value: '1 saat sonra' },
   { label: 'Yarın 09:00', value: 'yarın 09:00' },
   { label: 'Bugün 18:00', value: 'bugün 18:00' },
 ];
 
-export function ReminderInput({ onCreate, onNaturalCreate }: Props) {
+export function ReminderInput({
+  onNaturalCreate,
+}: {
+  onCreate?: (text: string, dueAt: number) => void;
+  onNaturalCreate: (input: string) => Promise<boolean>;
+}) {
   const [text, setText] = useState('');
   const [timeText, setTimeText] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  const handleQuickAdd = async (chipValue: string) => {
-    const full = `${chipValue} ${text}`.trim() || chipValue;
-    const ok = await onNaturalCreate(full);
-    if (ok) {
-      setText('');
-      setTimeText('');
-    } else {
-      Alert.alert('Anlaşılmadı', `"${full}" zamanını çözemedim. Örn: "yarın 14:30 doktor"`);
-    }
-  };
-
-  const handleCreate = async () => {
-    if (!text.trim()) {
-      Alert.alert('Eksik', 'Hatırlatma metni yaz.');
+  const submit = async (combined: string) => {
+    if (!combined.trim()) {
+      Alert.alert('Eksik', 'Ne hatırlatılacağını yaz.');
       return;
     }
-    if (!timeText.trim()) {
-      Alert.alert('Zaman lazım', 'Örn: "10 dakika sonra" veya "yarın 09:00" yaz.');
-      return;
-    }
-    const combined = `${timeText} ${text}`.trim();
-    const ok = await onNaturalCreate(combined);
-    if (ok) {
-      setText('');
-      setTimeText('');
-    } else {
-      Alert.alert('Zaman anlaşılmadı', 'Örnek: "yarın 14:30" veya "2 saat sonra"');
+    setBusy(true);
+    try {
+      const ok = await onNaturalCreate(combined);
+      if (ok) {
+        setText('');
+        setTimeText('');
+      } else {
+        Alert.alert('Zamanı çözemedim', 'Örnek: “yarın 14:30 doktor” veya “10 dakika sonra çay”.');
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <View style={styles.wrap}>
-      <View style={styles.row}>
+    <Card style={{ gap: 10 }}>
+      <View style={styles.titleRow}>
+        <View style={styles.icon}>
+          <Ionicons name="alarm" size={15} color={theme.colors.primary} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>Yeni hatırlatıcı</Text>
+          <Text style={styles.sub}>Doğal dille yaz, Yankı zamanı anlar</Text>
+        </View>
+      </View>
+
+      <View style={styles.inputs}>
         <View style={styles.inputWrap}>
-          <Ionicons name="create-outline" size={16} color={theme.colors.textDim} />
+          <Ionicons name="create-outline" size={14} color={theme.colors.textDim} />
           <TextInput
             value={text}
             onChangeText={setText}
-            placeholder="Ne hatırlatayım? örn: ilaç al"
+            placeholder="Ne hatırlatayım? örn. ilaç al"
             placeholderTextColor={theme.colors.textDim}
             style={styles.input}
             returnKeyType="next"
+            maxLength={140}
           />
         </View>
-      </View>
-
-      <View style={styles.row}>
-        <View style={[styles.inputWrap, styles.timeWrap]}>
-          <Ionicons name="time-outline" size={16} color={theme.colors.primary} />
+        <View style={styles.inputWrap}>
+          <Ionicons name="time-outline" size={14} color={theme.colors.primary} />
           <TextInput
             value={timeText}
             onChangeText={setTimeText}
-            placeholder='Ne zaman? "10 dk sonra" veya "yarın 09:00"'
+            placeholder="Ne zaman? örn. yarın 09:00"
             placeholderTextColor={theme.colors.textDim}
             style={styles.input}
+            onSubmitEditing={() => submit(`${timeText} ${text}`.trim())}
+            returnKeyType="done"
+            maxLength={60}
           />
         </View>
-        <Pressable onPress={handleCreate} style={styles.addBtn}>
-          <Ionicons name="add" size={20} color={theme.colors.textOnPrimary} />
-        </Pressable>
       </View>
 
-      <View style={styles.chipsRow}>
-        {QUICK_CHIPS.map((c) => (
-          <Pressable key={c.label} onPress={() => handleQuickAdd(c.value)} style={styles.chip}>
+      <View style={styles.chips}>
+        {QUICK.map((c) => (
+          <Pressable
+            key={c.label}
+            onPress={() => submit(`${c.value} ${text}`.trim())}
+            style={styles.chip}
+            accessibilityRole="button"
+          >
             <Text style={styles.chipText}>{c.label}</Text>
           </Pressable>
         ))}
+        <Pressable
+          onPress={() => submit(`${timeText} ${text}`.trim())}
+          disabled={busy}
+          style={[styles.add, busy && { opacity: 0.5 }]}
+          accessibilityLabel="Hatırlatıcı ekle"
+        >
+          <Ionicons name="add" size={18} color={theme.colors.textOnPrimary} />
+        </Pressable>
       </View>
 
-      <Text style={styles.hint}>💡 Sesli: "Yarın 14:30'da toplantıyı hatırlat" de — otomatik ekler.</Text>
-    </View>
+      <Text style={styles.hint}>💡 Sesli: “Yarın 14:30 toplantıyı hatırlat” de — kendisi kurar.</Text>
+    </Card>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { padding: 16, gap: 10, backgroundColor: theme.colors.backgroundWarm, borderBottomWidth: 1, borderBottomColor: theme.colors.border },
-  row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  icon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.primaryGlow,
+    borderWidth: 1,
+    borderColor: 'rgba(53,224,191,0.22)',
+  },
+  title: { ...theme.type.h3, fontSize: 14.5, color: theme.colors.text },
+  sub: { ...theme.type.caption, fontSize: 10, color: theme.colors.textDim },
+  inputs: { gap: 8 },
   inputWrap: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: theme.colors.surface,
+    height: 44,
+    paddingHorizontal: 12,
+    borderRadius: theme.radii.md,
+    backgroundColor: theme.colors.background,
     borderWidth: 1,
     borderColor: theme.colors.border,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    minHeight: 44,
   },
-  timeWrap: { borderColor: 'rgba(45,212,191,0.3)' },
-  input: { flex: 1, fontSize: 14, color: theme.colors.text, paddingVertical: 10 },
-  addBtn: {
-    width: 44,
-    height: 44,
+  input: { flex: 1, ...theme.type.bodySm, color: theme.colors.text, paddingVertical: 0 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, alignItems: 'center' },
+  chip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: theme.radii.pill,
+    backgroundColor: theme.colors.background,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  chipText: { ...theme.type.label, fontSize: 10.5, color: theme.colors.textMuted },
+  add: {
+    marginLeft: 'auto',
+    width: 38,
+    height: 38,
     borderRadius: 12,
-    backgroundColor: theme.colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: theme.colors.primary,
   },
-  chipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: theme.colors.surface,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  chipText: { fontSize: 12, fontWeight: '600', color: theme.colors.textMuted },
-  hint: { fontSize: 11, color: theme.colors.textDim, fontStyle: 'italic', marginTop: 2 },
+  hint: { ...theme.type.caption, fontSize: 10, color: theme.colors.textDim, fontStyle: 'italic' },
 });

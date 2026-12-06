@@ -1,0 +1,158 @@
+import React from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { theme } from '../lib/theme';
+import { AppMode } from '../lib/types';
+
+export function Composer({
+  value,
+  onChangeText,
+  onSend,
+  onMic,
+  onStop,
+  onQuickActions,
+  mode,
+  disabled,
+}: {
+  value: string;
+  onChangeText: (t: string) => void;
+  onSend: () => void;
+  onMic: () => void;
+  onStop?: () => void;
+  onQuickActions: () => void;
+  mode: AppMode;
+  disabled?: boolean;
+}) {
+  const listening = mode === 'listening';
+  const thinking = mode === 'thinking';
+  const speaking = mode === 'speaking';
+  const canSend = !!value.trim() && !thinking;
+
+  return (
+    <View style={styles.wrap}>
+      <View style={styles.row}>
+        <Pressable
+          onPress={onQuickActions}
+          style={({ pressed }) => [styles.plus, pressed && { opacity: 0.6 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Hızlı işlemler"
+        >
+          <Ionicons name="add" size={20} color={theme.colors.textMuted} />
+        </Pressable>
+
+        <View style={styles.inputShell}>
+          <TextInput
+            value={value}
+            onChangeText={onChangeText}
+            placeholder={listening ? 'Dinliyorum…' : 'Bir şey sor…'}
+            placeholderTextColor={theme.colors.textDim}
+            style={styles.input}
+            multiline
+            maxLength={2000}
+            editable={!listening}
+            blurOnSubmit={false}
+            onSubmitEditing={() => canSend && onSend()}
+            returnKeyType="send"
+            accessibilityLabel="Mesaj yaz"
+          />
+        </View>
+
+        <Pressable
+          onPress={speaking && onStop ? onStop : onMic}
+          style={({ pressed }) => [
+            styles.mic,
+            listening && styles.micActive,
+            speaking && styles.micSpeaking,
+            pressed && { opacity: 0.75 },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={speaking ? 'Sesi durdur' : listening ? 'Dinlemeyi bitir' : 'Sesle sor'}
+        >
+          <Ionicons
+            name={speaking ? 'stop' : listening ? 'mic' : 'mic-outline'}
+            size={19}
+            color={listening ? theme.colors.textOnPrimary : speaking ? '#2A1904' : theme.colors.textWarm}
+          />
+        </Pressable>
+
+        <Pressable
+          onPress={onSend}
+          disabled={!canSend || disabled}
+          style={({ pressed }) => [styles.sendWrap, (!canSend || disabled) && styles.sendDisabled, pressed && { opacity: 0.8 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Gönder"
+        >
+          {thinking ? (
+            <ActivityIndicator size="small" color={theme.colors.textOnPrimary} />
+          ) : (
+            <LinearGradient
+              colors={canSend ? [...theme.gradients.teal] : ['#2A302E', '#222826']}
+              style={styles.sendGradient}
+            >
+              <Ionicons name="arrow-up" size={19} color={canSend ? theme.colors.textOnPrimary : theme.colors.textDim} />
+            </LinearGradient>
+          )}
+        </Pressable>
+      </View>
+      {listening ? <Text style={styles.hint}>Dinliyorum — bitirmek için mikrofon simgesine dokun</Text> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: {
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+    backgroundColor: '#0B0E0D',
+    paddingHorizontal: 10,
+    paddingTop: 9,
+    paddingBottom: Platform.OS === 'ios' ? 8 : 9,
+    gap: 5,
+  },
+  row: { flexDirection: 'row', alignItems: 'flex-end', gap: 7 },
+  plus: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  inputShell: {
+    flex: 1,
+    minHeight: 42,
+    maxHeight: 118,
+    borderRadius: 16,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    paddingHorizontal: 13,
+    justifyContent: 'center',
+  },
+  input: {
+    ...theme.type.body,
+    color: theme.colors.text,
+    paddingTop: Platform.OS === 'ios' ? 10 : 8,
+    paddingBottom: Platform.OS === 'ios' ? 10 : 8,
+    maxHeight: 104,
+  },
+  mic: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  micActive: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
+  micSpeaking: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
+  sendWrap: { width: 42, height: 42, borderRadius: 14, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  sendDisabled: { backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border },
+  sendGradient: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' },
+  hint: { ...theme.type.caption, fontSize: 10, color: theme.colors.textDim, textAlign: 'center' },
+});

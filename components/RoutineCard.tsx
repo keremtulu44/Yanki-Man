@@ -1,63 +1,119 @@
 import React from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../lib/theme';
 import { Routine } from '../lib/types';
+import { Card } from './ui/kit';
 
-type Props={ routine:Routine; onToggle:(id:string, enabled:boolean)=>void; onDelete:(id:string)=>void; onRun:(id:string)=>void; };
+const ACTION_LABEL: Record<string, string> = {
+  notify: 'bildirim',
+  speak: 'sesli',
+  summary: 'özet',
+  research: 'araştırma',
+  telegram: 'telegram',
+};
 
-export function RoutineCard({routine, onToggle, onDelete, onRun}:Props){
-  const isActive=routine.enabled;
-  const triggerLabel = routine.trigger.type==='time' ? `🕗 ${routine.trigger.time}` : routine.trigger.type==='interval' ? `⏱ ${routine.trigger.intervalMinutes}dk` : `🔔 ${routine.trigger.event||routine.trigger.watchId||'event'}`;
-  const nextLabel = routine.nextRun ? new Date(routine.nextRun).toLocaleTimeString('tr-TR',{hour:'2-digit', minute:'2-digit'}) : '-';
+export function RoutineCard({
+  routine,
+  onToggle,
+  onDelete,
+  onRun,
+}: {
+  routine: Routine;
+  onToggle: (id: string, enabled: boolean) => void;
+  onDelete: (id: string) => void;
+  onRun: (id: string) => void;
+}) {
+  const active = routine.enabled;
+  const trigger =
+    routine.trigger.type === 'time'
+      ? `her gün ${routine.trigger.time}`
+      : routine.trigger.type === 'interval'
+      ? `${routine.trigger.intervalMinutes} dakikada bir`
+      : routine.trigger.event || 'olay';
+
   return (
-    <View style={[styles.card, !isActive&&styles.disabled]}>
-      <View style={[styles.icon, {backgroundColor: isActive?theme.colors.primary:theme.colors.textDim}]}>
-        <Ionicons name={routine.icon as any} size={16} color="#fff" />
-      </View>
-      <View style={styles.content}>
-        <Text style={styles.name}>{routine.name}</Text>
-        <Text style={styles.desc} numberOfLines={1}>{routine.description}</Text>
-        <View style={styles.meta}>
-          <View style={styles.trigger}><Text style={styles.triggerText}>{triggerLabel}</Text></View>
-          <Text style={styles.next}>sıradaki {nextLabel}</Text>
-          {routine.runCount>0 && <Text style={styles.count}>{routine.runCount}× çalıştı</Text>}
+    <Card style={[styles.card, !active && { opacity: 0.55 }]}>
+      <View style={styles.top}>
+        <View style={[styles.icon, !active && { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <Ionicons name={routine.icon as any} size={15} color={active ? theme.colors.accent : theme.colors.textDim} />
         </View>
-        <View style={styles.actionsRow}>
-          {routine.actions.map((a,i)=>(<View key={i} style={styles.actionPill}><Text style={styles.actionText}>{a.type}</Text></View>))}
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={styles.name} numberOfLines={1}>{routine.name}</Text>
+          <Text style={styles.meta} numberOfLines={1}>
+            {trigger} · {routine.actions.map((a) => ACTION_LABEL[a.type] ?? a.type).join(', ')}
+          </Text>
         </View>
+        <Pressable
+          onPress={() => onToggle(routine.id, !active)}
+          hitSlop={8}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: active }}
+          accessibilityLabel={`${routine.name} rutini`}
+          style={[styles.toggle, active && styles.toggleOn]}
+        >
+          <View style={[styles.thumb, active && styles.thumbOn]} />
+        </Pressable>
       </View>
-      <View style={styles.right}>
-        <Pressable onPress={()=>onToggle(routine.id, !isActive)} style={[styles.toggle, isActive&&styles.toggleOn]}><View style={[styles.thumb, isActive&&styles.thumbOn]} /></Pressable>
-        <View style={styles.btnRow}>
-          <Pressable onPress={()=>onRun(routine.id)} style={styles.runBtn}><Ionicons name="play" size={12} color={theme.colors.textOnPrimary}/></Pressable>
-          <Pressable onPress={()=>onDelete(routine.id)} style={styles.delBtn}><Ionicons name="trash-outline" size={12} color={theme.colors.textDim}/></Pressable>
-        </View>
+
+      <View style={styles.bottomRow}>
+        <Text style={styles.next}>
+          {routine.nextRun ? `sıradaki ${new Date(routine.nextRun).toLocaleString('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'planlanmadı'}
+          {routine.runCount > 0 ? ` · ${routine.runCount}× çalıştı` : ''}
+        </Text>
+        <Pressable onPress={() => onRun(routine.id)} style={styles.run} accessibilityLabel="Rutini çalıştır">
+          <Ionicons name="play" size={10} color={theme.colors.textOnPrimary} />
+          <Text style={styles.runText}>Çalıştır</Text>
+        </Pressable>
+        <Pressable onPress={() => onDelete(routine.id)} hitSlop={6} style={styles.del} accessibilityLabel="Rutini sil">
+          <Ionicons name="trash-outline" size={13} color={theme.colors.textDim} />
+        </Pressable>
       </View>
-    </View>
+    </Card>
   );
 }
-const styles=StyleSheet.create({
-  card:{ flexDirection:'row', gap:12, padding:14, borderRadius:16, backgroundColor:theme.colors.surface, borderWidth:1, borderColor:theme.colors.border, marginHorizontal:16, marginVertical:4 },
-  disabled:{ opacity:0.5, backgroundColor:theme.colors.backgroundWarm },
-  icon:{ width:32, height:32, borderRadius:10, alignItems:'center', justifyContent:'center' },
-  content:{ flex:1, gap:4 },
-  name:{ fontSize:13, fontWeight:'800', color:theme.colors.text },
-  desc:{ fontSize:11, color:theme.colors.textMuted, lineHeight:14 },
-  meta:{ flexDirection:'row', gap:6, alignItems:'center', flexWrap:'wrap' },
-  trigger:{ paddingHorizontal:7, paddingVertical:3, borderRadius:999, backgroundColor:theme.colors.primaryGlow, borderWidth:1, borderColor:'rgba(45,212,191,0.25)' },
-  triggerText:{ fontSize:10, fontWeight:'700', color:theme.colors.primary },
-  next:{ fontSize:10, color:theme.colors.textDim },
-  count:{ fontSize:10, color:theme.colors.textMuted, fontWeight:'600' },
-  actionsRow:{ flexDirection:'row', gap:4, marginTop:2 },
-  actionPill:{ paddingHorizontal:6, paddingVertical:2, borderRadius:6, backgroundColor:theme.colors.backgroundWarm, borderWidth:1, borderColor:theme.colors.border },
-  actionText:{ fontSize:9, fontWeight:'700', color:theme.colors.textDim, textTransform:'uppercase' },
-  right:{ gap:8, alignItems:'center' },
-  toggle:{ width:32, height:18, borderRadius:9, backgroundColor:theme.colors.surfaceElevated, borderWidth:1, borderColor:theme.colors.border, padding:2 },
-  toggleOn:{ backgroundColor:theme.colors.primary, borderColor:theme.colors.primary },
-  thumb:{ width:12, height:12, borderRadius:6, backgroundColor:'#fff' },
-  thumbOn:{ alignSelf:'flex-end' },
-  btnRow:{ flexDirection:'row', gap:6 },
-  runBtn:{ width:24, height:24, borderRadius:7, backgroundColor:theme.colors.primary, alignItems:'center', justifyContent:'center' },
-  delBtn:{ width:24, height:24, borderRadius:7, backgroundColor:theme.colors.backgroundWarm, borderWidth:1, borderColor:theme.colors.border, alignItems:'center', justifyContent:'center' },
+
+const styles = StyleSheet.create({
+  card: { gap: 9, padding: 12 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  icon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(240,180,120,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(240,180,120,0.28)',
+  },
+  name: { ...theme.type.label, fontSize: 13.5, color: theme.colors.text },
+  meta: { ...theme.type.caption, fontSize: 10, color: theme.colors.textDim },
+  toggle: {
+    width: 40,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: theme.colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    padding: 2,
+    justifyContent: 'center',
+  },
+  toggleOn: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
+  thumb: { width: 17, height: 17, borderRadius: 9, backgroundColor: '#fff' },
+  thumbOn: { alignSelf: 'flex-end' },
+  bottomRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  next: { ...theme.type.caption, fontSize: 9.5, color: theme.colors.textDim, flex: 1 },
+  run: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: theme.colors.primaryGlow,
+    borderWidth: 1,
+    borderColor: 'rgba(53,224,191,0.25)',
+  },
+  runText: { fontSize: 9.5, fontFamily: theme.fonts.bold, color: theme.colors.primary },
+  del: { padding: 4 },
 });

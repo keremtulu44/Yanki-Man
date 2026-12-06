@@ -1,5 +1,22 @@
 export type AppMode = 'idle' | 'listening' | 'thinking' | 'speaking';
-export interface Message { id:string; role:'user'|'assistant'; content:string; timestamp:number; model?:string; isError?:boolean; }
+export interface Message {
+  id:string;
+  role:'user'|'assistant';
+  content:string;
+  timestamp:number;
+  model?:string;
+  isError?:boolean;
+  /** Akış sürerken true — imleç gösterilir */
+  streaming?:boolean;
+  /** Yönlendirme etiketi: "Canlı web araması" gibi */
+  routeLabel?:string;
+  /** "Detaylandır" düğmesi gösterilsin mi */
+  expandable?:boolean;
+  /** Detay isteğinde kullanılacak özgün soru */
+  sourceQuestion?:string;
+  /** Bu mesaj önceki kısa yanıtın detayı mı */
+  detailOf?:string;
+}
 export interface Reminder { id:string; text:string; dueAt:number; done:boolean; createdAt:number; notificationId?:string; }
 export type ActiveTab = 'chat' | 'reminders' | 'memory' | 'research' | 'notifications' | 'telegram' | 'observer';
 export interface MemoryRecord { id:string; text:string; sourceChatIds?:string; createdAt:number; }

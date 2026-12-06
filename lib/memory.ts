@@ -10,14 +10,27 @@ import { chatWithYanki, ChatMessage } from './apiwrapper';
 const SUMMARY_THRESHOLD = 40; // 40 mesaj geçince özetle
 const KEEP_RECENT = 15; // en son 15 mesaj ham gönder
 
-export async function buildSmartContext(currentInput: string, allMessages: ChatRecord[]): Promise<ChatMessage[]> {
+export interface ContextOptions {
+  /** Hızlı yanıtlarda bağlamı küçült: daha az ön-token => daha hızlı ilk kelime */
+  light?: boolean;
+  /** Bu turda tutulacak ham mesaj sayısı */
+  keepRecent?: number;
+}
+
+export async function buildSmartContext(
+  currentInput: string,
+  allMessages: ChatRecord[],
+  options: ContextOptions = {}
+): Promise<ChatMessage[]> {
+  const keep = Math.max(2, Math.min(options.keepRecent ?? KEEP_RECENT, 24));
+  const light = options.light === true;
   // allMessages already sorted ASC
-  const recent = allMessages.slice(-KEEP_RECENT);
-  const older = allMessages.slice(0, -KEEP_RECENT);
+  const recent = allMessages.slice(-keep);
+  const older = allMessages.slice(0, -keep);
 
   let context: ChatMessage[] = [];
 
-  // 1) Hafıza: ilgili memory'leri ara
+  // 1) Hafıza: ilgili memory'leri ara (hızlı modda en fazla 2 kayıt)
   try {
     const keywords = extractKeywords(currentInput);
     let relevantMems: MemoryRecord[] = [];
@@ -26,18 +39,18 @@ export async function buildSmartContext(currentInput: string, allMessages: ChatR
       relevantMems.push(...hits);
     }
     // unique
-    relevantMems = Array.from(new Map(relevantMems.map(m=>[m.id,m])).values()).slice(0, 5);
+    relevantMems = Array.from(new Map(relevantMems.map(m=>[m.id,m])).values()).slice(0, light ? 2 : 5);
     if (relevantMems.length > 0) {
       const memText = relevantMems.map(m=>`- ${m.text}`).join('\n');
       context.push({ role:'system', content: `[HAFIZA - ilgili geçmiş bilgiler]\n${memText}` });
     }
   } catch {}
 
-  // 2) Özetler: en son 2 özet
+  // 2) Özetler: en son 2 özet (hızlı modda sadece 1 ve kısaltılmış)
   try {
-    const summaries = await getSummaries(2);
+    const summaries = await getSummaries(light ? 1 : 2);
     if (summaries.length > 0) {
-      const sumText = summaries.map(s=>`[${new Date(s.periodStart).toLocaleDateString('tr-TR')} - ${new Date(s.periodEnd).toLocaleDateString('tr-TR')}]: ${s.summary}`).join('\n');
+      const sumText = summaries.map(s=>`[${new Date(s.periodStart).toLocaleDateString('tr-TR')} - ${new Date(s.periodEnd).toLocaleDateString('tr-TR')}]: ${s.summary.slice(0, light ? 240 : 1000)}`).join('\n');
       context.push({ role:'system', content: `[ÖZETLER - eski sohbetlerin özeti]\n${sumText}` });
     } else if (older.length > 0) {
       // özet yoksa eski mesajları kısaca ver
@@ -54,8 +67,8 @@ export async function buildSmartContext(currentInput: string, allMessages: ChatR
     context.push({ role: m.role, content: m.content });
   }
 
-  // 4) Mevcut soru + hafıza arama ipucu
-  if (currentInput) {
+  // 4) Mevcut soru + hafıza arama ipucu (hızlı modda atlanır)
+  if (currentInput && !light) {
     // arama için keyword bazlı geçmiş ekle
     try {
       const hits = await searchChatHistoryKeywords(currentInput, allMessages);

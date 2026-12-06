@@ -70,6 +70,19 @@ export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
       );
       CREATE INDEX IF NOT EXISTS idx_logs_watchId ON observation_logs(watchId);
       CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON observation_logs(timestamp);
+      -- Kullanım ölçümü (kota görünürlüğü)
+      CREATE TABLE IF NOT EXISTS usage (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        model TEXT NOT NULL,
+        tag TEXT,
+        ms INTEGER,
+        tokensIn INTEGER,
+        tokensOut INTEGER,
+        ok INTEGER,
+        streamed INTEGER,
+        at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_usage_at ON usage(at);
     `);
     return db;
   }catch(e){ console.warn('SQLite init failed',e); return null; }
@@ -78,7 +91,18 @@ export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
 // --- Chats ---
 export interface ChatRecord { id:string; role:'user'|'assistant'; content:string; model?:string; createdAt:number; }
 export async function saveChatMessage(msg:ChatRecord){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO chats (id, role, content, model, createdAt) VALUES (?,?,?,?,?)',[msg.id,msg.role,msg.content,msg.model||null,msg.createdAt]); }catch{} }
-export async function getChatHistory(limit=200):Promise<ChatRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<ChatRecord>('SELECT * FROM chats ORDER BY createdAt ASC LIMIT ?',[limit]); }catch{return [];} }
+/**
+ * En son N mesaj (eskiden yeniye).
+ * ÖNEMLİ: eski sürüm ORDER BY createdAt ASC LIMIT n kullanıyordu; 200 mesajdan sonra
+ * yeni mesajlar hiç görünmüyordu ("sohbet dondu" hatası). Artık DESC ile en yeniler alınır.
+ */
+export async function getChatHistory(limit=200):Promise<ChatRecord[]>{
+  const d=await getDB(); if(!d) return [];
+  try{
+    const rows = await d.getAllAsync<ChatRecord>('SELECT * FROM chats ORDER BY createdAt DESC LIMIT ?',[limit]);
+    return rows.reverse();
+  }catch{return [];}
+}
 export async function searchChatHistory(q:string,limit=50):Promise<ChatRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<ChatRecord>('SELECT * FROM chats WHERE content LIKE ? ORDER BY createdAt DESC LIMIT ?',[`%${q}%`,limit]); }catch{return [];} }
 export async function deleteChatMessage(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM chats WHERE id=?',[id]); }catch{} }
 export async function clearHistory(){ const d=await getDB(); if(!d) return; try{ await d.execAsync('DELETE FROM chats'); }catch{} }
@@ -198,4 +222,24 @@ export async function getObservationLogs(limit=50, watchId?:string):Promise<Obse
 export async function getRecentAlerts(limit=20):Promise<ObservationLog[]>{
   const d=await getDB(); if(!d) return [];
   try{ const rows=await d.getAllAsync<any>('SELECT * FROM observation_logs WHERE changed=1 ORDER BY timestamp DESC LIMIT ?',[limit]); return rows.map(r=>({ id:r.id, watchId:r.watchId, watchQuery:r.watchQuery, oldValue:r.oldValue, newValue:r.newValue, changed:!!r.changed, summary:r.summary, timestamp:r.timestamp })); }catch{return [];}
+}
+
+// --- Kullanım ölçümü ---
+export interface UsageRow {
+  model:string; tag:string; ms:number; tokensIn:number; tokensOut:number; ok:number; streamed:number; at:number;
+}
+export async function saveUsageRow(row:UsageRow){
+  const d=await getDB(); if(!d) return;
+  try{
+    await d.runAsync('INSERT INTO usage (model, tag, ms, tokensIn, tokensOut, ok, streamed, at) VALUES (?,?,?,?,?,?,?,?)',
+      [row.model, row.tag, row.ms, row.tokensIn, row.tokensOut, row.ok, row.streamed, row.at]);
+    // 30 günden eski kayıtları temizle (tablo şişmesin)
+    if (Math.random() < 0.05) {
+      await d.runAsync('DELETE FROM usage WHERE at < ?', [Date.now() - 30*24*60*60*1000]);
+    }
+  }catch{}
+}
+export async function getUsageSince(since:number):Promise<UsageRow[]>{
+  const d=await getDB(); if(!d) return [];
+  try{ return await d.getAllAsync<UsageRow>('SELECT * FROM usage WHERE at >= ? ORDER BY at DESC LIMIT 2000',[since]); }catch{return [];}
 }

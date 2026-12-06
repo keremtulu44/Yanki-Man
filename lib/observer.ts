@@ -49,24 +49,44 @@ export async function createWatchItem(query:string, source:WatchSource='web', in
 async function fetchCurrentValue(item:WatchItem):Promise<string>{
   try{
     const prompt=`Şu konunun GÜNCEL durumunu tek paragrafta, kısa ve net ver. Değer/özet odaklı:\n"${item.query}"\nSadece güncel bilgiyi yaz, giriş yapma.`;
-    const res=await chatWithYanki([{role:'user', content:prompt}], {model:'web', max_tokens:400});
+    const res=await chatWithYanki([{role:'user', content:prompt}], {model:'web', max_tokens:400, tag:'observer-check'});
     return res.trim().slice(0,600);
   }catch(e:any){
     return `kontrol hatası: ${e.message}`;
   }
 }
 
+/**
+ * Kota dostu değişim algılama:
+ * 1) Aynı metin → değişim yok (0 istek)
+ * 2) Anlamlı ölçüde farklı (Jaccard benzerliği düşük) → değişti (0 istek)
+ * 3) Sadece sınırda benzer metinlerde LLM'e sor (1 istek) — eskiden her kontrolde 2 istek gidiyordu.
+ */
 async function didMeaningfullyChange(oldVal:string|null, newVal:string):Promise<{changed:boolean; summary:string}>{
   if(!oldVal) return {changed:true, summary:'İlk ölçüm'};
   if(oldVal.trim()===newVal.trim()) return {changed:false, summary:'Değişim yok'};
+
+  const sim = similarity(oldVal, newVal);
+  if (sim < 0.72) return {changed:true, summary:'Belirgin değişim'};
+  if (sim > 0.96) return {changed:false, summary:'Önemsiz fark'};
+
   try{
-    const prompt=`Eski: "${oldVal.slice(0,300)}"\nYeni: "${newVal.slice(0,300)}"\nBu iki değer arasında ANLAMLI bir değişiklik var mı? Sadece "EVET: kısa özet" veya "HAYIR" yaz.`;
-    const ans=await chatWithYanki([{role:'user', content:prompt}], {model:'fast', max_tokens:120, temperature:0.2});
+    const prompt=`Eski: "${oldVal.slice(0,240)}"\nYeni: "${newVal.slice(0,240)}"\nBu iki değer arasında kullanıcı için ANLAMLI bir değişiklik var mı? Sadece "EVET: kısa özet" veya "HAYIR" yaz.`;
+    const ans=await chatWithYanki([{role:'user', content:prompt}], {model:'fast', max_tokens:80, temperature:0.2, tag:'observer-change'});
     if(ans.toLowerCase().startsWith('evet')) return {changed:true, summary:ans.replace(/^evet[:\- ]*/i,'').trim().slice(0,120) || 'Değişim algılandı'};
     return {changed:false, summary:'Anlamsız fark'};
   }catch{
-    return {changed: oldVal!==newVal, summary: oldVal!==newVal ? 'Değişim (LLM hatası fallback)' : 'Aynı'};
+    return {changed:true, summary:'Değişim (yerel karşılaştırma)'};
   }
+}
+
+/** Basit kelime kümesi benzerliği (0-1) */
+function similarity(a:string, b:string):number{
+  const norm=(t:string)=>t.toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N}\s]/gu,' ').split(/\s+/).filter(w=>w.length>2);
+  const A=new Set(norm(a)); const B=new Set(norm(b));
+  if(A.size===0||B.size===0) return 0;
+  let inter=0; A.forEach(w=>{ if(B.has(w)) inter++; });
+  return inter / Math.min(A.size, B.size);
 }
 
 export async function checkWatchItem(item:WatchItem):Promise<ObservationLog>{
@@ -127,9 +147,17 @@ export async function getObserverStats():Promise<{total:number; active:number; a
 }
 
 let bgTimer:any=null;
-export function startObserverPolling(intervalMs= 5*60*1000){
+
+/**
+ * Otomatik tarama.
+ * ÖNEMLİ: Dokümandaki 266 istek/gün varsayımına göre 5 dakikalık tarama kotayı bitiriyordu
+ * (günde 288 tarama × 2 istek). Artık taban 30 dakika ve ilk tarama 45 sn sonra.
+ */
+export const MIN_OBSERVER_MINUTES = 30;
+export function startObserverPolling(minutes = 30){
+  const safe = Math.max(MIN_OBSERVER_MINUTES, Number(minutes) || MIN_OBSERVER_MINUTES);
   if(bgTimer) clearInterval(bgTimer);
-  bgTimer=setInterval(()=>{ runAllChecks().catch(()=>{}); }, intervalMs);
-  setTimeout(()=>runAllChecks().catch(()=>{}), 10000);
+  bgTimer=setInterval(()=>{ runAllChecks().catch(()=>{}); }, safe*60*1000);
+  setTimeout(()=>runAllChecks().catch(()=>{}), 45000);
 }
 export function stopObserverPolling(){ if(bgTimer){ clearInterval(bgTimer); bgTimer=null; } }

@@ -2,40 +2,44 @@
   "expo": {
     "name": "Yankı",
     "slug": "yanki",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "yanki",
     "userInterfaceStyle": "dark",
+    "primaryColor": "#35E0BF",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#141413"
+      "backgroundColor": "#08090A"
     },
     "assetBundlePatterns": [
       "**/*"
     ],
     "ios": {
-      "supportsTablet": false
+      "supportsTablet": false,
+      "bundleIdentifier": "com.yanki.app"
     },
     "android": {
       "package": "com.yanki.app",
-      "versionCode": 1,
+      "versionCode": 2,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#141413"
+        "backgroundColor": "#08090A"
       },
+      "edgeToEdgeEnabled": false,
+      "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.WAKE_LOCK",
+        "android.permission.VIBRATE",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.USE_EXACT_ALARM",
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-      ],
-      "edgeToEdgeEnabled": true
+      ]
     },
     "plugins": [
       "expo-router",
@@ -44,13 +48,13 @@
         "expo-notifications",
         {
           "icon": "./assets/icon.png",
-          "color": "#2DD4BF"
+          "color": "#35E0BF"
         }
       ],
       [
         "expo-av",
         {
-          "microphonePermission": "Mikrofon izni konuşmanızı Yankı'ya iletmek için gerekli."
+          "microphonePermission": "Mikrofon izni, konuşmanızı Yankı'ya iletmek için gerekli."
         }
       ],
       [

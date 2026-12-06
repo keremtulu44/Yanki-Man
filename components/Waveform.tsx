@@ -1,66 +1,65 @@
-/**
- * Yankı - Ses Dalga Formu
- * Konuşurken / dinlerken animasyonlu çubuklar
- */
 import React, { useEffect, useRef } from 'react';
-import { View, StyleSheet, Animated, Easing } from 'react-native';
+import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { theme } from '../lib/theme';
 
-type Props = {
-  active: boolean;
+const BAR_COUNT = 23;
+
+export function Waveform({
+  active = false,
+  color = theme.colors.primary,
+  height = 34,
+}: {
+  active?: boolean;
   color?: string;
-  barCount?: number;
-  volume?: number; // 0..1, dışarıdan gelen ses şiddeti
-};
-
-export function Waveform({ active, color = theme.colors.primary, barCount = 24, volume = 0.5 }: Props) {
-  const anims = useRef<Animated.Value[]>([]);
-
-  if (anims.current.length !== barCount) {
-    anims.current = Array.from({ length: barCount }, () => new Animated.Value(0.25));
-  }
+  height?: number;
+}) {
+  const bars = useRef(Array.from({ length: BAR_COUNT }, () => new Animated.Value(0.15))).current;
 
   useEffect(() => {
-    if (!active) {
-      anims.current.forEach((a) => a.setValue(0.2));
-      return;
+    const loops: Animated.CompositeAnimation[] = [];
+    if (active) {
+      bars.forEach((v, i) => {
+        const center = 1 - Math.abs(i - (BAR_COUNT - 1) / 2) / ((BAR_COUNT - 1) / 2);
+        const peak = 0.45 + center * 0.55;
+        const loop = Animated.loop(
+          Animated.sequence([
+            Animated.delay(i * 34),
+            Animated.timing(v, {
+              toValue: peak,
+              duration: 360 + (i % 5) * 70,
+              easing: Easing.inOut(Easing.sin),
+              useNativeDriver: true,
+            }),
+            Animated.timing(v, {
+              toValue: 0.12 + center * 0.18,
+              duration: 420 + (i % 4) * 60,
+              easing: Easing.inOut(Easing.sin),
+              useNativeDriver: true,
+            }),
+          ])
+        );
+        loop.start();
+        loops.push(loop);
+      });
+    } else {
+      bars.forEach((v, i) => {
+        Animated.timing(v, { toValue: 0.12 + (i % 3) * 0.05, duration: 260, useNativeDriver: true }).start();
+      });
     }
-    const loops: Animated.CompositeAnimation[] = anims.current.map((val, i) => {
-      const duration = 320 + (i % 5) * 80 + Math.random() * 180;
-      const delay = (i * 40) % 300;
-      return Animated.loop(
-        Animated.sequence([
-          Animated.delay(delay),
-          Animated.timing(val, {
-            toValue: 0.35 + Math.random() * 0.65 * (0.5 + volume),
-            duration,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: false,
-          }),
-          Animated.timing(val, {
-            toValue: 0.15 + Math.random() * 0.25,
-            duration,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: false,
-          }),
-        ])
-      );
-    });
-    loops.forEach((l) => l.start());
     return () => loops.forEach((l) => l.stop());
-  }, [active, volume]);
+  }, [active, bars]);
 
   return (
-    <View style={styles.row}>
-      {anims.current.map((a, i) => (
+    <View style={[styles.row, { height }]} pointerEvents="none" accessibilityElementsHidden>
+      {bars.map((v, i) => (
         <Animated.View
           key={i}
           style={[
             styles.bar,
             {
-              backgroundColor: active ? color : theme.colors.border,
-              height: a.interpolate({ inputRange: [0, 1], outputRange: [6, 36] }) as any,
-              opacity: a.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] }) as any,
+              backgroundColor: color,
+              opacity: 0.35 + (i % 4) * 0.1,
+              transform: [{ scaleY: v }],
             },
           ]}
         />
@@ -70,17 +69,6 @@ export function Waveform({ active, color = theme.colors.primary, barCount = 24, 
 }
 
 const styles = StyleSheet.create({
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 3,
-    height: 40,
-    paddingHorizontal: 12,
-  },
-  bar: {
-    width: 3,
-    borderRadius: 2,
-    minHeight: 4,
-  },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3 },
+  bar: { width: 2.6, height: 30, borderRadius: 2 },
 });

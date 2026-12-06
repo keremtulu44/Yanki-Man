@@ -27,6 +27,10 @@ export function useAppFonts(): { loaded: boolean; error: Error | null } {
     Manrope_600SemiBold,
     Manrope_700Bold,
     Manrope_800ExtraBold,
+    // İkon fontu uygulama açılmadan yüklenir. Aksi halde alt menüdeki ve
+    // kartlardaki simgeler boş görünüyordu (font geç yükleniyordu).
+    // Yerel kopya: node_modules yolu release bundle'da çözülemezse diye yedek.
+    ionicons: require('../assets/fonts/ionicons.ttf'),
   });
   return { loaded, error: error ?? null };
 }

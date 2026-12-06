@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Font from 'expo-font';
 import { theme } from '../../lib/theme';
 import { Sheet } from '../ui/Sheet';
 import { Card, Pill, SectionTitle, Segmented, Toggle } from '../ui/kit';
@@ -18,6 +19,7 @@ export function SettingsSheet({
   onRefreshUsage,
   onClearChat,
   onApiChanged,
+  onOpenVoice,
   version,
 }: {
   visible: boolean;
@@ -29,6 +31,7 @@ export function SettingsSheet({
   onRefreshUsage: () => void;
   onClearChat: () => void;
   onApiChanged: () => void;
+  onOpenVoice: () => void;
   version: string;
 }) {
   const cfg = getApiConfig();
@@ -80,6 +83,10 @@ export function SettingsSheet({
   })();
 
   const ratio = Math.min(1, usage.tokens / DAILY_BUDGET_TOKENS);
+  let iconFont = false;
+  try {
+    iconFont = Font.isLoaded('ionicons');
+  } catch {}
 
   return (
     <Sheet visible={visible} onClose={onClose} title="Ayarlar" subtitle="Bağlantı, ses, kota ve veriler">
@@ -203,6 +210,16 @@ export function SettingsSheet({
           label="Dokunsal geri bildirim"
           hint="Dokunuşlarda hafif titreşim"
         />
+        <Pressable onPress={onOpenVoice} style={styles.voiceRow} accessibilityRole="button">
+          <Ionicons name="volume-medium-outline" size={16} color={theme.colors.primary} />
+          <View style={{ flex: 1, gap: 1 }}>
+            <Text style={styles.value}>Ses ve ton</Text>
+            <Text style={styles.hint}>
+              {prefs.voiceId ? 'Seçili ses' : 'Otomatik'} · perde {prefs.pitch.toFixed(2)} · hız {prefs.rate.toFixed(2)}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={15} color={theme.colors.textDim} />
+        </Pressable>
         <View style={styles.field}>
           <Text style={styles.label}>Gözlemci tarama aralığı</Text>
           <Segmented
@@ -239,6 +256,7 @@ export function SettingsSheet({
       <View style={styles.about}>
         <Text style={styles.aboutBrand}>YANKI · gece radyosu</Text>
         <Text style={styles.aboutText}>v{version} · yerel yönlendirme · akışlı yanıt · kota ölçer</Text>
+        <Text style={styles.aboutText}>ikon fontu: {iconFont ? 'yüklü ✓' : 'yüklenemedi'}</Text>
       </View>
     </Sheet>
   );
@@ -294,6 +312,19 @@ const styles = StyleSheet.create({
   },
   budgetFill: { height: 6, borderRadius: 3, backgroundColor: theme.colors.primary },
   field: { gap: 7, paddingTop: 8 },
+  voiceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    marginTop: 4,
+    borderRadius: theme.radii.md,
+    backgroundColor: theme.colors.primaryGlow,
+    borderWidth: 1,
+    borderColor: 'rgba(53,224,191,0.18)',
+    minHeight: 48,
+  },
   label: { ...theme.type.label, fontSize: 11.5, color: theme.colors.textMuted },
   infoRow: {
     flexDirection: 'row',

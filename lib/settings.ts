@@ -16,6 +16,10 @@ export interface Prefs {
   hints: boolean;
   /** TTS hızı */
   rate: number;
+  /** Seçilen TTS sesi (cihaz ses kimliği). null = otomatik */
+  voiceId: string | null;
+  /** TTS perdesi — düşük = daha derin/az robotik */
+  pitch: number;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -24,7 +28,9 @@ export const DEFAULT_PREFS: Prefs = {
   observerMinutes: 30,
   haptics: true,
   hints: true,
-  rate: 1.0,
+  rate: 0.98,
+  voiceId: null,
+  pitch: 0.9,
 };
 
 const KEY = 'yanki.prefs.v2';

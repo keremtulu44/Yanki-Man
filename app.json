@@ -2,7 +2,7 @@
   "expo": {
     "name": "Yankı",
     "slug": "yanki",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "yanki",
@@ -22,7 +22,7 @@
     },
     "android": {
       "package": "com.yanki.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#08090A"
@@ -42,6 +42,14 @@
       ]
     },
     "plugins": [
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/ionicons.ttf"
+          ]
+        }
+      ],
       "expo-router",
       "expo-sqlite",
       [
@@ -49,12 +57,6 @@
         {
           "icon": "./assets/icon.png",
           "color": "#35E0BF"
-        }
-      ],
-      [
-        "expo-av",
-        {
-          "microphonePermission": "Mikrofon izni, konuşmanızı Yankı'ya iletmek için gerekli."
         }
       ],
       [
@@ -67,6 +69,13 @@
           "ios": {
             "deploymentTarget": "15.1"
           }
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Mikrofon izni, konuşmanızı Yankı'ya iletmek için gerekli.",
+          "speechRecognitionPermission": "Konuşma tanıma, söylediklerinizi metne çevirmek için kullanılır."
         }
       ]
     ],

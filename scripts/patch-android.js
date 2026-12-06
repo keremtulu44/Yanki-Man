@@ -1,8 +1,7 @@
 /**
  * CI'da `expo prebuild` sonrası Android projesinde gerekli yamalar.
- * - @react-native-voice/voice: AGP 8 "namespace" zorunluluğu + eski support-lib
  * - Manifest: appComponentFactory çakışmasını çöz (androidx kazanır)
- * - gradle.properties: jetifier
+ * - gradle.properties: jetifier + androidX
  *
  * Yerelde `npx expo prebuild` sonrası da çalıştırılabilir: `node scripts/patch-android.js`
  */
@@ -22,64 +21,7 @@ function write(p, s) {
   console.log(`✓ ${p}`);
 }
 
-// 1) Voice kütüphanesi: 2019'dan kalma build.gradle tamamen yenilenir.
-//    (jcenter kapalı, com.facebook.react:react-native:+ artık yayınlanmıyor,
-//     package= özniteliği AGP 8'de hata veriyor, buildTools 28 kurulu değil)
-const voiceGradle = path.join(
-  'node_modules',
-  '@react-native-voice',
-  'voice',
-  'android',
-  'build.gradle'
-);
-const voiceManifest = path.join(
-  'node_modules',
-  '@react-native-voice',
-  'voice',
-  'android',
-  'src',
-  'main',
-  'AndroidManifest.xml'
-);
-
-if (fs.existsSync(voiceGradle)) {
-  fs.writeFileSync(
-    voiceGradle,
-    `apply plugin: 'com.android.library'
-
-android {
-    namespace "com.wenkesj.voice"
-    compileSdkVersion rootProject.ext.compileSdkVersion
-
-    defaultConfig {
-        minSdkVersion rootProject.ext.minSdkVersion
-        targetSdkVersion rootProject.ext.targetSdkVersion
-    }
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }
-}
-
-dependencies {
-    implementation fileTree(dir: 'libs', include: ['*.jar'])
-    implementation 'com.facebook.react:react-android'
-    implementation 'androidx.annotation:annotation:1.7.1'
-}
-`
-  );
-  console.log('✓ voice build.gradle yenilendi');
-
-  if (fs.existsSync(voiceManifest)) {
-    let vm = fs.readFileSync(voiceManifest, 'utf8');
-    vm = vm.replace(/\s*package="[^"]*"/, '');
-    fs.writeFileSync(voiceManifest, vm);
-    console.log('✓ voice manifest package= kaldırıldı');
-  }
-} else {
-  console.log('· @react-native-voice/voice bulunamadı (atlandı)');
-}
+// 1) (eski voice kütüphanesi kaldırıldı — expo-speech-recognition kullanılıyor)
 
 // 2) Manifest: tools:replace
 const manifest = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');

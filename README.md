@@ -7,7 +7,7 @@ Aktif saatler: 17:00 – 22:00
 Uyandırma: dokun-konuş (✅) · "Hey Yankı" (planlı)
 Dil: TR + EN karışık
 Tema: gece siyahı · firuze vurgu · sıcak amber
-Sürüm: v1.1.0 (yerel yönlendirme + akışlı yanıt + kota ölçer)
+Sürüm: v1.1.1 (yerel yönlendirme · akışlı yanıt · ses seçimi · kota ölçer)
 ```
 
 ---
@@ -209,6 +209,7 @@ GitHub → Settings → Secrets and variables → Actions:
 - ✅ Faz 4–5 — Telegram, bildirim kutusu
 - ✅ Faz 6–7 — araştırma ajanı, gözlemci, rutinler
 - ✅ **Faz 8 (v1.1)** — yerel yönlendirme, akışlı yanıt, kota ölçer, premium arayüz, CI APK
+- ✅ **v1.1.1** — ses çökmesi giderildi (yeni STT modülü), simge fontu gömüldü, ses seçimi
 - ⏳ Faz 9 — “Hey Yankı” (Porcupine) + kilitli ekran foreground servis
 - ⏳ Faz 10 — gerçek Notification Listener servisi
 - ⏳ Faz 11 — sunucu proxy + çok adımlı görev yöneticisi
@@ -218,8 +219,8 @@ GitHub → Settings → Secrets and variables → Actions:
 ## 10. Teknoloji
 
 - **React Native / Expo SDK 52**, Expo Router 4, TypeScript strict
-- **STT:** `@react-native-voice/voice` (TR/EN) · izin: `expo-av`
-- **TTS:** `expo-speech` (TR ses, hız ayarlı)
+- **STT:** `expo-speech-recognition` (cihazın Google tanıyıcısı, TR/EN)
+- **TTS:** `expo-speech` — cihazdaki Türkçe sesler arasından seçim, örnek dinleme, perde/hız
 - **Veri:** `expo-sqlite` (geçmiş, hafıza, kullanım) + `expo-secure-store` (anahtar, tercih)
 - **UI:** RN Animated, LinearGradient, Manrope, Ionicons
 - **CI:** GitHub Actions → imzalı APK + artifact + release (EAS yok)

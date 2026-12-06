@@ -55,3 +55,21 @@
 - Secret yoksa **debug keystore ile kurulabilir test APK**; secret varsa üretim imzası.
 - Her dal push’unda `test-<dal>` etiketli release’e APK yüklenir (telefondan indirilebilir).
 - Sürüm: **1.1.0 / versionCode 2**.
+
+## v1.1.1 — 2026-12
+
+### Düzeltilen hatalar
+- **Ses kullanınca çökme:** `@react-native-voice/voice` (2019'dan kalma, Android 14 / RN 0.76
+  uyumsuz) tamamen kaldırıldı. Yerine Expo uyumlu `expo-speech-recognition` geldi;
+  hatalar artık Türkçe mesaja çevriliyor (izin, ağ, tanıma yok).
+- **Alt menü ve kartlardaki simgeler görünmüyordu:** ikon fontu uygulama açılmadan
+  yüklenmiyordu. Artık `assets/fonts/ionicons.ttf` yerel kopyadan, `useFonts` ile
+  uygulama iskeleti çizilmeden önce yükleniyor; ayrıca `expo-font` plugin'iyle APK'ya gömülü.
+- `expo-av` bağımlılığı kaldırıldı (yalnızca mikrofon izni için kullanılıyordu).
+
+### Ses
+- **Ses seçimi:** Ayarlar → **Ses ve ton**. Cihazdaki Türkçe sesler listelenir, her biri
+  tek dokunuşla dinlenir, seçim kalıcıdır.
+- **Daha az robot:** perde 0.90 (derin seçenek 0.75), hız 0.98; uzun yanıt cümlelere
+  bölünerek okunur (tek düze uzun cümle yerine nefes aralıkları).
+- Türkçe ses yoksa Google Konuşma Sentezi'nden dil paketi indirme yönlendirmesi.

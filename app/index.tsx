@@ -27,6 +27,7 @@ import { ModelSheet } from '../components/sheets/ModelSheet';
 import { QuickActionsSheet, QuickAction } from '../components/sheets/QuickActionsSheet';
 import { MenuSheet, MenuTarget } from '../components/sheets/MenuSheet';
 import { SettingsSheet } from '../components/sheets/SettingsSheet';
+import { VoiceSheet } from '../components/sheets/VoiceSheet';
 import { RoutineSheet } from '../components/sheets/RoutineSheet';
 import { VoiceOverlay } from '../components/VoiceOverlay';
 import { useToast } from '../components/ui/Toast';
@@ -172,6 +173,7 @@ export default function Home() {
   const [quickSheet, setQuickSheet] = useState(false);
   const [menuSheet, setMenuSheet] = useState(false);
   const [settingsSheet, setSettingsSheet] = useState(false);
+  const [voiceSheet, setVoiceSheet] = useState(false);
   const [routineSheet, setRoutineSheet] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
 
@@ -354,11 +356,16 @@ export default function Home() {
       if (!prefs?.tts) return;
       const token = ++speechTokenRef.current;
       try {
-        await speak(toSpeech(text), { language: 'tr-TR', rate: prefs.rate });
+        await speak(toSpeech(text), {
+          language: 'tr-TR',
+          rate: prefs.rate,
+          pitch: prefs.pitch,
+          preferVoiceId: prefs.voiceId,
+        });
       } catch {}
       if (token === speechTokenRef.current) setMode('idle');
     },
-    [prefs?.tts, prefs?.rate]
+    [prefs?.tts, prefs?.rate, prefs?.pitch, prefs?.voiceId]
   );
 
   /* ---------------------------------------------------------------- gönder --- */
@@ -1132,9 +1139,21 @@ export default function Home() {
           confirmClear();
         }}
         onApiChanged={() => setOnline(isApiReady())}
+        onOpenVoice={() => {
+          setSettingsSheet(false);
+          setVoiceSheet(true);
+        }}
         version={version}
       />
       <RoutineSheet visible={routineSheet} onClose={() => setRoutineSheet(false)} onCreate={createRoutine} />
+      {prefs ? (
+        <VoiceSheet
+          visible={voiceSheet}
+          onClose={() => setVoiceSheet(false)}
+          prefs={prefs}
+          onChangePrefs={(patch) => updatePrefs(patch)}
+        />
+      ) : null}
 
       <VoiceOverlay
         visible={voiceOpen}

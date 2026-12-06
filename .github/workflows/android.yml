@@ -109,13 +109,10 @@ jobs:
       - name: Expo prebuild (Android clean)
         run: npx expo prebuild --platform android --clean
 
-      - name: Make unsigned (signingConfig kaldır)
+      - name: Make unsigned (skip - debug ile build sonra resign)
         run: |
-          echo "=== app/build.gradle öncesi signingConfig ===" && grep -n "signingConfig" android/app/build.gradle || echo "yok"
-          # Expo'nun eklediği debug signing'i release'ten sök → unsigned APK üret
-          # release bloğundaki `signingConfig signingConfigs.debug` satırını yorumla
-          sed -i 's/^[[:space:]]*signingConfig signingConfigs\.debug/\/\/ signingConfig removed for CI apksigner/' android/app/build.gradle
-          echo "=== sonrası ===" && grep -n "signingConfig" android/app/build.gradle || echo "kaldırıldı"
+          echo "=== signingConfig korunuyor, debug APK sonra apksigner ile resign edilecek ==="
+          grep -n "signingConfig" android/app/build.gradle || echo "yok"
           cat android/app/build.gradle | grep -A2 -B2 "buildTypes" | head -40
 
       - name: Assemble Release (unsigned)

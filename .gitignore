@@ -8,14 +8,20 @@ dist/
 web-build/
 .expo-shared/
 
-# Native build outputs
+# Native build outputs - Expo prebuild ile her CI'da üretilir
 android/
 ios/
 
 # Keystore - ASLA repoya ekleme (GitHub Secrets'ta duracak)
+*.apk
+*.aab
 *.keystore
 *.jks
+*.p12
+*.pem
+keystore.properties
 android/app/*.keystore
+android/app/release.keystore
 
 # Env - private repo olduğu için commit edilebilir, ama yedek olarak ignore kapalı
 # .env
@@ -37,3 +43,10 @@ Thumbs.db
 
 # Expo
 .expo/*
+build-apk.yml
+
+# Secrets & local config
+local.properties
+.env
+build/
+.gradle/

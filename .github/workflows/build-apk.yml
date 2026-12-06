@@ -7,6 +7,9 @@ on:
     types: [created]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -46,7 +49,7 @@ jobs:
       - name: Diagnostics
         run: |
           echo "=== Java ===" && java -version 2>&1
-          echo "=== ANDROID_HOME=$ANDROID_HOME ===" && ls $ANDROID_HOME 2>&1 | head -40
+          echo "=== ANDROID_HOME=$ANDROID_HOME ===\" && ls $ANDROID_HOME 2>&1 | head -40
           echo "=== Node ===" && node -v && npm -v
           echo "=== gradle.properties ===" && cat android/gradle.properties 2>&1 | head -80
           echo "=== app/build.gradle snippet ===" && grep -E "ndkVersion|compileSdk|minSdk|targetSdk|versionCode|signingConfigs" android/app/build.gradle | head -30
@@ -74,3 +77,4 @@ jobs:
         with:
           files: android/app/build/outputs/apk/release/*.apk
           generate_release_notes: true
+

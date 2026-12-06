@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.yanki.app",
-      "versionCode": 5,
+      "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#141413"

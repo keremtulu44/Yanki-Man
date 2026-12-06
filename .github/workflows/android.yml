@@ -146,6 +146,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Push gradle log to branch for debug (no blob needed)
+        if: failure()
+        run: |
+          # Blob indirilemediği için log'u dosyaya push et (GitHub API ile okunabilir)
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan tmp-gradle-log
+          git rm -rf . 2>&1 | head -5 || true
+          cp ../gradle-build.log ./gradle-build.log 2>&1 || cp gradle-build.log ./gradle-build.log 2>&1 || echo "no log" > gradle-build.log
+          echo "Run $GITHUB_RUN_ID" > run-id.txt
+          cat gradle-build.log | tail -200 > gradle-tail.log
+          git add gradle-build.log gradle-tail.log run-id.txt
+          git commit -m "ci: gradle log for run $GITHUB_RUN_ID" || true
+          git push origin tmp-gradle-log --force 2>&1 | tail -20
+          echo "Pushed log to tmp-gradle-log branch"
+
       - name: Decode keystore
         run: |
           if [ -z "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" ]; then

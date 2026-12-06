@@ -98,7 +98,9 @@ ise belirgin şekilde daha doğaldır.
   elle seçim.
 - `VoiceSheet` yenilendi: "Otomatik (önerilen)", ilk 5 ses, "tümünü göster",
   örnek dinleme, perde (`Doğal / Sıcak / Tok`), dil paketi indirme kısayolu.
-- Varsayılan pitch `0.98`, rate `0.97` (önceki 0.9/0.98'den daha az "kadın/robot").
+- Varsayılan pitch **`0.88`** ("Tok"), rate `0.97`. 1.0'ın belirgin altındaki
+  perde göğüs rezonansını artırıp tınıyı kalınlaştırır. "Sıcak" 0.98 ve
+  "Doğal" 1.06 seçenekleri duruyor.
 - Kötü ses hâlâ kötüyse **yapısal çözüm**: sunucu tarafı nöral TTS (bkz. §6).
 
 ---
@@ -139,6 +141,8 @@ ise belirgin şekilde daha doğaldır.
 | `assets/notification-icon.png` | `scripts/brand/notification.svg` | **tek renk silüet** (Android zorunluluğu) |
 | `assets/splash.png` | `scripts/brand/splash.svg` | `imageWidth: 220` ile ortalanır |
 | `assets/favicon.png` | icon.svg | 64² |
+
+![Marka varlıkları](images/marka-varliklari.png)
 
 Yeniden üretmek için (resvg-js gerekir):
 

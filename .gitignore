@@ -1,0 +1,39 @@
+# Yankı - .gitignore
+# NOT: Bu repo private ve sadece sana ait olduğu için .env commit edilebilir
+# İstersen aşağıdaki .env satırını sil / yorumla
+
+node_modules/
+.expo/
+dist/
+web-build/
+.expo-shared/
+
+# Native build outputs
+android/
+ios/
+
+# Keystore - ASLA repoya ekleme (GitHub Secrets'ta duracak)
+*.keystore
+*.jks
+android/app/*.keystore
+
+# Env - private repo olduğu için commit edilebilir, ama yedek olarak ignore kapalı
+# .env
+.env.local
+
+# Logs
+npm-debug.*
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Expo
+.expo/*

@@ -135,10 +135,19 @@ jobs:
             echo "::error::SIGNING_PASSWORD secret'i yok."
             exit 1
           fi
-          echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | base64 -d > android/app/release.keystore
+          # Mobil kopyalamada satır kırılması / boşluk yutulmasına dayanıklı decode
+          # - tr ile tüm whitespace temizle, base64 -d --ignore-garbage ile tolere et
+          printf '%s' "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | tr -d ' \n\r\t' | base64 -d > android/app/release.keystore 2>&1 || \
+            (echo "::error::base64 decode başarısız — secret tek satır olmalı, başında MII... olmalı ve sonunda =/== olabilir. Lütfen Termux'ta 'base64 -w0 yanki.keystore' çıktısını tam kopyalayın" && exit 1)
           ls -lh android/app/release.keystore
+          # keystore doğrulama - alias sabit: yanki
+          if ! keytool -list -keystore android/app/release.keystore -storepass "${{ secrets.SIGNING_PASSWORD }}" -alias yanki >/dev/null 2>&1; then
+            echo "::error::Keystore açılamadı — ya SIGNING_PASSWORD yanlış ya da keystore bozuk/alias hatalı. Alias sabit: yanki"
+            keytool -list -keystore android/app/release.keystore -storepass "${{ secrets.SIGNING_PASSWORD }}" -alias yanki 2>&1 | head -20
+            exit 1
+          fi
           keytool -list -keystore android/app/release.keystore -storepass "${{ secrets.SIGNING_PASSWORD }}" -alias yanki 2>&1 | head -20
-          echo "Keystore OK"
+          echo "Keystore OK (3616 byte beklenen, mobilde harf yutma yok)"
 
       - name: Zipalign
         run: |

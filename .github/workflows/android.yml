@@ -150,13 +150,20 @@ jobs:
         if: failure()
         run: |
           # Blob indirilemediği için log'u dosyaya push et (GitHub API ile okunabilir)
+          cp gradle-build.log /tmp/gradle-build.log 2>&1 || cp ../gradle-build.log /tmp/gradle-build.log 2>&1 || echo "no log at $PWD" > /tmp/gradle-build.log
+          ls -lh /tmp/gradle-build.log 2>&1 | head -5
+          echo "=== tail 50 of gradle log ===" && tail -50 /tmp/gradle-build.log 2>&1 | head -60
+          # Also publish tail as annotations (visible via gh api)
+          echo "--- annotations ---"
+          tail -50 /tmp/gradle-build.log 2>&1 | head -20 | while IFS= read -r line; do echo "::error::$line"; done || true
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout --orphan tmp-gradle-log
           git rm -rf . 2>&1 | head -5 || true
-          cp ../gradle-build.log ./gradle-build.log 2>&1 || cp gradle-build.log ./gradle-build.log 2>&1 || echo "no log" > gradle-build.log
+          cp /tmp/gradle-build.log ./gradle-build.log 2>&1 || echo "no log copy" > gradle-build.log
           echo "Run $GITHUB_RUN_ID" > run-id.txt
-          cat gradle-build.log | tail -200 > gradle-tail.log
+          cat gradle-build.log 2>&1 | tail -200 > gradle-tail.log || echo "no tail" > gradle-tail.log
+          ls -lh gradle-build.log gradle-tail.log 2>&1 | head -10
           git add gradle-build.log gradle-tail.log run-id.txt
           git commit -m "ci: gradle log for run $GITHUB_RUN_ID" || true
           git push origin tmp-gradle-log --force 2>&1 | tail -20

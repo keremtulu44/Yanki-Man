@@ -8,3 +8,14 @@ export interface Message {
   model?: string;
   isError?: boolean;
 }
+
+export interface Reminder {
+  id: string;
+  text: string;
+  dueAt: number; // timestamp ms
+  done: boolean;
+  createdAt: number;
+  notificationId?: string;
+}
+
+export type ActiveTab = 'chat' | 'reminders';

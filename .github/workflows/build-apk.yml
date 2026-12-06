@@ -26,12 +26,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Expo
-        uses: expo/expo-github-action@v8
-        with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-
       - name: Install dependencies
         run: npm install
 
@@ -41,7 +35,6 @@ jobs:
       - name: Configure Gradle signing
         run: |
           cat >> android/app/build.gradle <<'GRADLE'
-          
           android {
               signingConfigs {
                   release {
@@ -65,22 +58,21 @@ jobs:
           echo "Gradle signing injected"
 
       - name: Decode keystore
-        if: secrets.KEYSTORE_BASE64 != ''
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/yanki.keystore
-          ls -lh android/app/yanki.keystore
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/yanki.keystore
+            ls -lh android/app/yanki.keystore
+          else
+            echo "⚠️ KEYSTORE_BASE64 yok, debug keystore ile devam"
+          fi
 
       - name: Build release APK
         run: |
           cd android
           if [ -f app/yanki.keystore ]; then
-            ./gradlew assembleRelease \
-              -Pandroid.injected.signing.store.file=yanki.keystore \
-              -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
-              -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
-              -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }}
+            ./gradlew assembleRelease -Pandroid.injected.signing.store.file=yanki.keystore -Pandroid.injected.signing.store.password="${{ secrets.KEYSTORE_PASSWORD }}" -Pandroid.injected.signing.key.alias="${{ secrets.KEY_ALIAS }}" -Pandroid.injected.signing.key.password="${{ secrets.KEY_PASSWORD }}"
           else
-            echo "⚠️ Keystore bulunamadı, debug keystore ile build alınıyor"
+            echo "⚠️ Keystore bulunamadı, debug ile build"
             ./gradlew assembleRelease
           fi
 

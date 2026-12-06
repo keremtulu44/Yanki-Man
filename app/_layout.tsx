@@ -2,9 +2,16 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { useEffect } from 'react';
 import { theme } from '../lib/theme';
+import { requestNotificationPermissions } from '../lib/reminders';
 
 export default function RootLayout() {
+  useEffect(() => {
+    // Hatırlatıcı bildirim izni (Faz 2) - sessizce iste
+    requestNotificationPermissions().catch(() => {});
+  }, []);
+
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.colors.background }}>
       <SafeAreaProvider>

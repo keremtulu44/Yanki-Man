@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.yanki.app",
-      "versionCode": 1,
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#141413"
@@ -29,13 +29,24 @@
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
-        "android.permission.WAKE_LOCK"
+        "android.permission.WAKE_LOCK",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.USE_EXACT_ALARM",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
       ],
       "edgeToEdgeEnabled": true
     },
     "plugins": [
       "expo-router",
       "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#2DD4BF"
+        }
+      ],
       [
         "expo-av",
         {

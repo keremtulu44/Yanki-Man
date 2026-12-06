@@ -115,20 +115,22 @@ jobs:
           npx expo prebuild --platform android --clean
           grep -q "android.enableJetifier" android/gradle.properties || echo "android.enableJetifier=true" >> android/gradle.properties
           cat android/gradle.properties | grep -i jetifier || true
-          # Manifest merger için tools:replace ekle (support vs androidx appComponentFactory çakışması)
-          MANIFEST=android/app/src/main/AndroidManifest.xml
-          if ! grep -q "tools:replace" "$MANIFEST"; then
-            sed -i 's/<application/<application xmlns:tools="http:\/\/schemas.android.com\/tools"/' "$MANIFEST" 2>&1 | head -5 || true
-            # Eğer zaten varsa tekrar ekleme, yoksa replace ekle
-            if ! grep -q "xmlns:tools" "$MANIFEST"; then
-              sed -i 's/<manifest/<manifest xmlns:tools="http:\/\/schemas.android.com\/tools"/' "$MANIFEST" || true
-              sed -i 's/<application/<application tools:replace="android:appComponentFactory"/' "$MANIFEST" || true
-            else
-              sed -i 's/<application/<application tools:replace="android:appComponentFactory"/' "$MANIFEST" || true
-            fi
-            echo "Manifest patched for appComponentFactory"
-          fi
-          cat "$MANIFEST" | head -30 || true
+          # Manifest merger fix via Node (robust, eski support lib -> androidx çakışması)
+          node -e "
+          const fs=require('fs');
+          const p='android/app/src/main/AndroidManifest.xml';
+          let s=fs.readFileSync(p,'utf8');
+          // manifest tag'e xmlns:tools ekle
+          if(!s.includes('xmlns:tools')) s=s.replace('<manifest', '<manifest xmlns:tools=\"http://schemas.android.com/tools\"');
+          // application tag'e tools:replace + appComponentFactory ekle (value ile!)
+          if(!s.includes('tools:replace')) {
+            s=s.replace('<application', '<application tools:replace=\"android:appComponentFactory\" android:appComponentFactory=\"androidx.core.app.CoreComponentFactory\" ');
+          }
+          fs.writeFileSync(p,s);
+          console.log('Manifest patched');
+          console.log(s.slice(0,800));
+          "
+          cat android/app/src/main/AndroidManifest.xml | head -40 || true
 
       - name: Make unsigned (skip - debug ile build sonra resign)
         run: |

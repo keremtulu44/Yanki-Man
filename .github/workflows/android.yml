@@ -154,17 +154,19 @@ jobs:
           BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
           echo "Using $BUILD_TOOLS"
           echo "$BUILD_TOOLS" >> $GITHUB_PATH
-          UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          ALIGNED="android/app/build/outputs/apk/release/app-release-aligned.apk"
-          # Expo unsigned adını bul (app-release-unsigned.apk veya app-release.apk)
-          if [ ! -f "$UNSIGNED" ]; then
-            # bazen direkt app-release.apk üretilir (unsigned)
-            if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
-              UNSIGNED="android/app/build/outputs/apk/release/app-release.apk"
-            else
-              echo "::error::Unsigned APK bulunamadı" && find android -name "*.apk" | head -20 && exit 1
-            fi
+          echo "=== Tüm APK'lar ===" && find android -name "*.apk" -type f 2>&1 | head -20 || true
+          ls -R android/app/build 2>&1 | head -60 || true
+          # En son üretilen APK'yı bul (unsigned veya normal)
+          UNSIGNED=$(find android -name "*.apk" -type f | head -1)
+          if [ -z "$UNSIGNED" ]; then
+            echo "::error::Unsigned APK bulunamadı — assembleRelease APK üretmedi"
+            find . -name "*.apk" 2>&1 | head -20
+            ls -lh android/app/build/outputs/apk/release/ 2>&1 || true
+            cat gradle-build.log 2>&1 | tail -50 || true
+            exit 1
           fi
+          echo "Found APK: $UNSIGNED"
+          ALIGNED="android/app/build/outputs/apk/release/app-release-aligned.apk"
           $BUILD_TOOLS/zipalign -p -f 4 "$UNSIGNED" "$ALIGNED"
           ls -lh "$ALIGNED"
           echo "ALIGNED=$ALIGNED" >> $GITHUB_ENV

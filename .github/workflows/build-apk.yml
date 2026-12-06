@@ -26,9 +26,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install dependencies
         run: npm ci
 
@@ -48,19 +45,17 @@ jobs:
 
       - name: Diagnostics
         run: |
-          echo "=== Java ===" && java -version
-          echo "=== Android SDK ===" && echo $ANDROID_HOME && ls $ANDROID_HOME 2>&1 | head -30
-          echo "=== NDK ===" && ls $ANDROID_HOME/ndk 2>&1 | head -20 || echo "no ndk"
+          echo "=== Java ===" && java -version 2>&1
+          echo "=== ANDROID_HOME=$ANDROID_HOME ===" && ls $ANDROID_HOME 2>&1 | head -40
           echo "=== Node ===" && node -v && npm -v
-          echo "=== Expo config ===" && npx expo config --json 2>&1 | head -30
-          cat android/gradle.properties 2>&1 | head -50
-          cat android/app/build.gradle 2>&1 | grep -E "ndkVersion|compileSdk|minSdk|targetSdk|versionCode" | head -20
+          echo "=== gradle.properties ===" && cat android/gradle.properties 2>&1 | head -80
+          echo "=== app/build.gradle snippet ===" && grep -E "ndkVersion|compileSdk|minSdk|targetSdk|versionCode|signingConfigs" android/app/build.gradle | head -30
 
       - name: Build release APK
         run: |
           cd android
-          ./gradlew assembleRelease --stacktrace --info 2>&1 | tee ../gradle-build.log
-          echo "=== GRADLE DONE ==="
+          ./gradlew assembleRelease --stacktrace --info 2>&1 | tee ../gradle-build.log; echo "EXIT_CODE=${PIPESTATUS[0]}" | tee -a ../gradle-build.log
+          test ${PIPESTATUS[0]} -eq 0
 
       - name: Upload APK artifact
         if: always()
@@ -70,7 +65,6 @@ jobs:
           path: |
             android/app/build/outputs/apk/release/*.apk
             gradle-build.log
-            android/app/build/reports/**/*
           retention-days: 30
           if-no-files-found: warn
 

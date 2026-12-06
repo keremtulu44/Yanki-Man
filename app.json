@@ -52,6 +52,18 @@
         {
           "microphonePermission": "Mikrofon izni konuşmanızı Yankı'ya iletmek için gerekli."
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableJetifier": true,
+            "usesCleartextTraffic": true
+          },
+          "ios": {
+            "deploymentTarget": "15.1"
+          }
+        }
       ]
     ],
     "experiments": {

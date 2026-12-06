@@ -63,23 +63,96 @@ if (!/android:usesCleartextTraffic="true"/.test(m)) {
   m = m.replace('<application', '<application android:usesCleartextTraffic="true"');
 }
 
-/* 7 — queries: TTS servisi + konuşma tanıma ------------------------------ */
+/* 7 — queries: TTS servisi + konuşma tanıma ------------------------------
+ * ÖNEMLİ: Manifest'te yalnızca BİR <queries> öğesi olabilir. Expo prebuild
+ * kendi <queries> bloğunu (http/VIEW intent) zaten yazıyor; ikinci bir blok
+ * eklemek AAPT2'de "multiple <queries> elements" hatası verir. Bu yüzden
+ * mevcut bloğun içine enjekte ediyoruz, yoksa yenisini açıyoruz.
+ */
 if (!m.includes('android.intent.action.TTS_SERVICE')) {
-  const queries = `
-    <queries>
-      <intent>
-        <action android:name="android.intent.action.TTS_SERVICE" />
-      </intent>
-      <intent>
-        <action android:name="android.speech.RecognitionService" />
-      </intent>
-      <package android:name="com.google.android.googlequicksearchbox" />
-      <package android:name="com.google.android.as" />
-    </queries>`;
-  m = m.replace('<application', `${queries}\n  <application`);
+  const inner = `    <intent>
+      <action android:name="android.intent.action.TTS_SERVICE" />
+    </intent>
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
+    </intent>
+    <package android:name="com.google.android.googlequicksearchbox" />
+    <package android:name="com.google.android.as" />
+`;
+  if (/<queries>/.test(m)) {
+    m = m.replace(/<queries>/, `<queries>\n${inner}`);
+  } else {
+    m = m.replace('<application', `  <queries>\n${inner}  </queries>\n\n  <application`);
+  }
 }
 
-write(manifestPath, m);
+/* 7b — <queries> bloklarını tekilleştir --------------------------------
+ * Kaynak manifestte birden çok <queries> geçerli XML'dir ve manifest merger
+ * bunları birleştirir; ancak temiz ve deterministik kalsın diye blokları tek
+ * blokta toplayıp tamamen aynı olan öğeleri atıyoruz.
+ */
+{
+  const blockRe = /<queries>([\s\S]*?)<\/queries>/g;
+  const blocks = [...m.matchAll(blockRe)];
+  if (blocks.length > 1) {
+    /** Bir <queries> gövdesini tek tek öğelere ayır. */
+    const elements = (body) => {
+      const out = [];
+      let i = 0;
+      while (i < body.length) {
+        const open = body.indexOf('<', i);
+        if (open < 0) break;
+        // self-closing <package ... />
+        const selfClose = /^<([A-Za-z]+)\b[^>]*\/>/.exec(body.slice(open));
+        if (selfClose) {
+          out.push({ tag: selfClose[1], text: selfClose[0] });
+          i = open + selfClose[0].length;
+          continue;
+        }
+        const tagName = /^<([A-Za-z]+)/.exec(body.slice(open));
+        if (!tagName) { i = open + 1; continue; }
+        const closeTag = `</${tagName[1]}>`;
+        const closeIdx = body.indexOf(closeTag, open);
+        if (closeIdx < 0) { i = open + 1; continue; }
+        out.push({ tag: tagName[1], text: body.slice(open, closeIdx + closeTag.length) });
+        i = closeIdx + closeTag.length;
+      }
+      return out;
+    };
+
+    const norm = (t) => t.replace(/\s+/g, ' ').replace(/>\s+</g, '><').replace(/\s*\/>/, '/>').trim();
+    const byTag = new Map(); // tag -> Set(normalized)
+    const ordered = [];      // ilk görülme sırası
+    for (const b of blocks) {
+      for (const el of elements(b[1])) {
+        if (!byTag.has(el.tag)) { byTag.set(el.tag, new Set()); ordered.push(el.tag); }
+        const key = norm(el.text);
+        if (!byTag.get(el.tag).has(key)) {
+          byTag.get(el.tag).add(key);
+        }
+      }
+    }
+    // yeniden üret
+    const lines = [];
+    const emitted = new Set();
+    for (const b of blocks) {
+      for (const el of elements(b[1])) {
+        const key = el.tag + '::' + norm(el.text);
+        if (emitted.has(key)) continue;
+        emitted.add(key);
+        lines.push('    ' + norm(el.text));
+      }
+    }
+    const single = `  <queries>\n${lines.join('\n')}\n  </queries>`;
+    let first = true;
+    m = m.replace(blockRe, () => { if (first) { first = false; return single; } return ''; });
+    m = m.replace(/\n{3,}/g, '\n\n');
+    fs.writeFileSync(manifestPath, m);
+    console.log(`✓ ${blocks.length} <queries> bloğu birleştirildi · ${lines.length} öğe`);
+  }
+  const tagsNow = (m.match(/<queries>/g) || []).length;
+  check('tek <queries> bloğu', tagsNow <= 1, `${tagsNow} adet`);
+}
 
 /* 3 — gömülü fontlar ----------------------------------------------------- */
 const fontsDir = path.join('android', 'app', 'src', 'main', 'assets', 'fonts');
@@ -99,8 +172,51 @@ const required = [
 ];
 for (const p of required) check(`izin: ${p}`, finalManifest.includes(p));
 
-const forbidden = ['android.permission.USE_EXACT_ALARM', 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE'];
-for (const p of forbidden) check(`izin kaldırıldı: ${p}`, !finalManifest.includes(p));
+/**
+ * Yasak izinler.
+ * `app.json` → `android.blockedPermissions` prebuild sırasında izni SİLMEZ;
+ * manifeste `<uses-permission ... tools:node="remove"/>` biçiminde bir satır
+ * yazar. Manifest merge bunu kaldırma talimatı olarak uygular, yani kaynak
+ * metinde ad geçer. Bu yüzden "ad var mı" yerine "kaldırma talimatı mı" ve
+ * "gerçek izin satırı mı" ayrımını yapıyoruz.
+ */
+const forbidden = [
+  'android.permission.USE_EXACT_ALARM',
+  'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
+  'android.permission.SYSTEM_ALERT_WINDOW',
+  'android.permission.READ_EXTERNAL_STORAGE',
+  'android.permission.WRITE_EXTERNAL_STORAGE',
+];
+const perms = [...finalManifest.matchAll(/<uses-permission\b[^>]*>/g)].map((x) => x[0]);
+for (const p of forbidden) {
+  const line = perms.find((l) => l.includes(p));
+  const removed = !line || /tools:node\s*=\s*"remove"/.test(line);
+  const viaManifest = !line
+    ? 'sessiz (blockedPermissions ile kaldırılmamış)'
+    : /tools:node\s*=\s*"remove"/.test(line)
+    ? 'tools:node="remove"'
+    : 'AKTİF';
+  check(`yasak izin etkisiz: ${p}`, removed, viaManifest);
+}
+
+/* 4b — yasak izinleri kaynaktan da temizle ------------------------------
+ * `blockedPermissions` manifeste `tools:node="remove"` satırı bırakır; merge
+ * doğru sonucu verir ama kaynak temiz kalsın. Hem talimat satırını hem de
+ * gerçek bir izin satırı varsa ikisini de kaldırıyoruz. Böylece aapt dump
+ * çıktısında da bu izinler asla görünmez.
+ */
+{
+  let cleaned = m;
+  for (const p of forbidden) {
+    cleaned = cleaned
+      .replace(new RegExp(`\\s*<uses-permission[^>]*${p.replace(/\./g, '\\.')}[^>]*/>`, 'g'), '');
+  }
+  if (cleaned !== m) {
+    m = cleaned;
+    fs.writeFileSync(manifestPath, m);
+    console.log('✓ yasak izin satırları manifestten tamamen silindi');
+  }
+}
 
 /* 2 — gradle.properties ------------------------------------------------- */
 const propsPath = path.join('android', 'gradle.properties');

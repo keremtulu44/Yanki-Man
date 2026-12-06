@@ -44,7 +44,11 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Expo prebuild (for Gradle tests)
-        run: npx expo prebuild --platform android --clean
+        run: |
+          npx expo prebuild --platform android --clean
+          # Jetifier fallback (expo-build-properties primary, but CI ek güvence)
+          grep -q "android.enableJetifier" android/gradle.properties || echo "android.enableJetifier=true" >> android/gradle.properties
+          cat android/gradle.properties | grep -i jetifier || true
 
       - name: Unit tests (debug)
         run: |
@@ -107,7 +111,24 @@ jobs:
         run: npm ci
 
       - name: Expo prebuild (Android clean)
-        run: npx expo prebuild --platform android --clean
+        run: |
+          npx expo prebuild --platform android --clean
+          grep -q "android.enableJetifier" android/gradle.properties || echo "android.enableJetifier=true" >> android/gradle.properties
+          cat android/gradle.properties | grep -i jetifier || true
+          # Manifest merger için tools:replace ekle (support vs androidx appComponentFactory çakışması)
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          if ! grep -q "tools:replace" "$MANIFEST"; then
+            sed -i 's/<application/<application xmlns:tools="http:\/\/schemas.android.com\/tools"/' "$MANIFEST" 2>&1 | head -5 || true
+            # Eğer zaten varsa tekrar ekleme, yoksa replace ekle
+            if ! grep -q "xmlns:tools" "$MANIFEST"; then
+              sed -i 's/<manifest/<manifest xmlns:tools="http:\/\/schemas.android.com\/tools"/' "$MANIFEST" || true
+              sed -i 's/<application/<application tools:replace="android:appComponentFactory"/' "$MANIFEST" || true
+            else
+              sed -i 's/<application/<application tools:replace="android:appComponentFactory"/' "$MANIFEST" || true
+            fi
+            echo "Manifest patched for appComponentFactory"
+          fi
+          cat "$MANIFEST" | head -30 || true
 
       - name: Make unsigned (skip - debug ile build sonra resign)
         run: |

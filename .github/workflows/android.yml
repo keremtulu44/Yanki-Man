@@ -133,17 +133,77 @@ jobs:
 
       - name: APK içerik denetimi (izin + font + simge)
         run: |
-          set -e
+          set -euo pipefail
           APK="out/${{ steps.apk.outputs.name }}"
           BT="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
           echo "### APK içerik denetimi" >> $GITHUB_STEP_SUMMARY
           PERMS=$("$BT/aapt2" dump permissions "$APK" 2>/dev/null || "$BT/aapt" dump permissions "$APK")
-          echo "$PERMS" | grep -q "RECORD_AUDIO" && echo "- ✓ mikrofon izni" >> $GITHUB_STEP_SUMMARY || echo "- ✗ mikrofon izni YOK" | tee -a $GITHUB_STEP_SUMMARY
-          echo "$PERMS" | grep -q "POST_NOTIFICATIONS" && echo "- ✓ bildirim izni" >> $GITHUB_STEP_SUMMARY || echo "- ✗ bildirim izni YOK" | tee -a $GITHUB_STEP_SUMMARY
-          echo "$PERMS" | grep -q "SCHEDULE_EXACT_ALARM" && echo "- ✓ tam saat izni" >> $GITHUB_STEP_SUMMARY || echo "- ✗ tam saat izni YOK" | tee -a $GITHUB_STEP_SUMMARY
-          unzip -l "$APK" | grep -q "assets/fonts/ionicons.ttf" && echo "- ✓ ionicons gömülü" >> $GITHUB_STEP_SUMMARY || echo "- ✗ ionicons YOK" | tee -a $GITHUB_STEP_SUMMARY
-          unzip -l "$APK" | grep -q "assets/fonts/Manrope_800ExtraBold.ttf" && echo "- ✓ Manrope gömülü" >> $GITHUB_STEP_SUMMARY || echo "- ✗ Manrope YOK" | tee -a $GITHUB_STEP_SUMMARY
-          unzip -l "$APK" | grep -q "res/drawable-.*/notification_icon" && echo "- ✓ bildirim simgesi" >> $GITHUB_STEP_SUMMARY || echo "- ! bildirim simgesi farklı adda" >> $GITHUB_STEP_SUMMARY
+          FILES=$(unzip -l "$APK")
+          FAIL=0
+
+          need_perm () {
+            if grep -q "$1" <<< "$PERMS"; then
+              echo "- ✓ izin: $1" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "- ✗ izin YOK: $1" >> $GITHUB_STEP_SUMMARY
+              echo "::error::APK'da izin yok: $1"
+              FAIL=1
+            fi
+          }
+          forbid_perm () {
+            if grep -q "$1" <<< "$PERMS"; then
+              echo "- ✗ izin OLMAMALI: $1" >> $GITHUB_STEP_SUMMARY
+              echo "::error::APK'da istenmeyen izin var: $1"
+              FAIL=1
+            else
+              echo "- ✓ izinde yok: $1" >> $GITHUB_STEP_SUMMARY
+            fi
+          }
+          need_file () {
+            if grep -q "$1" <<< "$FILES"; then
+              echo "- ✓ dosya: $1" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "- ✗ dosya YOK: $1" >> $GITHUB_STEP_SUMMARY
+              echo "::error::APK içinde dosya yok: $1"
+              FAIL=1
+            fi
+          }
+
+          need_perm "RECORD_AUDIO"
+          need_perm "POST_NOTIFICATIONS"
+          need_perm "SCHEDULE_EXACT_ALARM"
+          need_perm "INTERNET"
+          forbid_perm "USE_EXACT_ALARM"
+          forbid_perm "BIND_NOTIFICATION_LISTENER_SERVICE"
+          forbid_perm "SYSTEM_ALERT_WINDOW"
+
+          need_file "assets/fonts/ionicons.ttf"
+          need_file "assets/fonts/Manrope_800ExtraBold.ttf"
+          need_file "assets/fonts/Manrope_400Regular.ttf"
+
+          # Uygulama simgesi: adaptive icon tanımı ve en az bir png
+          if grep -q "mipmap.*ic_launcher" <<< "$FILES" || "$BT/aapt2" dump badging "$APK" 2>/dev/null | grep -q "application-icon"; then
+            echo "- ✓ launcher simgesi paketli" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- ✗ launcher simgesi yok" >> $GITHUB_STEP_SUMMARY
+            echo "::error::APK'da launcher simgesi bulunamadı"
+            FAIL=1
+          fi
+
+          # İmza
+          if "$BT/apksigner" verify --print-certs "$APK" > /dev/null 2>&1; then
+            echo "- ✓ imza geçerli" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- ✗ imza geçersiz" >> $GITHUB_STEP_SUMMARY
+            echo "::error::APK imzası doğrulanamadı"
+            FAIL=1
+          fi
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "### ✗ APK denetimi başarısız" >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+          echo "### ✓ APK denetimi tamam" >> $GITHUB_STEP_SUMMARY
 
       - name: Artifact
         uses: actions/upload-artifact@v4

@@ -402,11 +402,18 @@ function streamOnce(
         finish(() => resolve({ text: full, ms: Date.now() - t0, usage }));
       };
 
-      xhr.onerror = () => finish(() => reject(new ApiError('Sunucuya ulaşılamadı. İnterneti kontrol et.', 0, true)));
-      xhr.ontimeout = () =>
-        finish(() =>
-          reject(new ApiError('Yanıt zaman aşımına uğradı. Bağlantı yavaş olabilir.', 408, !gotDelta))
-        );
+      xhr.onerror = () => {
+        // Yanıtın bir kısmı geldiyse onu kaybetme.
+        if (full) finish(() => resolve({ text: full, ms: Date.now() - t0, usage }));
+        else finish(() => reject(new ApiError('Sunucuya ulaşılamadı. İnterneti kontrol et.', 0, true)));
+      };
+      xhr.ontimeout = () => {
+        if (full) finish(() => resolve({ text: full, ms: Date.now() - t0, usage }));
+        else
+          finish(() =>
+            reject(new ApiError('Yanıt zaman aşımına uğradı. Bağlantı yavaş olabilir.', 408, true))
+          );
+      };
       xhr.onabort = () => finish(() => reject(new ApiError('İstek iptal edildi.', 0, false)));
 
       timer = setTimeout(() => {

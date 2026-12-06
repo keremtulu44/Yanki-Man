@@ -354,14 +354,7 @@ export default function Home() {
       if (!prefs?.tts) return;
       const token = ++speechTokenRef.current;
       try {
-        await speak(toSpeech(text), {
-          language: /[ğüşöçıİĞÜŞÖÇ]/.test(text)
-            ? 'tr-TR'
-            : /[a-zA-Z]/.test(text)
-            ? 'tr-TR'
-            : 'tr-TR',
-          rate: prefs.rate,
-        });
+        await speak(toSpeech(text), { language: 'tr-TR', rate: prefs.rate });
       } catch {}
       if (token === speechTokenRef.current) setMode('idle');
     },
@@ -488,7 +481,7 @@ export default function Home() {
             lastRouteModelRef.current = r.model;
             replaceMessage(assistantId, { routeLabel: r.label, model: r.model });
           },
-          onDelta: (full) => replaceMessage(assistantId, { content: full }),
+          onDelta: (_chunk, full) => replaceMessage(assistantId, { content: full }),
         });
 
         const final: Message = {
@@ -563,7 +556,7 @@ export default function Home() {
             max_tokens: 1400,
             temperature: 0.6,
             tag: 'detail',
-            onDelta: (full) => replaceMessage(id, { content: full }),
+            onDelta: (_chunk, full) => replaceMessage(id, { content: full }),
           }
         );
         const final: Message = {

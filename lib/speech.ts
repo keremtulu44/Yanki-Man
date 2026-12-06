@@ -31,37 +31,51 @@ export type SpeechCallbacks = {
 
 let isInitialized = false;
 let currentCallbacks: SpeechCallbacks | null = null;
+/**
+ * Oturum koruması: dinleyiciler yalnızca bir kez bağlanır, ancak her zaman
+ * *güncel* callbacks'i çağırır. Aksi halde ikinci dinlemede ilk ekranın
+ * (kapanmış bileşenin) geri çağrıları çalışıyordu.
+ */
+let sessionActive = false;
 
-async function ensureInit(callbacks: SpeechCallbacks) {
-  if (isInitialized) {
-    currentCallbacks = callbacks;
-    return;
-  }
+async function ensureInit() {
+  if (isInitialized) return;
 
-  Voice.onSpeechStart = () => callbacks.onStart?.();
-  Voice.onSpeechEnd = () => callbacks.onEnd?.();
+  const live = () => (sessionActive ? currentCallbacks : null);
+
+  Voice.onSpeechStart = () => live()?.onStart?.();
+  Voice.onSpeechEnd = () => live()?.onEnd?.();
   Voice.onSpeechError = (e: any) => {
     const msg = e?.error?.message || e?.error?.code || JSON.stringify(e);
-    callbacks.onError?.(msg);
+    const cb = live();
+    if (cb) {
+      sessionActive = false;
+      cb.onError?.(msg);
+    }
   };
   Voice.onSpeechResults = (e: any) => {
     const text = e?.value?.[0] || '';
-    if (text) callbacks.onResult?.(text);
+    const cb = live();
+    if (text && cb) {
+      sessionActive = false; // tek sonuç: çift gönderimi engelle
+      cb.onResult?.(text);
+    }
   };
   Voice.onSpeechPartialResults = (e: any) => {
     const text = e?.value?.[0] || '';
-    if (text) callbacks.onPartial?.(text);
+    if (text) live()?.onPartial?.(text);
   };
   Voice.onSpeechVolumeChanged = (e: any) => {
-    callbacks.onVolume?.(e?.value ?? 0);
+    live()?.onVolume?.(e?.value ?? 0);
   };
 
-  currentCallbacks = callbacks;
   isInitialized = true;
 }
 
 export async function startListening(callbacks: SpeechCallbacks, locale: string = 'tr-TR') {
-  await ensureInit(callbacks);
+  await ensureInit();
+  currentCallbacks = callbacks;
+  sessionActive = true;
   try {
     const micOk = await ensureMicPermission();
     if (!micOk) throw new Error('Mikrofon izni verilmedi. Ayarlar → Uygulamalar → Yankı → İzinler.');
@@ -80,6 +94,7 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
       EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 1500,
     } as any);
   } catch (err: any) {
+    sessionActive = false;
     const msg = err?.message || String(err);
     callbacks.onError?.(msg);
     throw err;
@@ -87,12 +102,14 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
 }
 
 export async function stopListening() {
+  sessionActive = false;
   try {
     await Voice.stop();
   } catch {}
 }
 
 export async function cancelListening() {
+  sessionActive = false;
   try {
     await Voice.cancel();
   } catch {}
@@ -116,6 +133,7 @@ export async function getAvailableLocales(): Promise<string[]> {
 }
 
 export function cleanupSpeech() {
+  sessionActive = false;
   try { Voice.removeAllListeners(); } catch {}
   isInitialized = false;
   currentCallbacks = null;

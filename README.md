@@ -30,11 +30,11 @@ Yankı bir sohbet botu değil — **takip eden ve bildiren** asistandır.
 
 ## 2. APK (telefondan kur)
 
-En son test APK’sı **Releases** sayfasında:
+En son test APK’sı (bu dal için sabit bağlantı, her push’ta güncellenir):
 
-```
-https://github.com/keremtulu44/Yanki-Man/releases
-```
+**https://github.com/keremtulu44/Yanki-Man/releases/download/test-arena-f5e52662-yanki-man/yanki-test.apk**
+
+Tüm sürümler: https://github.com/keremtulu44/Yanki-Man/releases
 
 - `test-…` etiketli *pre-release* → test APK (debug keystore ile imzalı)
 - `v1.1.0` etiketli sürüm → gizli anahtarlarla imzalanmış üretim APK’sı

@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.yanki.app",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#141413"
@@ -32,7 +32,8 @@
         "android.permission.WAKE_LOCK",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.USE_EXACT_ALARM",
-        "android.permission.SCHEDULE_EXACT_ALARM"
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
       ],
       "edgeToEdgeEnabled": true
     },

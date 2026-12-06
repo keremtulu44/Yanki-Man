@@ -117,10 +117,34 @@ jobs:
 
       - name: Assemble Release (unsigned)
         run: |
+          set -o pipefail
           cd android
           ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee ../gradle-build.log
-          echo "=== APK outputs ===" && find . -name "*.apk" -type f | head -20
-          ls -lh app/build/outputs/apk/release/ || true
+          STATUS=${PIPESTATUS[0]:-$?}
+          echo "Gradle exit: $STATUS"
+          echo "=== APK outputs ===" && find . -name "*.apk" -type f | head -20 || true
+          ls -lh app/build/outputs/apk/release/ 2>&1 || true
+          echo "=== gradle tail 80 ===" && tail -80 ../gradle-build.log || true
+          # Log'u özet'e de yaz (download gerekmeden hata görünsün)
+          echo "## Gradle tail (release)" >> $GITHUB_STEP_SUMMARY
+          tail -120 ../gradle-build.log >> $GITHUB_STEP_SUMMARY 2>&1 || true
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::error::assembleRelease başarısız (exit $STATUS) — log üstte"
+            exit $STATUS
+          fi
+          if [ -z "$(find . -name "*.apk" -type f | head -1)" ]; then
+            echo "::error::APK üretilmedi — gradle log üstte"
+            exit 1
+          fi
+
+      - name: Upload gradle log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: gradle-build.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Decode keystore
         run: |

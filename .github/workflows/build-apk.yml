@@ -58,6 +58,9 @@ jobs:
         run: |
           cd android
           ./gradlew assembleRelease --stacktrace --info 2>&1 | tee ../gradle-build.log; echo "EXIT_CODE=${PIPESTATUS[0]}" | tee -a ../gradle-build.log
+          echo "=== BUILD OUTPUTS ===" && find . -name "*.apk" -type f 2>&1 | head -20
+          ls -lh app/build/outputs/apk/release/ 2>&1 || true
+          ls -lh app/build/outputs/apk/ 2>&1 || true
           test ${PIPESTATUS[0]} -eq 0
 
       - name: Upload APK artifact
@@ -66,7 +69,9 @@ jobs:
         with:
           name: yanki-apk
           path: |
+            android/app/build/outputs/apk/release/app-release.apk
             android/app/build/outputs/apk/release/*.apk
+            android/**/*.apk
             gradle-build.log
           retention-days: 30
           if-no-files-found: warn
@@ -77,4 +82,3 @@ jobs:
         with:
           files: android/app/build/outputs/apk/release/*.apk
           generate_release_notes: true
-

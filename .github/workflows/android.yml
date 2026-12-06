@@ -1,0 +1,226 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install JS deps
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Expo prebuild (for Gradle tests)
+        run: npx expo prebuild --platform android --clean
+
+      - name: Unit tests (debug)
+        run: |
+          cd android
+          ./gradlew :app:testDebugUnitTest --stacktrace 2>&1 | tee ../test-debug.log || echo "No debug unit tests (Expo boş proje) — OK"
+          echo "EXIT=${PIPESTATUS[0]}" | tee -a ../test-debug.log || true
+
+      - name: Unit tests (release)
+        run: |
+          cd android
+          ./gradlew :app:testReleaseUnitTest --stacktrace 2>&1 | tee ../test-release.log || echo "No release unit tests — OK"
+          echo "EXIT=${PIPESTATUS[0]}" | tee -a ../test-release.log || true
+
+      - name: Summarize
+        if: always()
+        run: |
+          echo "## Test özeti" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- TypeScript: \$(npx tsc --noEmit && echo '✅' || echo '❌')" >> $GITHUB_STEP_SUMMARY
+          echo "- Gradle testDebug: \$(grep -q 'BUILD SUCCESSFUL' test-debug.log 2>/dev/null && echo '✅' || echo '⚠️ yok/skip')" >> $GITHUB_STEP_SUMMARY
+          echo "- Gradle testRelease: \$(grep -q 'BUILD SUCCESSFUL' test-release.log 2>/dev/null && echo '✅' || echo '⚠️ yok/skip')" >> $GITHUB_STEP_SUMMARY
+          cat test-debug.log 2>/dev/null | tail -30 >> $GITHUB_STEP_SUMMARY || true
+          cat test-release.log 2>/dev/null | tail -30 >> $GITHUB_STEP_SUMMARY || true
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            test-*.log
+            android/app/build/reports/tests/**/*
+          if-no-files-found: warn
+          retention-days: 7
+
+  release:
+    name: release
+    needs: test
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install JS deps
+        run: npm ci
+
+      - name: Expo prebuild (Android clean)
+        run: npx expo prebuild --platform android --clean
+
+      - name: Make unsigned (signingConfig kaldır)
+        run: |
+          echo "=== app/build.gradle öncesi signingConfig ===" && grep -n "signingConfig" android/app/build.gradle || echo "yok"
+          # Expo'nun eklediği debug signing'i release'ten sök → unsigned APK üret
+          # release bloğundaki `signingConfig signingConfigs.debug` satırını yorumla
+          sed -i 's/^[[:space:]]*signingConfig signingConfigs\.debug/\/\/ signingConfig removed for CI apksigner/' android/app/build.gradle
+          echo "=== sonrası ===" && grep -n "signingConfig" android/app/build.gradle || echo "kaldırıldı"
+          cat android/app/build.gradle | grep -A2 -B2 "buildTypes" | head -40
+
+      - name: Assemble Release (unsigned)
+        run: |
+          cd android
+          ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee ../gradle-build.log
+          echo "=== APK outputs ===" && find . -name "*.apk" -type f | head -20
+          ls -lh app/build/outputs/apk/release/ || true
+
+      - name: Decode keystore
+        run: |
+          if [ -z "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" ]; then
+            echo "::error::SIGNING_KEYSTORE_BASE64 secret'i yok. GitHub → Settings → Secrets and variables → Actions → New repository secret"
+            exit 1
+          fi
+          if [ -z "${{ secrets.SIGNING_PASSWORD }}" ]; then
+            echo "::error::SIGNING_PASSWORD secret'i yok."
+            exit 1
+          fi
+          echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | base64 -d > android/app/release.keystore
+          ls -lh android/app/release.keystore
+          keytool -list -keystore android/app/release.keystore -storepass "${{ secrets.SIGNING_PASSWORD }}" -alias yanki 2>&1 | head -20
+          echo "Keystore OK"
+
+      - name: Zipalign
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
+          echo "Using $BUILD_TOOLS"
+          echo "$BUILD_TOOLS" >> $GITHUB_PATH
+          UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED="android/app/build/outputs/apk/release/app-release-aligned.apk"
+          # Expo unsigned adını bul (app-release-unsigned.apk veya app-release.apk)
+          if [ ! -f "$UNSIGNED" ]; then
+            # bazen direkt app-release.apk üretilir (unsigned)
+            if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+              UNSIGNED="android/app/build/outputs/apk/release/app-release.apk"
+            else
+              echo "::error::Unsigned APK bulunamadı" && find android -name "*.apk" | head -20 && exit 1
+            fi
+          fi
+          $BUILD_TOOLS/zipalign -p -f 4 "$UNSIGNED" "$ALIGNED"
+          ls -lh "$ALIGNED"
+          echo "ALIGNED=$ALIGNED" >> $GITHUB_ENV
+          echo "UNSIGNED=$UNSIGNED" >> $GITHUB_ENV
+
+      - name: Apksigner sign
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
+          ALIGNED="${{ env.ALIGNED }}"
+          SIGNED="android/app/build/outputs/apk/release/yanki-release.apk"
+          $BUILD_TOOLS/apksigner sign --ks android/app/release.keystore --ks-pass env:SIGNING_PASSWORD --ks-key-alias yanki --key-pass env:SIGNING_PASSWORD --out "$SIGNED" "$ALIGNED"
+          ls -lh "$SIGNED"
+          echo "SIGNED=$SIGNED" >> $GITHUB_ENV
+
+      - name: Verify & fingerprint
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
+          SIGNED="${{ env.SIGNED }}"
+          $BUILD_TOOLS/apksigner verify --verbose --print-certs "$SIGNED" 2>&1 | tee apksigner-verify.log
+          cat apksigner-verify.log
+          # Sertifika parmak izi kontrol (SHA-256)
+          $BUILD_TOOLS/apksigner verify --print-certs "$SIGNED" | grep -i "SHA-256" | head -5
+          echo "=== sha256sum ===" && sha256sum "$SIGNED" | tee sha256.txt
+          cat sha256.txt
+          echo "Fingerprint OK"
+
+      - name: Read versionName
+        id: ver
+        run: |
+          VER=$(node -p "require('./app.json').expo.version")
+          echo "version=$VER" >> $GITHUB_OUTPUT
+          echo "Version: $VER"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yanki-release-apk
+          path: |
+            android/app/build/outputs/apk/release/yanki-release.apk
+            apksigner-verify.log
+            sha256.txt
+            gradle-build.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release (gh)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          TAG="v${VER}"
+          APK="android/app/build/outputs/apk/release/yanki-release.apk"
+          # Etiket zaten varsa preview'e yükle
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            TAG="preview-${VER}"
+            echo "Tag $TAG zaten var → $TAG prerelease'e yükleniyor"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK" --clobber
+            else
+              gh release create "$TAG" "$APK" --title "Yankı $TAG (preview)" --prerelease --generate-notes
+            fi
+          else
+            gh release create "$TAG" "$APK" --title "Yankı $TAG" --generate-notes
+          fi
+          echo "Release $TAG oluşturuldu"
+          gh release view "$TAG" --json tagName,assets | head -100

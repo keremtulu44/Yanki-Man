@@ -57,29 +57,20 @@ jobs:
           node-version: '20'
           cache: npm
 
+      - name: Bağımlılıklar
+        run: npm ci
+
+      - name: Expo prebuild
+        run: npx expo prebuild --platform android --clean
+
+      - name: Android yamaları
+        run: node scripts/patch-android.js
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
-
-      - name: Bağımlılıklar
-        run: npm ci
-
-      - name: Expo prebuild
-        run: |
-          npx expo prebuild --platform android --clean
-          grep -q "android.enableJetifier" android/gradle.properties || echo "android.enableJetifier=true" >> android/gradle.properties
-          # @react-native-voice/voice eski support-lib ile androidx çakışması (manifest merger)
-          node -e "
-            const fs=require('fs');
-            const p='android/app/src/main/AndroidManifest.xml';
-            let s=fs.readFileSync(p,'utf8');
-            if(!s.includes('xmlns:tools')) s=s.replace('<manifest','<manifest xmlns:tools=\"http://schemas.android.com/tools\"');
-            if(!s.includes('tools:replace')) s=s.replace('<application','<application tools:replace=\"android:appComponentFactory\" android:appComponentFactory=\"androidx.core.app.CoreComponentFactory\" ');
-            fs.writeFileSync(p,s);
-            console.log('manifest hazır');
-          "
 
       - name: İmzalama hazırlığı
         env:
@@ -90,6 +81,7 @@ jobs:
 
       - name: Gradle assembleRelease
         run: |
+          set -o pipefail
           cd android
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log

@@ -249,7 +249,7 @@ export async function speak(text: string, opts: SpeakOptions = {}) {
   } catch {}
 
   const rate = clamp(opts.rate ?? parseFloat(process.env.EXPO_PUBLIC_TTS_RATE || '0.97'), 0.5, 1.5);
-  const pitch = clamp(opts.pitch ?? parseFloat(process.env.EXPO_PUBLIC_TTS_PITCH || '0.98'), 0.6, 1.4);
+  const pitch = clamp(opts.pitch ?? parseFloat(process.env.EXPO_PUBLIC_TTS_PITCH || '0.88'), 0.6, 1.4);
   const language = opts.language || DEFAULT_LANGUAGE;
   const voiceId = opts.voice ?? (await resolveVoiceId(opts.preferVoiceId));
 

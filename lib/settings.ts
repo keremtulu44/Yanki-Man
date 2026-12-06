@@ -40,7 +40,10 @@ export const DEFAULT_PREFS: Prefs = {
   hints: true,
   rate: 0.97,
   voiceId: null,
-  pitch: 0.98,
+  // Perde: cihazın Türkçe sesi çoğunlukla kadın tınılı. 1.0 altı değerler
+  // (özellikle 0.88) göğüs rezonansını artırıp daha tok/erkek bir izlenim
+  // verir. Kullanıcı VoiceSheet'ten Doğal (1.06) / Sıcak (0.98) seçebilir.
+  pitch: 0.88,
   onboarded: false,
   naturalVoice: true,
 };

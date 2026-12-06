@@ -71,7 +71,7 @@ export function VoiceSheet({
     [onChangePrefs]
   );
 
-  const currentPitch = String(prefs.pitch ?? 0.98);
+  const currentPitch = String(prefs.pitch ?? 0.88);
   // İlk ekranda yalnızca en iyi 5 sesi göster; "tümünü göster" ile hepsi.
   const visibleVoices = voices ? (showAll ? voices : voices.slice(0, 5)) : [];
 

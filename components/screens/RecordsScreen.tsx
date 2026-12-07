@@ -350,7 +350,6 @@ export function RecordsScreen({
         onBack={onBack}
         online={online}
         modelLabel="yerel"
-        onPressModel={() => {}}
         onPressSettings={onOpenSettings}
       />
 

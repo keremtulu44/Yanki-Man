@@ -18,10 +18,12 @@
  *   1. Her sohbet sorusu backlog'a DÖNÜŞMEZ. Yalnız açıkça "bunu ekle"
  *      denildiğinde veya SOMUT bir işlem desteklenmediği için başarısız
  *      olduğunda kaydedilir.
- *   2. Aynı başarısızlık için sürekli yeni madde AÇILMAZ: `dedupeKey` aynıysa
- *      mevcut maddeye OLAY eklenir (`suggestion_events` benzeri basit sayaç).
- *   3. Ayrı fikirler onaysız BİRLEŞTİRİLMEZ.
- *   4. AI burada yazanı "mevcut yetenek" sanmamalı → `isKnownCapability()`.
+ *   2. Aynı başarısızlık için sürekli yeni madde AÇILMAZ: `backlogKey` aynıysa
+ *      mevcut maddenin tekrar metası artar.
+ *   3. Backlog `meta` alanı kayıt içeriğidir; her değişiklik sürümlenir.
+ *      Senkron sayaç/durum yazımı kendi başına asenkron bir iş oluşturmaz.
+ *   4. Ayrı fikirler onaysız BİRLEŞTİRİLMEZ.
+ *   5. AI burada yazanı "mevcut yetenek" sanmamalı → `isKnownCapability()`.
  */
 import { SqlDriver } from './db/driver';
 import {
@@ -30,6 +32,7 @@ import {
   getRecord,
   listRecords,
   searchRecords,
+  updateRecord,
   RecordType,
 } from './records';
 
@@ -66,15 +69,18 @@ function parseBody(body: string): Pick<BacklogItem, 'istek' | 'ornek' | 'neden' 
   return out;
 }
 
-function toItem(rec: YankiRecord): BacklogItem {
-  let meta: any = null;
-  if (rec.meta) {
-    try {
-      meta = JSON.parse(rec.meta);
-    } catch {
-      meta = null;
-    }
+function parseMeta(value: string | null): Record<string, any> {
+  if (!value) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
   }
+}
+
+function toItem(rec: YankiRecord): BacklogItem {
+  const meta = parseMeta(rec.meta);
   const parsed = parseBody(rec.body);
   return {
     record: rec,
@@ -131,23 +137,25 @@ export async function addBacklogItem(
   const key = backlogKey(istek);
 
   // Aynı anahtar var mı? Tüm backlog'u çekmek yerine arama yapıyoruz.
-  const existing = await findBacklogByKey(d, key);
-  if (existing) {
-    let meta: any = {};
-    try {
-      meta = existing.record.meta ? JSON.parse(existing.record.meta) : {};
-    } catch {
-      meta = {};
-    }
-    meta.tekrar = (Number(meta.tekrar) || 1) + 1;
-    meta.sonGorulme = now;
-    await d.run('UPDATE records SET meta = ?, updatedAt = ? WHERE id = ?', [
-      JSON.stringify(meta),
-      now,
+  // `meta` kayıt içeriğinin parçasıdır: tekrar sayısı/tarihi de yeni bir
+  // sürüm olarak yazılır; doğrudan SQL ile history/version atlanmaz.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const existing = await findBacklogByKey(d, key);
+    if (!existing) break;
+    const updated = await updateBacklogMetadata(
+      d,
       existing.record.id,
-    ]);
-    const fresh = await getRecord(d, existing.record.id);
-    return { item: toItem(fresh ?? existing.record), merged: true };
+      (meta) => {
+        meta.tekrar = (Number(meta.tekrar) || 1) + 1;
+        meta.sonGorulme = now;
+        return meta;
+      },
+      'backlog.repeat',
+      now,
+      key
+    );
+    if (updated) return { item: updated, merged: true };
+    if (attempt === 2) throw new Error('backlog: eşzamanlı güncelleme nedeniyle birleştirilemedi');
   }
 
   const lines: string[] = [];
@@ -180,6 +188,34 @@ async function findBacklogByKey(d: SqlDriver, key: string): Promise<BacklogItem 
   const rows = await listRecords(d, { type: TYPE, limit: 200 });
   for (const r of rows) {
     if (backlogKey(r.title) === key) return toItem(r);
+  }
+  return null;
+}
+
+/**
+ * Backlog-metasını kayıtların normal sürüm yolu üzerinden değiştirir.
+ * Çakışmada güncel sürümü yeniden okuyup sınırlı sayıda dener; böylece
+ * tekrar sayacı başka bir düzenlemeyi ezmez.
+ */
+async function updateBacklogMetadata(
+  d: SqlDriver,
+  id: string,
+  change: (meta: Record<string, any>) => Record<string, any>,
+  source: string,
+  now: number,
+  expectedKey?: string
+): Promise<BacklogItem | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const rec = await getRecord(d, id);
+    if (!rec || rec.type !== TYPE || rec.deletedAt != null) return null;
+    if (expectedKey && backlogKey(rec.title) !== expectedKey) return null;
+
+    const nextMeta = JSON.stringify(change(parseMeta(rec.meta)));
+    if (nextMeta === rec.meta) return toItem(rec);
+
+    const result = await updateRecord(d, id, { meta: nextMeta }, rec.version, source, now);
+    if (result.ok && result.record) return toItem(result.record);
+    if (result.reason !== 'conflict') return null;
   }
   return null;
 }
@@ -220,21 +256,14 @@ export async function setBacklogStatus(
   durum: BacklogStatus,
   now = Date.now()
 ): Promise<boolean> {
-  const rec = await getRecord(d, id);
-  if (!rec || rec.type !== TYPE) return false;
-  let meta: any = {};
-  try {
-    meta = rec.meta ? JSON.parse(rec.meta) : {};
-  } catch {
-    meta = {};
-  }
-  meta.durum = durum;
-  await d.run('UPDATE records SET meta = ?, updatedAt = ? WHERE id = ?', [
-    JSON.stringify(meta),
-    now,
+  if (!['acik', 'planlandi', 'kapandi'].includes(durum)) return false;
+  return !!(await updateBacklogMetadata(
+    d,
     id,
-  ]);
-  return true;
+    (meta) => ({ ...meta, durum }),
+    'backlog.status',
+    now
+  ));
 }
 
 /* ------------------------------------------------------------ konuşma --- */

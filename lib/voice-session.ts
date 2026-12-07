@@ -98,6 +98,7 @@ export function createVoiceSession(
   };
 
   const end = () => {
+    if (state.phase === 'ended') return;
     clearFollowUp();
     set('ended');
     events.onEnded?.();
@@ -142,14 +143,28 @@ export function createVoiceSession(
       }
       state = { ...state, turns: state.turns + 1 };
       set('followup');
-      events.onFollowUpOpen?.(ms);
+      try {
+        events.onFollowUpOpen?.(ms);
+      } catch (error) {
+        // A failed microphone-open callback must not leave an unbounded session.
+        try {
+          events.onFollowUpClose?.();
+        } catch {}
+        end();
+        throw error;
+      }
+      // The callback may synchronously cancel or start the next turn.
+      if (state.phase !== 'followup') return;
       clearFollowUp();
       followUpHandle = timer.set(() => {
         followUpHandle = null;
         if (state.phase !== 'followup') return;
         // Kullanıcı konuşmadı → mikrofon kapanır, oturum biter.
-        events.onFollowUpClose?.();
-        end();
+        try {
+          events.onFollowUpClose?.();
+        } finally {
+          end();
+        }
       }, ms);
     },
 
@@ -163,9 +178,56 @@ export function createVoiceSession(
 
     /** Kullanıcı elle bitirdi (vazgeç / dur). */
     cancel(): void {
+      if (state.phase === 'ended') return;
       clearFollowUp();
-      events.onFollowUpClose?.();
-      end();
+      try {
+        events.onFollowUpClose?.();
+      } finally {
+        end();
+      }
     },
   };
+}
+
+export type VoiceSession = ReturnType<typeof createVoiceSession>;
+
+/**
+ * Claim a finalized recognition result for one voice turn.
+ * Text-only sends never call this, so they cannot inherit a follow-up session.
+ */
+export function beginVoiceTurn(session: VoiceSession): boolean {
+  const phase = session.getState().phase;
+  if (phase === 'listening' || phase === 'followup') {
+    session.thinking();
+    return true;
+  }
+  return phase === 'thinking';
+}
+
+/**
+ * Speak one reply and only then open the bounded follow-up window.
+ * A failed/stopped reply or a session cancelled while TTS is running fails
+ * closed and never reopens the microphone.
+ */
+export async function completeVoiceReply(
+  session: VoiceSession,
+  speak: () => Promise<boolean>
+): Promise<boolean> {
+  if (session.getState().phase !== 'thinking') return false;
+
+  session.speaking();
+  let completed = false;
+  try {
+    completed = await speak();
+  } catch {
+    completed = false;
+  }
+
+  if (!completed || session.getState().phase !== 'speaking') {
+    if (session.getState().phase !== 'ended') session.cancel();
+    return false;
+  }
+
+  session.replyFinished();
+  return true;
 }

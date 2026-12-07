@@ -25,7 +25,7 @@ import { migrate } from '../lib/db/migrate';
 import type { SqlDriver } from '../lib/db/driver';
 import { ActionContext, runAction } from '../lib/actions';
 import { createGrantStore } from '../lib/grants';
-import { getRecord, createRecord } from '../lib/records';
+import { getRecord, createRecord, listVersions } from '../lib/records';
 import { getJob } from '../lib/jobs';
 // SAF modüller — hiçbiri mobil bağımlılık çekmez (apiwrapper YOK)
 import {
@@ -35,11 +35,12 @@ import {
   isEcho,
 } from '../lib/ai-parse';
 import { runAssistantTurn, AI_ACTIONS } from '../lib/agent-core';
-import { resolveVoiceApproval, resolveUndoTarget } from '../lib/approval';
+import { resolveVoiceApproval, resolveVoiceApprovalFromText, resolveUndoTarget, spokenApprovalSummary } from '../lib/approval';
 import {
   addBacklogItem,
   listBacklog,
   getBacklogItem,
+  setBacklogStatus,
   backlogKey,
   isKnownCapability,
 } from '../lib/backlog';
@@ -257,6 +258,25 @@ async function main() {
     ok(c.merged, 'aynı istek birleşti');
     eq((await listBacklog(d, { limit: 10 })).length, 2, 'madde sayısı artmadı');
 
+    // Meta kayıt içeriğinin parçası: tekrar ve kullanıcı durum değişikliği
+    // normal version/snapshot yolundan geçer; bu senkron meta yazımı job açmaz.
+    let backlogRecord = await getRecord(d, a.item.record.id);
+    eq(backlogRecord?.version, 2, 'tekrar sayacı yeni kayıt sürümü oluşturdu');
+    eq(JSON.parse(backlogRecord?.meta ?? '{}').tekrar, 2, 'tekrar metası kalıcı');
+    eq(JSON.parse(backlogRecord?.meta ?? '{}').sonGorulme, 3000, 'son görülme metası kalıcı');
+
+    ok(await setBacklogStatus(d, a.item.record.id, 'planlandi', 4000), 'durum değiştirildi');
+    backlogRecord = await getRecord(d, a.item.record.id);
+    eq(backlogRecord?.version, 3, 'durum değişikliği yeni sürüm oluşturdu');
+    eq(JSON.parse(backlogRecord?.meta ?? '{}').durum, 'planlandi', 'yeni durum kalıcı');
+    const backlogVersions = await listVersions(d, a.item.record.id);
+    eq(backlogVersions[0]?.version, 2, 'durum öncesi sürüm snapshot olarak korundu');
+    const previousSnapshot = JSON.parse(backlogVersions[0]?.snapshot ?? '{}');
+    eq(JSON.parse(previousSnapshot.meta ?? '{}').durum, 'acik', 'snapshot eski durumu koruyor');
+    await setBacklogStatus(d, a.item.record.id, 'planlandi', 5000);
+    eq((await getRecord(d, a.item.record.id))?.version, 3, 'aynı durumu tekrar yazmak sürüm üretmiyor');
+    eq((await d.one<{ n: number }>('SELECT COUNT(*) AS n FROM jobs'))?.n, 0, 'backlog meta güncellemesi iş kuyruğu açmıyor');
+
     ok(backlogKey('YouTube Music') === backlogKey('youtube  music'), 'anahtar normalizasyonu');
 
     // isKnownCapability: backlog içeriği "yetenek" sayılmaz
@@ -275,12 +295,14 @@ async function main() {
     eq(classifyVoiceReply('vazgeç'), 'reject', '"vazgeç" → ret');
     eq(classifyVoiceReply('hayır'), 'reject', '"hayır" → ret');
     eq(classifyVoiceReply('tekrar söyle'), 'again', '"tekrar" → yeniden');
-    // Uzun cümle onay DEĞİL
-    eq(
-      classifyVoiceReply('evet ama önce şu kaydı da güncelle sonra bakalım'),
-      'none',
-      'uzun cümle onay sayılmaz'
-    );
+    for (const phrase of ['tamam', 'olur', 'yap', 'kabul', 'onay']) {
+      eq(classifyVoiceReply(phrase), 'approve', `tam desteklenen kısa onay: ${phrase}`);
+    }
+    // Önek, hedge ve karışık olumlu/olumsuz ifadeler asla onay değildir.
+    for (const phrase of ['evet deme', 'evet ama', 'evet, yapma', 'tamam ama değiştirme', 'hayır, uygula']) {
+      eq(classifyVoiceReply(phrase), 'none', `belirsiz/çelişkili ifade reddedildi: ${phrase}`);
+    }
+    eq(classifyVoiceReply('evet ama önce şu kaydı da güncelle sonra bakalım'), 'none', 'uzun cümle onay sayılmaz');
     eq(classifyVoiceReply('bugün hava nasıl'), 'none', 'alakasız → none');
   }
 
@@ -300,9 +322,39 @@ async function main() {
     });
     ok(!!q1.job, 'tek iş kuyruğa girdi');
 
-    const v1 = await resolveVoiceApproval(d, 'approve', { now: now + 1000 });
-    eq(v1.outcome, 'ready', 'tek bekleyen → hazır');
+    const before = (await d.one<{ n: number }>('SELECT COUNT(*) AS n FROM records'))?.n;
+    const hedge = await resolveVoiceApprovalFromText(d, 'evet deme', { now: now + 500 });
+    eq(hedge.outcome, 'none', '"evet deme" sesli onay kapısına girmez');
+    eq((await getJob(d, q1.job!.id))?.state, 'awaiting_approval', 'hedge sonrası iş beklemede kalır');
+    eq((await d.one<{ n: number }>('SELECT COUNT(*) AS n FROM records'))?.n, before, 'hedge hiçbir kayıt yazmaz');
+
+    const echoed = await resolveVoiceApprovalFromText(d, 'evet', {
+      now: now + 750,
+      lastSpoken: 'Uygulamak için evet de, vazgeçmek için vazgeç de.',
+    });
+    eq(echoed.outcome, 'none', 'TTS içindeki kısa "evet" fail-closed olur');
+    eq((await getJob(d, q1.job!.id))?.state, 'awaiting_approval', 'TTS yankısı onay bekleyen işi değiştirmez');
+
+    const updateSummary = spokenApprovalSummary({
+      job: { ...q1.job!, kind: 'record.applyUpdate', preview: 'gövde değişikliği' },
+      fresh: true,
+      summary: 'gövde değişikliği',
+    }, 'A');
+    ok(classifyVoiceReply(updateSummary) === 'none', 'onay istemi kendisi kabul edilen bir onay kelimesini söylemez');
+    const v1 = await resolveVoiceApprovalFromText(d, 'evet', {
+      now: now + 1000,
+      lastSpoken: updateSummary,
+    });
+    eq(v1.outcome, 'ready', 'tam ve bağımsız "evet" tek bekleyene bağlanır');
     eq(v1.jobId, q1.job!.id, 'doğru işe bağlandı');
+
+    ok(!isEcho('vazgeç', updateSummary), 'kısa ret sözcüğü istem metninde yankı sayılmaz');
+    const spokenReject = await resolveVoiceApprovalFromText(d, 'vazgeç', {
+      now: now + 1500,
+      lastSpoken: updateSummary,
+    });
+    eq(spokenReject.outcome, 'rejected', 'gerçek tek sözcüklü "vazgeç" iptali yankı korumasından geçer');
+    eq((await getJob(d, q1.job!.id))?.state, 'cancelled', 'sözlü ret doğru bekleyen işi iptal eder');
 
     // İki bekleyen → BELİRSİZ
     await runAction(ctx, {
@@ -310,6 +362,12 @@ async function main() {
       params: { type: 'note', title: 'B', body: '' },
       source: 'ai',
       now: now + 2000,
+    });
+    await runAction(ctx, {
+      actionId: 'record.create',
+      params: { type: 'note', title: 'C', body: '' },
+      source: 'ai',
+      now: now + 2500,
     });
     const v2 = await resolveVoiceApproval(d, 'approve', { now: now + 3000 });
     eq(v2.outcome, 'ambiguous', 'iki bekleyen → belirsiz');
@@ -330,7 +388,7 @@ async function main() {
   {
     ok(isEcho('uygulamak için evet de', 'uygulamak için evet de'), 'aynı metin → yankı');
     ok(isEcho('Uygulamak için evet de!', 'uygulamak için evet de'), 'noktalama farkı → yankı');
-    ok(!isEcho('evet', 'uygulamak için evet de'), 'kısa "evet" yankı sayılmaz');
+    ok(isEcho('evet', 'uygulamak için evet de'), 'kısa onay TTS cümlesinde geçiyorsa fail-closed yankı sayılır');
 
     const d = await fresh();
     const ctx = await ctxFor(d);

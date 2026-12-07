@@ -79,7 +79,17 @@ console.log('\n[araştırma — kalıcı kayıttan geri yükleme (RAM kaybı)]')
   /* DÜZELTİLEN HATA: araştırma `jobs` tablosuna yazılıyordu ama açılışta
    * geri OKUNMUYORDU → uygulama kapanınca ekrandan kayboluyordu.
    * `researchJobFromPersisted` saf fonksiyon olduğu için burada sınanabilir. */
-  const { researchJobFromPersisted } = require('../lib/research-map');
+  const { researchJobFromPersisted, researchCompletion } = require('../lib/research-map');
+
+  const successfulCompletion = researchCompletion('Kaynaklı analiz');
+  eq(successfulCompletion.status, 'done', 'iki aşama başarılıysa tamamlandı');
+  eq(successfulCompletion.ok, true, 'başarılı araştırma kalıcı işe ok:true yazar');
+  const failedDeep = researchCompletion('Web sonuçları\n[Deep analiz yapılamadı]', ['Deep analiz: timeout']);
+  eq(failedDeep.status, 'error', 'deep hatası tamamlandı gösterilmez');
+  eq(failedDeep.ok, false, 'deep hatası persistent job için başarısızdır');
+  ok(/Deep analiz: timeout/.test(failedDeep.detail), 'deep hata sebebi kalıcı hata detayında kalır');
+  const failedWeb = researchCompletion('Genel cevap', ['Web araması: bağlantı yok']);
+  eq(failedWeb.status, 'error', 'kaynak araması başarısızsa genel cevap kaynaklı araştırma sayılmaz');
 
   const done = researchJobFromPersisted({
     id: 'j1',

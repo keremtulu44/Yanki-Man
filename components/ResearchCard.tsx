@@ -40,8 +40,15 @@ export function ResearchCard({
             </Text>
           </View>
         </View>
-        <Pressable onPress={() => onDelete(job.id)} hitSlop={8} style={styles.del} accessibilityLabel="Araştırmayı sil">
-          <Ionicons name="trash-outline" size={14} color={theme.colors.textDim} />
+        <Pressable
+          onPress={() => onDelete(job.id)}
+          hitSlop={8}
+          style={styles.del}
+          accessibilityRole="button"
+          accessibilityLabel="Araştırmayı bu oturumda gizle"
+          accessibilityHint="Araştırma devam eder ve verisi korunur; uygulama yeniden açıldığında geçmişte görünür."
+        >
+          <Ionicons name="eye-off-outline" size={14} color={theme.colors.textDim} />
         </Pressable>
       </View>
 

@@ -62,7 +62,7 @@ export function RemindersScreen({
               size="sm"
               tone={overdue > 0 ? 'danger' : 'teal'}
               icon={overdue > 0 ? 'alert-circle-outline' : 'checkmark-circle-outline'}
-              label={overdue > 0 ? 'bildirim gitti' : 'zamanında'}
+              label={overdue > 0 ? 'gecikti' : 'zamanında'}
             />
           </Card>
 

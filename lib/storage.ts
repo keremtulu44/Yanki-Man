@@ -7,6 +7,7 @@ import * as SecureStore from 'expo-secure-store';
 import { Message, Reminder, WatchItem, Routine, ObservationLog } from './types';
 import { createExpoDriver } from './db/expo-driver';
 import { migrate, schemaCompatible } from './db/migrate';
+import { createReadOnlyDatabaseFacade, createReadOnlyDriver } from './db/read-only';
 import type { SqlDriver } from './db/driver';
 
 /**
@@ -24,129 +25,169 @@ export async function saveSecure(key:string,value:string):Promise<boolean>{
 export async function getSecure(key:string){ try{ return await SecureStore.getItemAsync(key);}catch{return null;} }
 export async function deleteSecure(key:string){ try{ await SecureStore.deleteItemAsync(key);}catch{} }
 
-let db:SQLite.SQLiteDatabase|null=null;
+let initialization:Promise<SQLite.SQLiteDatabase|null>|null=null;
+let readOnlyDb:SQLite.SQLiteDatabase|null=null;
 let driver:SqlDriver|null=null;
-/** Migrasyon sonucu — teşhis ekranında ve testte görünür. */
-export const dbState:{ version:number; compatible:boolean; reason?:string }={ version:0, compatible:true };
+let readOnlyDriver:SqlDriver|null=null;
+export type DbStatus='initializing'|'ready'|'incompatible'|'error';
+/** Migrasyon durumu — ekranda açık uyarı ve teşhis için. Başlangıçta fail-closed. */
+export const dbState:{ status:DbStatus; version:number; compatible:boolean; reason?:string }={
+  status:'initializing', version:0, compatible:false,
+};
 
-export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
-  if(db) return db;
+const LEGACY_SCHEMA=`
+  CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, model TEXT, createdAt INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS idx_chats_createdAt ON chats(createdAt);
+  CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, dueAt INTEGER NOT NULL, done INTEGER DEFAULT 0, createdAt INTEGER NOT NULL, notificationId TEXT);
+  CREATE INDEX IF NOT EXISTS idx_reminders_dueAt ON reminders(dueAt);
+  CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, sourceChatIds TEXT, createdAt INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS idx_memories_createdAt ON memories(createdAt);
+  CREATE TABLE IF NOT EXISTS summaries (id TEXT PRIMARY KEY NOT NULL, periodStart INTEGER NOT NULL, periodEnd INTEGER NOT NULL, summary TEXT NOT NULL, messageCount INTEGER, createdAt INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS telegram_queue (id TEXT PRIMARY KEY NOT NULL, chatId TEXT NOT NULL, text TEXT NOT NULL, direction TEXT NOT NULL, status TEXT NOT NULL, createdAt INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS watchlist (
+    id TEXT PRIMARY KEY NOT NULL, query TEXT NOT NULL, source TEXT NOT NULL,
+    intervalMinutes INTEGER NOT NULL, lastCheck INTEGER, lastValue TEXT, lastChange INTEGER,
+    enabled INTEGER DEFAULT 1, alertThreshold TEXT, createdAt INTEGER NOT NULL,
+    checkCount INTEGER DEFAULT 0, changeCount INTEGER DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_watch_enabled ON watchlist(enabled);
+  CREATE TABLE IF NOT EXISTS routines (
+    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT, icon TEXT,
+    triggerType TEXT NOT NULL, triggerTime TEXT, triggerInterval INTEGER, triggerEvent TEXT,
+    triggerWatchId TEXT, actions TEXT NOT NULL, enabled INTEGER DEFAULT 1,
+    lastRun INTEGER, nextRun INTEGER, runCount INTEGER DEFAULT 0, createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_routines_enabled ON routines(enabled);
+  CREATE TABLE IF NOT EXISTS observation_logs (
+    id TEXT PRIMARY KEY NOT NULL, watchId TEXT NOT NULL, watchQuery TEXT NOT NULL,
+    oldValue TEXT, newValue TEXT NOT NULL, changed INTEGER NOT NULL,
+    summary TEXT NOT NULL, timestamp INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_logs_watchId ON observation_logs(watchId);
+  CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON observation_logs(timestamp);
+  CREATE TABLE IF NOT EXISTS usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, model TEXT NOT NULL, tag TEXT,
+    ms INTEGER, tokensIn INTEGER, tokensOut INTEGER, ok INTEGER, streamed INTEGER,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_usage_at ON usage(at);
+`;
+
+function readOnlyReason(){
+  return dbState.reason || 'Veritabanı salt okunur durumda; yazma işlemi engellendi.';
+}
+
+function userVersionFrom(row:{ user_version?:unknown }|null):number{
+  const value=Number(row?.user_version);
+  if(!Number.isSafeInteger(value)||value<0) throw new Error('SQLite user_version okunamadı');
+  return value;
+}
+
+async function initializeDB():Promise<SQLite.SQLiteDatabase|null>{
+  dbState.status='initializing';
+  dbState.compatible=false;
+  dbState.reason=undefined;
+  let opened:SQLite.SQLiteDatabase|null=null;
+  let queryOnlyEnabled=false;
   try{
-    db=await SQLite.openDatabaseAsync('yanki.db');
-    await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, model TEXT, createdAt INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS idx_chats_createdAt ON chats(createdAt);
-      CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, dueAt INTEGER NOT NULL, done INTEGER DEFAULT 0, createdAt INTEGER NOT NULL, notificationId TEXT);
-      CREATE INDEX IF NOT EXISTS idx_reminders_dueAt ON reminders(dueAt);
-      CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, sourceChatIds TEXT, createdAt INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS idx_memories_createdAt ON memories(createdAt);
-      CREATE TABLE IF NOT EXISTS summaries (id TEXT PRIMARY KEY NOT NULL, periodStart INTEGER NOT NULL, periodEnd INTEGER NOT NULL, summary TEXT NOT NULL, messageCount INTEGER, createdAt INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS telegram_queue (id TEXT PRIMARY KEY NOT NULL, chatId TEXT NOT NULL, text TEXT NOT NULL, direction TEXT NOT NULL, status TEXT NOT NULL, createdAt INTEGER NOT NULL);
-      -- Faz 7: gözetmen
-      CREATE TABLE IF NOT EXISTS watchlist (
-        id TEXT PRIMARY KEY NOT NULL,
-        query TEXT NOT NULL,
-        source TEXT NOT NULL,
-        intervalMinutes INTEGER NOT NULL,
-        lastCheck INTEGER,
-        lastValue TEXT,
-        lastChange INTEGER,
-        enabled INTEGER DEFAULT 1,
-        alertThreshold TEXT,
-        createdAt INTEGER NOT NULL,
-        checkCount INTEGER DEFAULT 0,
-        changeCount INTEGER DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS idx_watch_enabled ON watchlist(enabled);
-      CREATE TABLE IF NOT EXISTS routines (
-        id TEXT PRIMARY KEY NOT NULL,
-        name TEXT NOT NULL,
-        description TEXT,
-        icon TEXT,
-        triggerType TEXT NOT NULL,
-        triggerTime TEXT,
-        triggerInterval INTEGER,
-        triggerEvent TEXT,
-        triggerWatchId TEXT,
-        actions TEXT NOT NULL,
-        enabled INTEGER DEFAULT 1,
-        lastRun INTEGER,
-        nextRun INTEGER,
-        runCount INTEGER DEFAULT 0,
-        createdAt INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_routines_enabled ON routines(enabled);
-      CREATE TABLE IF NOT EXISTS observation_logs (
-        id TEXT PRIMARY KEY NOT NULL,
-        watchId TEXT NOT NULL,
-        watchQuery TEXT NOT NULL,
-        oldValue TEXT,
-        newValue TEXT NOT NULL,
-        changed INTEGER NOT NULL,
-        summary TEXT NOT NULL,
-        timestamp INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_logs_watchId ON observation_logs(watchId);
-      CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON observation_logs(timestamp);
-      -- Kullanım ölçümü (kota görünürlüğü)
-      CREATE TABLE IF NOT EXISTS usage (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        model TEXT NOT NULL,
-        tag TEXT,
-        ms INTEGER,
-        tokensIn INTEGER,
-        tokensOut INTEGER,
-        ok INTEGER,
-        streamed INTEGER,
-        at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_usage_at ON usage(at);
-    `);
+    opened=await SQLite.openDatabaseAsync('yanki.db');
 
-    // user_version tabanlı migrasyon (v2: records / record_versions / jobs / kv)
-    driver = createExpoDriver(db);
-    const result = await migrate(driver, (v) => console.log(`[db] migrasyon v${v} uygulandı`));
-    dbState.version = result.to;
-    const compat = schemaCompatible(result.to);
-    dbState.compatible = compat.ok;
-    dbState.reason = compat.reason;
-    if (!compat.ok) console.warn('[db]', compat.reason);
-    return db;
-  }catch(e){ console.warn('SQLite init failed',e); return null; }
+    // Deny writes first. The schema version is read while the connection is
+    // already read-only, before legacy CREATE INDEX statements or migrations.
+    await opened.execAsync('PRAGMA query_only = ON');
+    queryOnlyEnabled=true;
+    const currentVersion=userVersionFrom(await opened.getFirstAsync<{ user_version:number }>('PRAGMA user_version'));
+    dbState.version=currentVersion;
+    const currentCompatibility=schemaCompatible(currentVersion);
+    if(!currentCompatibility.ok){
+      driver=createExpoDriver(opened);
+      dbState.status='incompatible';
+      dbState.compatible=false;
+      dbState.reason=currentCompatibility.reason;
+      console.warn('[db]',currentCompatibility.reason);
+      return opened;
+    }
+
+    // Only a version we understand is allowed to become writable for the
+    // bounded legacy setup and versioned migrations.
+    await opened.execAsync('PRAGMA query_only = OFF');
+    await opened.execAsync(LEGACY_SCHEMA);
+    const writableDriver=createExpoDriver(opened);
+    const result=await migrate(writableDriver,(v)=>console.log(`[db] migrasyon v${v} uygulandı`));
+    const migratedVersion=userVersionFrom(await opened.getFirstAsync<{ user_version:number }>('PRAGMA user_version'));
+    const migratedCompatibility=schemaCompatible(migratedVersion);
+    dbState.version=migratedVersion;
+    if(!migratedCompatibility.ok){
+      await opened.execAsync('PRAGMA query_only = ON');
+      driver=writableDriver;
+      dbState.status='incompatible';
+      dbState.compatible=false;
+      dbState.reason=migratedCompatibility.reason;
+      console.warn('[db]',migratedCompatibility.reason);
+      return opened;
+    }
+    if(migratedVersion!==result.to) throw new Error(`Migrasyon sürümü beklenmiyor (${result.to} → ${migratedVersion})`);
+
+    driver=writableDriver;
+    readOnlyDb=null;
+    readOnlyDriver=null;
+    dbState.status='ready';
+    dbState.compatible=true;
+    dbState.reason=undefined;
+    return opened;
+  }catch(e){
+    // A failed/partial init must never leave the handle available for writes.
+    if(opened&&queryOnlyEnabled){
+      try{
+        await opened.execAsync('PRAGMA query_only = ON');
+      }catch{
+        try{ await opened.closeAsync(); }catch{}
+        opened=null;
+      }
+    }else if(opened){
+      try{ await opened.closeAsync(); }catch{}
+      opened=null;
+    }
+    driver=opened?createExpoDriver(opened):null;
+    readOnlyDb=null;
+    readOnlyDriver=null;
+    dbState.status='error';
+    dbState.compatible=false;
+    const detail=e instanceof Error?e.message:String(e||'bilinmeyen hata');
+    dbState.reason=`Yerel veritabanı başlatılamadı (${detail.slice(0,160)}). Yazma işlemleri kapalı.`;
+    console.warn('SQLite init failed',e);
+    return opened;
+  }
 }
 
 /**
- * Migrasyon sonrası driver — records/jobs katmanı bunu kullanır.
- *
- * HATA DÜZELTMESİ — yeni şema koruması.
- *
- * `schemaCompatible()` sonucu `dbState.compatible`'a yazılıyordu ama
- * HİÇBİR yazma yolu bunu kontrol etmiyordu. Kullanıcı yeni bir APK kurup
- * sonra eski sürüme dönerse (veya iki APK yan yana kuruluysa) veritabanı
- * uygulamadan YENİ olur; eski sürüm bilmediği kolon/tablolar üzerinde
- * yazmaya devam eder ve veriyi SESSİZCE bozabilir.
- *
- * Artık uyumsuz durumda:
- *  • okuma için `getDriverReadOnly()` kullanılmalı,
- *  • yazma yapan çağrılar `null` alır (records/jobs katmanı zaten
- *    `if (!d) return` deseniyle güvenli davranıyor),
- *  • kullanıcıya neden gösterilir (`dbState.reason`).
- *
- * Kayıt kaybı yok: uyumsuz DB'de HİÇBİR yazma denenmez.
+ * Ham Expo SQLite bağlantısını dışarı vermez. Daha yeni şemada her eski
+ * çağıran için proxy ile yazma API'leri kapatılır; SQLite `query_only` de
+ * doğrudan SQL/prepared statement yollarını engeller.
  */
+export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
+  if(!initialization) initialization=initializeDB();
+  const opened=await initialization;
+  if(!opened) return null;
+  if(dbState.compatible) return opened;
+  if(!readOnlyDb) readOnlyDb=createReadOnlyDatabaseFacade(opened,readOnlyReason);
+  return readOnlyDb;
+}
+
+/** Migrasyon sonrası yazma sürücüsü — uyumsuzsa erişim yok. */
 export async function getDriver():Promise<SqlDriver|null>{
   await getDB();
-  if (!dbState.compatible) return null;
+  if(!dbState.compatible) return null;
   return driver;
 }
 
-/**
- * Okuma amaçlı driver — şema uyumsuz olsa bile veriyi GÖSTERMEK için.
- * Buradan yazma yapılmamalı; yazma yapan fonksiyonlar `getDriver()` kullanır.
- */
+/** Uyumsuz şemada yalnız SELECT yolları açık; bütün yazma metotları reddedilir. */
 export async function getDriverReadOnly():Promise<SqlDriver|null>{
   await getDB();
-  return driver;
+  if(!driver) return null;
+  if(dbState.compatible) return driver;
+  if(!readOnlyDriver) readOnlyDriver=createReadOnlyDriver(driver,readOnlyReason);
+  return readOnlyDriver;
 }
 
 // --- Chats ---

@@ -105,6 +105,9 @@ export function ResearchScreen({
           ) : (
             <View style={styles.listHead}>
               <Text style={styles.listHeadText}>Araştırmalar · {jobs.length}</Text>
+              <Text style={styles.listNote}>
+                Kartı gizlemek yalnız bu oturumu etkiler; araştırma durmaz ve geçmiş yeniden açıldığında görünür.
+              </Text>
             </View>
           )}
         </>
@@ -166,6 +169,7 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.border,
   },
   demoText: { ...theme.type.caption, fontSize: 10.5, color: theme.colors.textMuted },
-  listHead: { paddingHorizontal: 2, paddingTop: 4 },
+  listHead: { paddingHorizontal: 2, paddingTop: 4, gap: 3 },
   listHeadText: { ...theme.type.overline, fontSize: 10, color: theme.colors.textDim, textTransform: 'uppercase' },
+  listNote: { ...theme.type.caption, fontSize: 10, color: theme.colors.textDim, lineHeight: 14 },
 });

@@ -24,6 +24,7 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 
 import { getOutputRoute, routeDiagnostic } from './audio-route';
+import { DEFAULT_HEADPHONE_POLL_MS, watchNoisyEvents } from './headphone-watch';
 
 /** Native alıcının yazdığı dosya — `context.filesDir` kökü. */
 const DIAG_FILE = 'media-diag.json';
@@ -168,56 +169,19 @@ export async function buildDiagnosticReport(): Promise<string> {
 /**
  * Kulaklık/BT ayrıldığında çalışacak geri çağrıyı kurar.
  *
- * `ACTION_AUDIO_BECOMING_NOISY` sıralı OLMAYAN bir broadcast olduğu için
- * manifest alıcısı gerçekten çağrılır — bu, "cihazda test edilmedi" olsa da
- * Android belgelerinde önerilen ve güvenilir olan yoldur. Medya TUŞU
- * olaylarıyla karıştırılmamalı: onlar sıralıdır ve çoğu zaman görünmez.
+ * `ACTION_AUDIO_BECOMING_NOISY` sıralı olmayan broadcast olduğu için native
+ * teşhis alıcısı olayı `media-diag.json`'a yazar. JS bu küçük dosyayı izler;
+ * ilk okuma tamamlanmadan aralıklı poll başlamaz ve başlangıç anında alınan
+ * zaman damgası, bu ilk okuma sırasında gelen yeni olayı da ayırt eder.
+ * Varsayılan aralık 500 ms'dir. Bu hâlâ dosya polling'idir, cihaz garantisi
+ * değildir; Android davranışı ve gerçek kesme süresi cihazda doğrulanmalıdır.
  *
  * @returns dinlemeyi bırakma işlevi
  */
-export function watchHeadphoneUnplug(onUnplug: () => void, intervalMs = 1500): () => void {
+export function watchHeadphoneUnplug(
+  onUnplug: () => void,
+  intervalMs = DEFAULT_HEADPHONE_POLL_MS
+): () => void {
   if (Platform.OS !== 'android') return () => {};
-  let lastSeenAt = 0;
-  let stopped = false;
-  let busy = false;
-
-  const tick = async () => {
-    if (stopped || busy) return;
-    busy = true;
-    try {
-      const { events } = await readMediaDiag();
-      // Yalnız bu bekçi kurulduktan SONRA gelen yeni noisy olayları
-      for (const e of events) {
-        if (e.at <= lastSeenAt) break; // sıralı: en yeni başta
-        if (e.kind === 'noisy') {
-          lastSeenAt = e.at;
-          try {
-            onUnplug();
-          } catch {
-            /* geri çağrı hatası dinlemeyi bozmaz */
-          }
-          return;
-        }
-      }
-      const newest = events[0];
-      if (newest) lastSeenAt = Math.max(lastSeenAt, newest.at);
-    } catch {
-      /* okuma hatası: sessizce devam */
-    } finally {
-      busy = false;
-    }
-  };
-
-  // Bekçi kurulduğu andaki olayları "geçmiş" say — eski olay yeniden tetiklemesin.
-  void readMediaDiag()
-    .then(({ events }) => {
-      if (events[0]) lastSeenAt = events[0].at;
-    })
-    .catch(() => {});
-
-  const id = setInterval(() => void tick(), intervalMs);
-  return () => {
-    stopped = true;
-    clearInterval(id);
-  };
+  return watchNoisyEvents(readMediaDiag, onUnplug, intervalMs);
 }

@@ -53,9 +53,23 @@ export function researchJobFromPersisted(j: {
     createdAt: j.createdAt,
     durationMs: j.updatedAt ? j.updatedAt - j.createdAt : undefined,
     persistentId: j.id,
-  } as ResearchJob;
+  };
 }
 
+
+export interface ResearchCompletion {
+  status: 'done' | 'error';
+  ok: boolean;
+  detail: string;
+}
+
+/** Shared completion rule: partial text is not a successful research run. */
+export function researchCompletion(result: string, failures: string[] = []): ResearchCompletion {
+  const errors = failures.map((failure) => failure.trim()).filter(Boolean);
+  return errors.length
+    ? { status: 'error', ok: false, detail: errors.join('; ').slice(0, 500) }
+    : { status: 'done', ok: true, detail: result.slice(0, 4000) };
+}
 
 export function extractSources(text:string):string[]{
   const urlRegex = /https?:\/\/[^\s]+/g;

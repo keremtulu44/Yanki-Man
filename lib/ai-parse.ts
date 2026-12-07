@@ -178,15 +178,21 @@ export function isEcho(heard: string, lastSpoken: string): boolean {
   if (!a || !b) return false;
   if (a === b) return true;
 
-  const wa = skipShort(a.split(' '));
-  const wb = new Set(skipShort(b.split(' ')));
-  // Kısa ifade ASLA yankı sayılmaz.
-  // Neden: "evet" / "onayla" gibi tek kelimelik komutlar, uzun bir TTS
-  // cümlesinin içinde geçse bile KOMUTTUR. Eskiden "evet" kelimesi
-  // "uygulamak için evet de" içinde bulunduğu için yankı sanılıyordu ve
-  // gerçek onay sessizce yutuluyordu.
-  if (wa.length < 3) return false;
-  if (wb.size === 0) return false;
+  const heardWords = a.split(' ').filter(Boolean);
+  const spokenWords = b.split(' ').filter(Boolean);
+
+  // Kısa bir onay kelimesi TTS metninin içinde aynen geçiyorsa kaynağı
+  // ayırt edemeyiz; güvenli tarafta kalıp yankı say. Bu yüzden onay istemi
+  // de kabul edilecek kelimeleri sesli olarak söylememelidir.
+  if (heardWords.length > 0 && heardWords.length <= 4) {
+    for (let start = 0; start <= spokenWords.length - heardWords.length; start++) {
+      if (heardWords.every((word, index) => spokenWords[start + index] === word)) return true;
+    }
+  }
+
+  const wa = skipShort(heardWords);
+  const wb = new Set(skipShort(spokenWords));
+  if (wa.length < 3 || wb.size === 0) return false;
 
   let hit = 0;
   for (const w of wa) if (wb.has(w)) hit++;
@@ -206,21 +212,20 @@ export type VoiceIntent = 'approve' | 'reject' | 'again' | 'none';
 export function classifyVoiceReply(text: string): VoiceIntent {
   const t = text
     .toLocaleLowerCase('tr-TR')
-    .replace(/[.,!?;:'"]/g, '')
+    .replace(/[.,!?;:'\"“”‘’]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!t) return 'none';
 
   const APPROVE = ['evet', 'onayla', 'uygula', 'tamam', 'olur', 'yap', 'kabul', 'onay'];
   const REJECT = ['vazgeç', 'vazgec', 'iptal', 'hayır', 'hayir', 'olmasın', 'olmaz', 'yok', 'boşver', 'bosver', 'gerek yok'];
-  const AGAIN = ['tekrar', 'bir daha', 'anlamadım', 'anlamadim', 'yine', 'ne dedin'];
+  const AGAIN = ['tekrar', 'bir daha', 'anlamadım', 'anlamadim', 'yine', 'ne dedin', 'tekrar söyle'];
 
-  // Yalnız KISA ifadeler onay sayılır. "evet ama şunu da ekle" gibi uzun
-  // cümleler onay değil, yeni istektir → none.
-  const isShort = t.split(' ').length <= 3;
-
-  if (isShort && APPROVE.some((w) => t === w || t.startsWith(w + ' '))) return 'approve';
-  if (isShort && REJECT.some((w) => t === w || t.startsWith(w + ' '))) return 'reject';
-  if (AGAIN.some((w) => t.includes(w))) return 'again';
+  // Güvenli yaklaşım: yalnız bilinen ifadenin kendisi onaydır. Önek eşleşmesi
+  // "evet deme", "tamam ama yapma" ve benzeri çelişkili/çekinceli sözleri
+  // yanlışlıkla yazma iznine çevirebilirdi.
+  if (APPROVE.includes(t)) return 'approve';
+  if (REJECT.includes(t)) return 'reject';
+  if (AGAIN.includes(t)) return 'again';
   return 'none';
 }

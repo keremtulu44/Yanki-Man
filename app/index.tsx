@@ -9,6 +9,7 @@ import {
   Alert,
   AppState,
   KeyboardAvoidingView,
+  Text,
   Platform,
   StyleSheet,
   View,
@@ -57,15 +58,15 @@ import {
 } from '../lib/apiwrapper';
 import { askYankiSmart } from '../lib/assistant';
 import { detailInstruction } from '../lib/router';
-import { startListening, stopListening, cancelListening, isSpeechAvailable } from '../lib/speech';
+import { startListening, cancelListening, isSpeechAvailable } from '../lib/speech';
 import { runAssistantTurnLive } from '../lib/agent';
 import { listJobs, isActiveState, reconcileInterruptedJobs } from '../lib/jobs';
 import { stateLabel } from '../lib/agent-core';
 import { watchHeadphoneUnplug } from '../lib/media-diag';
-import { createVoiceSession, clampFollowUp } from '../lib/voice-session';
+import { beginVoiceTurn, completeVoiceReply, createVoiceSession, clampFollowUp } from '../lib/voice-session';
 import { ActionContext, runAction, cancelJob } from '../lib/actions';
 import { createGrantStore } from '../lib/grants';
-import { getDriver } from '../lib/storage';
+import { getDB, getDriver } from '../lib/storage';
 import { getRecord } from '../lib/records';
 import {
   pickSuggestionForChat,
@@ -78,7 +79,7 @@ import {
 import {
   classifyVoiceReply,
   getPendingApprovals,
-  resolveVoiceApproval,
+  resolveVoiceApprovalFromText,
   spokenApprovalSummary,
   spokenJobResult,
   PendingApproval,
@@ -153,6 +154,7 @@ import { Prefs, loadPrefs, savePrefs } from '../lib/settings';
 import { getTodayUsage, subscribeUsage, UsageSummary } from '../lib/metrics';
 import { setHapticsEnabled, success as hapticSuccess, tap as hapticTap, press as hapticPress } from '../lib/haptics';
 import { toSpeech, uid } from '../lib/text';
+import { createQueuedSend, dispatchQueuedSend, queuedSendTexts, QueuedSend, SendHandler, SendOrigin } from '../lib/send-queue';
 
 type Screen = 'chat' | 'records' | 'observer' | 'reminders' | 'research' | 'extras';
 
@@ -188,6 +190,7 @@ export default function Home() {
   const [mode, setMode] = useState<AppMode>('idle');
   const [partialText, setPartialText] = useState('');
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [databaseNotice, setDatabaseNotice] = useState<{ title: string; body: string } | null>(null);
   const [routeLabel, setRouteLabel] = useState<string | undefined>(undefined);
   const [screen, setScreen] = useState<Screen>('chat');
   const [extrasSection, setExtrasSection] = useState<ExtrasSection>('memory');
@@ -230,15 +233,25 @@ export default function Home() {
    *
    * Önceki davranış: iş sürerken gönderilen mesaj `if (busyRef.current) return`
    * ile SESSİZCE düşüyordu. Kullanıcı yazdığını sanıp kaybediyordu.
-   * Artık kuyruğa girer, arayüzde görünür, sırayla işlenir.
+   * Artık kuyruğa girer, arayüzde görünür, sırayla işlenir. Kaynak (`voice` /
+   * `typed`) de saklanır; ancak iptal edilmiş ses oturumu kuyruğu boşaltırken
+   * yeniden kullanılmaz ve mikrofon tekrar açılmaz (lib/send-queue.ts).
    *
    * Sayaç ref'te tutuluyor çünkü `send` bir useCallback; state'e bağımlı
    * olsaydı her kuyruklama callback'i yeniden yaratırdı.
    */
-  const queueRef = useRef<string[]>([]);
+  const queueRef = useRef<QueuedSend[]>([]);
   const [queued, setQueued] = useState<string[]>([]);
   /** Kuyruktaki işlerin işlenmesini sağlayan tetik (state → effect) */
   const [drainTick, setDrainTick] = useState(0);
+  /**
+   * Kuyruğun gönderi dışındaki meşgul yollarından da devam edebilmesi için
+   * ortak busy-release noktası. Kuyruk doluysa effect'i tetikler.
+   */
+  const releaseBusy = useCallback(() => {
+    busyRef.current = false;
+    if (queueRef.current.length) setDrainTick((tick) => tick + 1);
+  }, []);
   /**
    * Aynı anda iki boşaltma çalışmasın. Bu olmadan (ör. React StrictMode'da
    * effect iki kez kurulursa) iki boşaltıcı paralel açılır, biri diğerini
@@ -265,7 +278,6 @@ export default function Home() {
    * send/speakReply callback'leri onu görmeli ama yeniden kurulmamalı.
    */
   const voiceSessionRef = useRef<ReturnType<typeof createVoiceSession> | null>(null);
-  const voiceOpenRef = useRef(false);
   /** TTS'in son okuduğu metin — yankı koruması için */
   const lastSpokenRef = useRef<string>('');
   /** Konuşmada sunulmayı bekleyen öneri (en fazla bir tane) */
@@ -273,16 +285,11 @@ export default function Home() {
   /** "Dur" ile kesilen işin bilgisi */
   const [stoppedJobNote, setStoppedJobNote] = useState<string | null>(null);
   const lastRouteModelRef = useRef<string | undefined>(undefined);
-  const lastResultRef = useRef<{ text: string; at: number } | null>(null);
   const speechTokenRef = useRef(0);
 
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
-
-  useEffect(() => {
-    voiceOpenRef.current = voiceOpen;
-  }, [voiceOpen]);
 
   /* ------------------------------------------------------------ yükleme --- */
   const loadHistory = useCallback(async () => {
@@ -384,66 +391,61 @@ export default function Home() {
         const d = await getDriver();
         if (!d || !mounted) return;
         const { reconciled } = await reconcileInterruptedJobs(d);
-        if (!mounted || !reconciled.length) return;
-        const uncertain = reconciled.filter((j) => j.state === 'uncertain').length;
-        const lines = reconciled.slice(0, 3).map((j: any) => `• ${j.kind} — ${j.state === 'uncertain' ? 'sonucu doğrulanamadı' : 'iptal (başlamamıştı)'}`);
-        const more = reconciled.length > 3 ? `\n… +${reconciled.length - 3} iş` : '';
-        pushMessage({
-          id: uid('rec-'),
-          role: 'assistant',
-          content:
-            `Uygulama kapalıyken ${reconciled.length} iş yarım kaldı:\n${lines.join('\n')}${more}` +
-            (uncertain
-              ? '\n\nSonucu doğrulanamayan işler OTOMATİK TEKRAR DENENMEDİ — kayıtları kontrol etmen gerekebilir.'
-              : '\n\nHiçbiri başlamamıştı, veri değişmedi.'),
-          timestamp: Date.now(),
-          routeLabel: 'Kurtarma',
-        });
+        if (!mounted) return;
+        if (reconciled.length) {
+          const uncertain = reconciled.filter((j) => j.state === 'uncertain').length;
+          const lines = reconciled.slice(0, 3).map((j: any) => `• ${j.kind} — ${j.state === 'uncertain' ? 'sonucu doğrulanamadı' : 'iptal (başlamamıştı)'}`);
+          const more = reconciled.length > 3 ? `\n… +${reconciled.length - 3} iş` : '';
+          pushMessage({
+            id: uid('rec-'),
+            role: 'assistant',
+            content:
+              `Uygulama kapalıyken ${reconciled.length} iş yarım kaldı:\n${lines.join('\n')}${more}` +
+              (uncertain
+                ? '\n\nSonucu doğrulanamayan işler OTOMATİK TEKRAR DENENMEDİ — kayıtları kontrol etmen gerekebilir.'
+                : '\n\nHiçbiri başlamamıştı, veri değişmedi.'),
+            timestamp: Date.now(),
+            routeLabel: 'Kurtarma',
+          });
+        }
+
+        // Load only after reconciliation: interrupted research must map as
+        // `uncertain`, not the transient DB state `running` or `verifying`.
+        if (mounted) await loadPersistedResearch(20, d);
       } catch {
         /* uzlaştırma başarısız olsa da uygulama açılır */
       }
     })();
 
-    /*
-     * ŞEMA UYUMSUZLUĞU — kullanıcıya AÇIKÇA söyle.
-     *
-     * Daha yeni bir veritabanı (eski APK'ya dönüş) durumunda artık yazma
-     * yapılmıyor (bkz. lib/storage → getDriver). Bunu sessizce yutmak,
-     * kullanıcının "kayıtlarım kayboldu" sanmasına yol açar. Nedeni ve
-     * yapılması gereken burada söyleniyor.
-     */
+    // Veritabanı açılış hatası veya yeni sürüm koruması sohbet boşluğuna
+    // kaybolmasın: kalıcı, görünür bir uyarı göster.
     (async () => {
       try {
-        await getDriver();
+        const connection = await getDB();
         if (!mounted) return;
-        if (!dbState.compatible && dbState.reason) {
-          pushMessage({
-            id: uid('db-'),
-            role: 'assistant',
-            content:
-              'Veritabanı bu uygulama sürümünden DAHA YENİ olduğu için korumaya aldım.\n' +
-              dbState.reason +
-              '\n\nVeriyi bozmamak için yazma yapmıyorum. Uygulamanın yeni sürümünü kurman (veya Play Store güncellemesini geri almaman) gerekir. Okuma da kısıtlı olabilir.',
-            timestamp: Date.now(),
-            routeLabel: 'Veri',
+        if (dbState.status === 'incompatible') {
+          setDatabaseNotice({
+            title: 'Veri koruması açık',
+            body: `${dbState.reason || 'Veritabanı bu uygulama sürümünden daha yeni.'} Bu sürüm yazma yapmıyor. En yeni uygulama sürümünü kur; uygulama verisini silme.`,
           });
+        } else if (!connection || dbState.status === 'error') {
+          setDatabaseNotice({
+            title: 'Yerel veritabanı başlatılamadı',
+            body: `${dbState.reason || 'SQLite açılamadı.'} Yazma işlemleri kapalı. Uygulamayı yeniden başlatıp tekrar dene; veriyi silme.`,
+          });
+        } else {
+          setDatabaseNotice(null);
         }
-      } catch {
-        /* DB açılamadıysa aşağıdaki mevcut yol zaten bilgi veriyor */
+      } catch (error: any) {
+        if (!mounted) return;
+        setDatabaseNotice({
+          title: 'Yerel veritabanı kullanılamıyor',
+          body: `${error?.message || 'SQLite başlatılamadı.'} Veri yazma işlemleri güvenlik için durduruldu. Veriyi silme.`,
+        });
       }
     })();
 
     const unsubNotif = subscribeNotifications(setNotifications);
-    /*
-     * KALICI ARAŞTIRMA GEÇMİŞİ — açılışta yükle.
-     *
-     * Önceden yalnız RAM'deki liste gösteriliyordu: uygulama kapanınca
-     * araştırmalar "kayboluyordu" (oysa `jobs` tablosunda duruyorlardı).
-     * `loadPersistedResearch` bunları geri okur; sonucu doğrulanamayanlar
-     * "yarım kaldı" olarak görünür — UYDURULMAZ.
-     */
-    loadPersistedResearch().catch(() => {});
-
     const unsubResearch = subscribeResearch(setResearchJobs);
     const unsubUsage = subscribeUsage(loadUsage);
     const unsubTts = addTTSListener((s) => {
@@ -523,60 +525,67 @@ export default function Home() {
     setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
   }, []);
 
-  /**
-   * Sesli oturum takibi: yanıt okunduktan sonra kısa bir dinleme penceresi.
-   * SINIRSIZ DEĞİL: `voiceFollowUp` ayarı ve `FOLLOWUP_MS` sınırı.
-   */
-  const followUpRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const speakReply = useCallback(
-    async (text: string) => {
-      if (!prefs?.tts) return;
-      const clean = toSpeech(text);
-      if (!clean.trim()) return;
-      // YANKI KORUMASI: okuduğumuz metni kaydet. Mikrofon bunu duyarsa
-      // komut/onay SAYILMAZ (bkz. lib/ai-parse → isEcho).
-      lastSpokenRef.current = clean;
-      const token = ++speechTokenRef.current;
-      try {
-        await speak(clean, {
-          language: 'tr-TR',
-          rate: prefs.rate,
-          pitch: prefs.pitch,
-          preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId,
-          onError: (err) => {
-            // Ses motoru çöktüğünde uygulama çökmeden kullanıcıya yolu göster.
-            toast(err, 'error');
-          },
-        });
-      } catch (e: any) {
-        toast(e?.message || 'Ses okunamadı', 'error');
-      }
-      if (token === speechTokenRef.current) {
-        setMode('idle');
-        /*
-         * `modeRef` bir effect ile güncelleniyor (`useEffect(..., [mode])`),
-         * yani `setMode('idle')` hemen ardından ref HÂLÂ 'speaking' olur.
-         *
-         * HATA DÜZELTMESİ: aşağıdaki `replyFinished()` → `onFollowUpOpen`
-         * → `micPress()`. `micPress` içinde `modeRef.current === 'speaking'`
-         * dalı sesi keser ve DİNLEMEZ → takip penceresi hemen ölürdü.
-         * Ref'i burada doğrudan güncelliyoruz ki mikrofon doğru dala gitsin.
-         */
-        modeRef.current = 'idle';
-
-        /*
-         * TAKİP PENCERESİ — yalnız sesli oturum açıksa.
-         * Kullanıcı yazarken (voiceOpen=false) mikrofon KENDİLİĞİNDEN açılmaz;
-         * bu, "oturum kapalıyken kendiliğinden sesli bölme yok" kuralıdır.
-         */
-        if (voiceOpenRef.current) {
-          const sess = voiceSessionRef.current;
-          if (sess) {
-            sess.speaking();
-            sess.replyFinished();
-          }
+    async (
+      text: string,
+      options: { voiceSession?: ReturnType<typeof createVoiceSession> } = {}
+    ) => {
+      const voiceSession = options.voiceSession;
+      const closeVoiceSession = () => {
+        if (voiceSession && voiceSession.getState().phase !== 'ended') voiceSession.cancel();
+      };
+      if (!prefs?.tts) {
+        closeVoiceSession();
+        if (voiceSession) {
+          setMode('idle');
+          modeRef.current = 'idle';
         }
+        return;
+      }
+      const clean = toSpeech(text);
+      if (!clean.trim()) {
+        closeVoiceSession();
+        if (voiceSession) {
+          setMode('idle');
+          modeRef.current = 'idle';
+        }
+        return;
+      }
+
+      const token = ++speechTokenRef.current;
+      const speakText = async (): Promise<boolean> => {
+        let failed = false;
+        // YANKI KORUMASI yalnız gerçekten okumaya başladığımız yanıta bağlanır.
+        lastSpokenRef.current = clean;
+        try {
+          await speak(clean, {
+            language: 'tr-TR',
+            rate: prefs.rate,
+            pitch: prefs.pitch,
+            preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId,
+            onError: (err) => {
+              failed = true;
+              toast(err, 'error');
+            },
+          });
+        } catch (e: any) {
+          failed = true;
+          toast(e?.message || 'Ses okunamadı', 'error');
+        }
+        if (token === speechTokenRef.current) {
+          setMode('idle');
+          modeRef.current = 'idle';
+        }
+        return !failed && token === speechTokenRef.current;
+      };
+
+      if (voiceSession) {
+        // Durdurma/ hata/ TTS kapalıysa helper oturumu kapatır; yalnız başarıda
+        // replyFinished() çağırıp ayarlı takip penceresini başlatır.
+        await completeVoiceReply(voiceSession, speakText);
+      } else {
+        // Metin sohbeti ve elle tekrar okutma hiçbir zaman mikrofonu açmaz.
+        await speakText();
       }
     },
     [prefs?.tts, prefs?.rate, prefs?.pitch, prefs?.voiceId, prefs?.naturalVoice, toast]
@@ -584,493 +593,534 @@ export default function Home() {
 
   /* ---------------------------------------------------------------- gönder --- */
   const send = useCallback(
-    async (raw?: string) => {
+    async (raw?: string, fromVoice = false, origin: SendOrigin = fromVoice ? 'voice' : 'typed') => {
       const text = (raw ?? input).trim();
-      if (!text) return;
+      const voiceSession = fromVoice ? voiceSessionRef.current : null;
+      let voiceTurn = false;
+      let voiceReplyStarted = false;
+      const speakForTurn = (reply: string, finishVoiceTurn = true) => {
+        const replySession = voiceTurn && finishVoiceTurn ? voiceSession : null;
+        if (replySession) voiceReplyStarted = true;
+        const pending = speakReply(reply, replySession ? { voiceSession: replySession } : {});
+        if (!replySession) return pending;
+        return pending.catch((e: any) => {
+          if (replySession.getState().phase !== 'ended') replySession.cancel();
+          setMode('idle');
+          modeRef.current = 'idle';
+          toast(e?.message || 'Sesli yanıt tamamlanamadı', 'error');
+        });
+      };
 
-      // Meşgulse SESSİZCE DÜŞÜRME: kuyruğa al ve görünür kıl.
-      if (busyRef.current) {
-        queueRef.current.push(text);
-        setQueued([...queueRef.current]);
-        setInput('');
-        toast('Sıraya alındı — bu iş bitince gönderilecek', 'info');
-        return;
-      }
+      try {
+        if (!text) return;
 
-      if (!online) {
-        toast('Çevrimdışısın — API bağlantısı yok. Ayarlar’dan kontrol et.', 'error');
-        return;
-      }
-
-      const lower = text.toLocaleLowerCase('tr-TR');
-
-      // --- yerel komutlar (0 istek) ---
-      if (lower === '/ayarlar' || lower === 'ayarlar') {
-        setInput('');
-        setSettingsSheet(true);
-        return;
-      }
-      if (lower.startsWith('/telegram')) {
-        setInput('');
-        setExtrasSection('telegram');
-        setScreen('extras');
-        return;
-      }
-      if (lower.startsWith('/temizle')) {
-        setInput('');
-        confirmClear();
-        return;
-      }
-      if (lower.startsWith('/araştır') || lower.startsWith('/arastir') || lower.startsWith('/ara')) {
-        const q = text.replace(/^\/(araştır|arastir|ara)\s*/i, '').trim();
-        setInput('');
-        if (q) startResearch(q);
-        else {
-          setScreen('research');
-          toast('Araştırma sorusunu yaz', 'info');
-        }
-        return;
-      }
-      /* --- İŞ YÖNETİMİ: "ne yapıyorsun", "iptal et", "sonuç ne oldu" --- */
-      if (
-        /^(ne yap[ıi]yorsun|ne yap[ıi]yosun|neler oluyor|i[şs]ler ne durumda)/i.test(lower) ||
-        /(i[şs]i|[şs]unu|bunu).*(iptal et|durdur)/i.test(lower)
-      ) {
-        const d = await getDriver();
-        if (!d) {
-          toast('Veritabanı açılamadı', 'error');
+        // Meşgulse SESSİZCE DÜŞÜRME: kuyruğa al ve görünür kıl.
+        if (busyRef.current) {
+          if (fromVoice && voiceSession && voiceSession.getState().phase !== 'ended') {
+            voiceSession.cancel();
+          }
+          queueRef.current.push(createQueuedSend(text, origin));
+          setQueued(queuedSendTexts(queueRef.current));
+          setInput('');
+          toast('Sıraya alındı — bu iş bitince gönderilecek', 'info');
           return;
         }
-        const wantsCancel = /(iptal et|durdur)/i.test(lower);
-        const jobs = await listJobs(d, { limit: 10 });
-        const active = jobs.filter((j) => isActiveState(j.state));
 
-        if (wantsCancel) {
-          if (!active.length) {
-            // Aktif iş yok: sıradaki mesajları temizle
-            const label = 'Şu an çalışan bir işim yok. Sırada bekleyen istekleri temizledim.';
-            queueRef.current = [];
-            setQueued([]);
+        // Yazılı bir mesaj, açık takip penceresini kapatır. Yeni bir metin
+        // sohbeti kendi başına mikrofonu başlatamaz.
+        if (!fromVoice) {
+          const activeSession = voiceSessionRef.current;
+          const phase = activeSession?.getState().phase;
+          if (activeSession && phase !== 'idle' && phase !== 'ended') {
+            activeSession.cancel();
+            setVoiceOpen(false);
+          }
+        }
+
+        if (!online) {
+          toast('Çevrimdışısın — API bağlantısı yok. Ayarlar’dan kontrol et.', 'error');
+          return;
+        }
+
+        if (voiceSession && beginVoiceTurn(voiceSession)) {
+          voiceTurn = true;
+          setMode('thinking');
+          modeRef.current = 'thinking';
+        }
+
+        const lower = text.toLocaleLowerCase('tr-TR');
+
+        // --- yerel komutlar (0 istek) ---
+        if (lower === '/ayarlar' || lower === 'ayarlar') {
+          setInput('');
+          setSettingsSheet(true);
+          return;
+        }
+        if (lower.startsWith('/telegram')) {
+          setInput('');
+          setExtrasSection('telegram');
+          setScreen('extras');
+          return;
+        }
+        if (lower.startsWith('/temizle')) {
+          setInput('');
+          confirmClear();
+          return;
+        }
+        if (lower.startsWith('/araştır') || lower.startsWith('/arastir') || lower.startsWith('/ara')) {
+          const q = text.replace(/^\/(araştır|arastir|ara)\s*/i, '').trim();
+          setInput('');
+          if (q) startResearch(q);
+          else {
+            setScreen('research');
+            toast('Araştırma sorusunu yaz', 'info');
+          }
+          return;
+        }
+        /* --- İŞ YÖNETİMİ: "ne yapıyorsun", "iptal et", "sonuç ne oldu" --- */
+        if (
+          /^(ne yap[ıi]yorsun|ne yap[ıi]yosun|neler oluyor|i[şs]ler ne durumda)/i.test(lower) ||
+          /(i[şs]i|[şs]unu|bunu).*(iptal et|durdur)/i.test(lower)
+        ) {
+          const d = await getDriver();
+          if (!d) {
+            toast('Veritabanı açılamadı', 'error');
+            return;
+          }
+          const wantsCancel = /(iptal et|durdur)/i.test(lower);
+          const jobs = await listJobs(d, { limit: 10 });
+          const active = jobs.filter((j) => isActiveState(j.state));
+
+          if (wantsCancel) {
+            if (!active.length) {
+              // Aktif iş yok: sıradaki mesajları temizle
+              const label = 'Şu an çalışan bir işim yok. Sırada bekleyen istekleri temizledim.';
+              queueRef.current = [];
+              setQueued([]);
+              pushMessage({ id: uid('a-'), role: 'assistant', content: label, timestamp: Date.now(), routeLabel: 'İş yönetimi' });
+              speakForTurn(label).catch(() => {});
+              return;
+            }
+            // Onay bekleyenleri iptal et; çalışanları "durdurulamaz" diye bildir.
+            const pendingJobs = active.filter((j) => j.state === 'awaiting_approval');
+            const running = active.filter((j) => j.state !== 'awaiting_approval');
+            for (const j of pendingJobs) {
+              try {
+                await cancelJob(d, j.id);
+              } catch {}
+            }
+            const parts: string[] = [];
+            if (pendingJobs.length) parts.push(`${pendingJobs.length} bekleyen işi iptal ettim`);
+            if (running.length) {
+              parts.push(
+                `${running.length} iş çalışıyor (${running.map((r) => stateLabel(r.state)).join(', ')}) — bu noktada durdurmak yarım yazma riski taşıdığı için durdurmadım`
+              );
+            }
+            const label = parts.join('. ') + '.';
             pushMessage({ id: uid('a-'), role: 'assistant', content: label, timestamp: Date.now(), routeLabel: 'İş yönetimi' });
-            speakReply(label).catch(() => {});
+            setPendingApproval(null);
+            speakForTurn(label).catch(() => {});
             return;
           }
-          // Onay bekleyenleri iptal et; çalışanları "durdurulamaz" diye bildir.
-          const pendingJobs = active.filter((j) => j.state === 'awaiting_approval');
-          const running = active.filter((j) => j.state !== 'awaiting_approval');
-          for (const j of pendingJobs) {
-            try {
-              await cancelJob(d, j.id);
-            } catch {}
+
+          // "Ne yapıyorsun / sonuç ne oldu"
+          const recent = jobs.slice(0, 5);
+          let label: string;
+          if (!recent.length) {
+            label = 'Henüz bir işim yok.';
+          } else {
+            const lines = recent.map((j) => `• ${j.kind} — ${stateLabel(j.state)}${j.error ? ` (${j.error})` : ''}`);
+            label = `Son işlerim:\n${lines.join('\n')}`;
+            if (!active.length) label += '\nŞu an çalışan bir iş yok.';
           }
-          const parts: string[] = [];
-          if (pendingJobs.length) parts.push(`${pendingJobs.length} bekleyen işi iptal ettim`);
-          if (running.length) {
-            parts.push(
-              `${running.length} iş çalışıyor (${running.map((r) => stateLabel(r.state)).join(', ')}) — bu noktada durdurmak yarım yazma riski taşıdığı için durdurmadım`
-            );
-          }
-          const label = parts.join('. ') + '.';
           pushMessage({ id: uid('a-'), role: 'assistant', content: label, timestamp: Date.now(), routeLabel: 'İş yönetimi' });
-          setPendingApproval(null);
-          speakReply(label).catch(() => {});
+          speakForTurn(label.split('\n')[0]).catch(() => {});
           return;
         }
 
-        // "Ne yapıyorsun / sonuç ne oldu"
-        const recent = jobs.slice(0, 5);
-        let label: string;
-        if (!recent.length) {
-          label = 'Henüz bir işim yok.';
-        } else {
-          const lines = recent.map((j) => `• ${j.kind} — ${stateLabel(j.state)}${j.error ? ` (${j.error})` : ''}`);
-          label = `Son işlerim:\n${lines.join('\n')}`;
-          if (!active.length) label += '\nŞu an çalışan bir iş yok.';
-        }
-        pushMessage({ id: uid('a-'), role: 'assistant', content: label, timestamp: Date.now(), routeLabel: 'İş yönetimi' });
-        speakReply(label.split('\n')[0]).catch(() => {});
-        return;
-      }
-
-      if (lower.includes('rutin') && (lower.includes('ekle') || lower.includes('oluştur') || lower.includes('olustur'))) {
-        setInput('');
-        setScreen('observer');
-        setRoutineSheet(true);
-        return;
-      }
-
-      if (parseWatchCommand(text)) {
-        const ok = await createWatchFromText(text);
-        if (ok) {
+        if (lower.includes('rutin') && (lower.includes('ekle') || lower.includes('oluştur') || lower.includes('olustur'))) {
           setInput('');
+          setScreen('observer');
+          setRoutineSheet(true);
           return;
         }
-      }
 
-      if (isReminderIntent(text)) {
-        busyRef.current = true;
-        try {
-          const r = await createReminderFromNaturalLanguage(text);
-          if (r) {
+        if (parseWatchCommand(text)) {
+          const ok = await createWatchFromText(text);
+          if (ok) {
             setInput('');
-            await loadReminders();
-            hapticSuccess();
-            const msg: Message = {
-              id: uid('r-'),
-              role: 'assistant',
-              content: `⏰ **${r.text}**\n${new Date(r.dueAt).toLocaleString('tr-TR', {
-                weekday: 'short',
-                day: 'numeric',
-                month: 'short',
-                hour: '2-digit',
-                minute: '2-digit',
-              })} için kuruldu.`,
-              timestamp: Date.now(),
-              routeLabel: 'Yerel · hatırlatıcı',
-            };
-            pushMessage(msg);
-            if (telegramOk) sendTelegramMessage(`⏰ ${r.text}`).catch(() => {});
-            speakReply(`${r.text} için hatırlatıcı kurdum`).catch(() => {});
             return;
           }
-        } finally {
-          busyRef.current = false;
         }
-      }
 
-      /* ------------------------------------------------------------------
-       * SESLİ ONAY / RET yakalama
-       *
-       * Kullanıcı "evet" dediğinde bu bir sohbet mesajı DEĞİL, bekleyen işe
-       * verilmiş bir taahhüttür. classifyVoiceReply yalnız KISA ifadeleri
-       * onay sayar; "evet ama şunu da ekle" yeni istektir.
-       * ---------------------------------------------------------------- */
-      /* ------------------------------------------------------------------
-       * ÖNERİ YANITI: kabul / gerek yok / sonra
-       *
-       * "Anlam değişikliği yine onaylı aksiyon yolundan geçsin" kuralı:
-       * "kabul" burada YAZMA YAPMAZ; yalnız öneriyi işaretler ve gerekli
-       * değişiklik varsa onay kartına düşer.
-       * ---------------------------------------------------------------- */
-      const sugReply = parseSuggestionReply(text);
-      if (sugReply && chatSuggestion) {
-        const d = await getDriver();
-        if (d) {
-          await respondToSuggestion(d, chatSuggestion.id, sugReply);
-          const label =
-            sugReply === 'accept'
-              ? 'Not aldım, kabul ettim.'
-              : sugReply === 'reject'
-              ? 'Tamam, bir daha önermem.'
-              : 'Sonra bakarım.';
-          pushMessage({
-            id: uid('a-'),
-            role: 'assistant',
-            content: `${label}`,
-            timestamp: Date.now(),
-            routeLabel: 'Öneri',
-          });
-          setChatSuggestion(null);
-          setInput('');
-          await speakReply(label).catch(() => {});
-          return;
+        if (isReminderIntent(text)) {
+          busyRef.current = true;
+          try {
+            const r = await createReminderFromNaturalLanguage(text);
+            if (r) {
+              setInput('');
+              await loadReminders();
+              hapticSuccess();
+              const msg: Message = {
+                id: uid('r-'),
+                role: 'assistant',
+                content: `⏰ **${r.text}**\n${new Date(r.dueAt).toLocaleString('tr-TR', {
+                  weekday: 'short',
+                  day: 'numeric',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })} için kuruldu.`,
+                timestamp: Date.now(),
+                routeLabel: 'Yerel · hatırlatıcı',
+              };
+              pushMessage(msg);
+              if (telegramOk) sendTelegramMessage(`⏰ ${r.text}`).catch(() => {});
+              speakForTurn(`${r.text} için hatırlatıcı kurdum`).catch(() => {});
+              return;
+            }
+          } finally {
+            releaseBusy();
+          }
         }
-      }
 
-      const voiceIntent = classifyVoiceReply(text);
-      if (voiceIntent === 'approve' || voiceIntent === 'reject') {
-        const d = await getDriver();
-        if (d) {
-          const decision = await resolveVoiceApproval(d, voiceIntent, {
-            heard: text,
-            lastSpoken: lastSpokenRef.current,
-          });
-          if (decision.outcome !== 'none') {
+        /* ------------------------------------------------------------------
+         * SESLİ ONAY / RET yakalama
+         *
+         * Kullanıcı "evet" dediğinde bu bir sohbet mesajı DEĞİL, bekleyen işe
+         * verilmiş bir taahhüttür. classifyVoiceReply yalnız KISA ifadeleri
+         * onay sayar; "evet ama şunu da ekle" yeni istektir.
+         * ---------------------------------------------------------------- */
+        /* ------------------------------------------------------------------
+         * ÖNERİ YANITI: kabul / gerek yok / sonra
+         *
+         * "Anlam değişikliği yine onaylı aksiyon yolundan geçsin" kuralı:
+         * "kabul" burada YAZMA YAPMAZ; yalnız öneriyi işaretler ve gerekli
+         * değişiklik varsa onay kartına düşer.
+         * ---------------------------------------------------------------- */
+        const sugReply = parseSuggestionReply(text);
+        if (sugReply && chatSuggestion) {
+          const d = await getDriver();
+          if (d) {
+            await respondToSuggestion(d, chatSuggestion.id, sugReply);
+            const label =
+              sugReply === 'accept'
+                ? 'Not aldım, kabul ettim.'
+                : sugReply === 'reject'
+                ? 'Tamam, bir daha önermem.'
+                : 'Sonra bakarım.';
+            pushMessage({
+              id: uid('a-'),
+              role: 'assistant',
+              content: `${label}`,
+              timestamp: Date.now(),
+              routeLabel: 'Öneri',
+            });
+            setChatSuggestion(null);
             setInput('');
-            if (decision.outcome === 'ready' && decision.jobId) {
-              // Onaylı işi mevcut kontrollü yoldan uygula.
-              const pending = pendingApproval;
-              if (pending && pending.job.id === decision.jobId) {
-                let params: any = null;
-                try {
-                  params = pending.job.params ? JSON.parse(pending.job.params) : null;
-                } catch {
-                  params = null;
-                }
-                if (params) {
-                  const ctx: ActionContext = {
-                    db: d,
-                    source: 'manual',
-                    hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
-                  };
-                  const applied = await runAction(ctx, {
-                    actionId: pending.job.kind,
-                    params,
-                    source: 'manual',
-                    approvedJobId: pending.job.id,
-                  });
-                  const job = applied.job ?? pending.job;
-                  const msg = applied.ok
-                    ? spokenJobResult(job, {
-                        title: params.title,
-                        version: applied.outcome?.newVersion,
-                      })
-                    : applied.reason || spokenJobResult(job);
-                  pushMessage({
-                    id: uid('a-'),
-                    role: 'assistant',
-                    content: msg,
-                    timestamp: Date.now(),
-                    routeLabel: 'Kayıt onayı',
-                  });
-                  setPendingApproval(null);
-                  hapticSuccess();
-                  speakReply(msg).catch(() => {});
+            await speakForTurn(label).catch(() => {});
+            return;
+          }
+        }
+
+        const voiceIntent = classifyVoiceReply(text);
+        if (voiceIntent === 'approve' || voiceIntent === 'reject') {
+          const d = await getDriver();
+          if (d) {
+            const decision = await resolveVoiceApprovalFromText(d, text, {
+              lastSpoken: lastSpokenRef.current,
+            });
+            if (decision.outcome !== 'none') {
+              setInput('');
+              if (decision.outcome === 'ready' && decision.jobId) {
+                // Onaylı işi mevcut kontrollü yoldan uygula.
+                const pending = pendingApproval;
+                if (pending && pending.job.id === decision.jobId) {
+                  let params: any = null;
+                  try {
+                    params = pending.job.params ? JSON.parse(pending.job.params) : null;
+                  } catch {
+                    params = null;
+                  }
+                  if (params) {
+                    const ctx: ActionContext = {
+                      db: d,
+                      source: 'manual',
+                      hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
+                    };
+                    const applied = await runAction(ctx, {
+                      actionId: pending.job.kind,
+                      params,
+                      source: 'manual',
+                      approvedJobId: pending.job.id,
+                    });
+                    const job = applied.job ?? pending.job;
+                    const msg = applied.ok
+                      ? spokenJobResult(job, {
+                          title: params.title,
+                          version: applied.outcome?.newVersion,
+                        })
+                      : applied.reason || spokenJobResult(job);
+                    pushMessage({
+                      id: uid('a-'),
+                      role: 'assistant',
+                      content: msg,
+                      timestamp: Date.now(),
+                      routeLabel: 'Kayıt onayı',
+                    });
+                    setPendingApproval(null);
+                    hapticSuccess();
+                    speakForTurn(msg).catch(() => {});
+                  }
+                } else {
+                  // pendingApproval state'i düşmüşse yine de doğru işe bağla.
+                  const all = await getPendingApprovals(d);
+                  const target = all.find((x) => x.job.id === decision.jobId);
+                  if (target) setPendingApproval(target);
                 }
               } else {
-                // pendingApproval state'i düşmüşse yine de doğru işe bağla.
-                const all = await getPendingApprovals(d);
-                const target = all.find((x) => x.job.id === decision.jobId);
-                if (target) setPendingApproval(target);
-              }
-            } else {
-              // belirsiz / bayat / iptal
-              pushMessage({
-                id: uid('a-'),
-                role: 'assistant',
-                content: decision.reply,
-                timestamp: Date.now(),
-                routeLabel: 'Onay',
-              });
-              if (decision.outcome === 'rejected' || decision.outcome === 'stale') {
-                setPendingApproval(null);
-              }
-              speakReply(decision.reply).catch(() => {});
-            }
-            return;
-          }
-        }
-      }
-
-      /* ------------------------------------------------------------------
-       * KONTROLLÜ ARAÇ YOLU
-       *
-       * Yalnız "kayıt/not/liste" gibi sinyaller varsa denenir (ucuz ön
-       * sınıflandırıcı). Model JSON vermezse aşağıdaki normal sohbet yoluna
-       * düşer — kullanıcı farkı hissetmez.
-       * ---------------------------------------------------------------- */
-      if (online) {
-        const d = await getDriver();
-        if (d) {
-          busyRef.current = true;
-          setMode('thinking');
-          try {
-            const ctx: ActionContext = {
-              db: d,
-              source: 'ai',
-              hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
-            };
-            const turn = await runAssistantTurnLive(d, ctx, { text });
-            if (turn.used) {
-              setInput('');
-              pushMessage({
-                id: uid('u-'),
-                role: 'user',
-                content: text,
-                timestamp: Date.now(),
-              });
-
-              if (turn.needsApproval && turn.job) {
-                // Onay kartı: hangi kayıt + ne değişecek + hangi sürüm
-                const all = await getPendingApprovals(d);
-                const p = all.find((x) => x.job.id === turn.job!.id);
-                if (p) {
-                  // Kartta diff gösterebilmek için hedef kaydı belleğe al
-                  if (p.recordId) {
-                    try {
-                      const rec = await getRecord(d, p.recordId);
-                      recordsCacheRef.current = rec
-                        ? [{ id: rec.id, title: rec.title, body: rec.body }]
-                        : [];
-                    } catch {
-                      recordsCacheRef.current = [];
-                    }
-                  } else {
-                    recordsCacheRef.current = [];
-                  }
-                  setPendingApproval(p);
-                  const spoken = spokenApprovalSummary(p);
-                  pushMessage({
-                    id: uid('a-'),
-                    role: 'assistant',
-                    content: `${turn.preview ?? turn.text}\n\n_Onayını bekliyorum._`,
-                    timestamp: Date.now(),
-                    routeLabel: 'Onay bekliyor',
-                  });
-                  setMode('idle');
-                  await speakReply(spoken).catch(() => {});
-                  lastSpokenRef.current = spoken;
-                  return;
-                }
-              }
-
-              pushMessage({
-                id: uid('a-'),
-                role: 'assistant',
-                content: turn.text,
-                timestamp: Date.now(),
-                routeLabel: 'Kayıtlar',
-              });
-              setMode('idle');
-              hapticSuccess();
-              await speakReply(turn.text).catch(() => {});
-              lastSpokenRef.current = turn.text;
-
-              // Değişiklik olduysa öneri incelemesini TETİKLE (debounce'lu).
-              const rid = (turn.result?.outcome as any)?.recordId;
-              if (rid && turn.result?.ok) {
-                scheduleReview(d, rid, {
-                  // Model çağrısını BAĞLA — yoksa inceleme hiç yapılmaz.
-                  chat: makeReviewChat((messages, o) =>
-                    chatWithYanki(messages, {
-                      model: o.model,
-                      max_tokens: o.max_tokens,
-                      temperature: o.temperature,
-                      tag: o.tag,
-                    })
-                  ),
-                  onDone: () => {
-                    pickSuggestionForChat(d)
-                      .then((sug) => setChatSuggestion(sug))
-                      .catch(() => {});
-                  },
+                // belirsiz / bayat / iptal
+                pushMessage({
+                  id: uid('a-'),
+                  role: 'assistant',
+                  content: decision.reply,
+                  timestamp: Date.now(),
+                  routeLabel: 'Onay',
                 });
+                if (decision.outcome === 'rejected' || decision.outcome === 'stale') {
+                  setPendingApproval(null);
+                }
+                speakForTurn(decision.reply).catch(() => {});
               }
               return;
             }
-          } catch {
-            // Araç yolu çöktüyse sohbet yoluna düş — kullanıcıyı kilitlemeyiz.
-          } finally {
-            busyRef.current = false;
-            setMode('idle');
           }
         }
-      }
 
-      /* ------------------------------------------------------------------
-       * ÖNERİ SUNUMU (sonraki konuşmada, TEK öneri, kısa)
-       *
-       * Kural: oturum kapalıyken sesli bölme yok. Öneri yalnız kullanıcı
-       * bir şey söylediğinde, kısa bir ara cümle olarak sunulur.
-       * Üst üste yığılmaz: `chatSuggestion` en fazla bir tane tutar.
-       * ---------------------------------------------------------------- */
-      if (chatSuggestion && !/^(kabul|gerek yok|sonra|evet|hayır)/i.test(text)) {
-        // Kullanıcı öneriye doğrudan yanıt vermedi; konuşmaya devam ediyor.
-        // Öneriyi araya sıkıştırmayalım — bir sonraki uygun ana bırakalım.
-      }
+        /* ------------------------------------------------------------------
+         * KONTROLLÜ ARAÇ YOLU
+         *
+         * Yalnız "kayıt/not/liste" gibi sinyaller varsa denenir (ucuz ön
+         * sınıflandırıcı). Model JSON vermezse aşağıdaki normal sohbet yoluna
+         * düşer — kullanıcı farkı hissetmez.
+         * ---------------------------------------------------------------- */
+        if (online) {
+          const d = await getDriver();
+          if (d) {
+            busyRef.current = true;
+            setMode('thinking');
+            try {
+              const ctx: ActionContext = {
+                db: d,
+                source: 'ai',
+                hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
+              };
+              const turn = await runAssistantTurnLive(d, ctx, { text });
+              if (turn.used) {
+                setInput('');
+                pushMessage({
+                  id: uid('u-'),
+                  role: 'user',
+                  content: text,
+                  timestamp: Date.now(),
+                  origin,
+                });
 
-      // --- LLM yanıtı ---
-      busyRef.current = true;
-      hapticTap();
-      const userMsg: Message = { id: uid('u-'), role: 'user', content: text, timestamp: Date.now() };
-      pushMessage(userMsg);
-      setInput('');
-      setPartialText('');
-      setPartialRef('');
-      setMode('thinking');
-      setRouteLabel(undefined);
+                if (turn.needsApproval && turn.job) {
+                  // Onay kartı: hangi kayıt + ne değişecek + hangi sürüm
+                  const all = await getPendingApprovals(d);
+                  const p = all.find((x) => x.job.id === turn.job!.id);
+                  if (p) {
+                    // Kartta diff gösterebilmek için hedef kaydı belleğe al
+                    if (p.recordId) {
+                      try {
+                        const rec = await getRecord(d, p.recordId);
+                        recordsCacheRef.current = rec
+                          ? [{ id: rec.id, title: rec.title, body: rec.body }]
+                          : [];
+                      } catch {
+                        recordsCacheRef.current = [];
+                      }
+                    } else {
+                      recordsCacheRef.current = [];
+                    }
+                    setPendingApproval(p);
+                    const spoken = spokenApprovalSummary(p);
+                    pushMessage({
+                      id: uid('a-'),
+                      role: 'assistant',
+                      content: `${turn.preview ?? turn.text}\n\n_Onayını bekliyorum._`,
+                      timestamp: Date.now(),
+                      routeLabel: 'Onay bekliyor',
+                    });
+                    setMode('idle');
+                    await speakForTurn(spoken).catch(() => {});
+                    lastSpokenRef.current = spoken;
+                    return;
+                  }
+                }
 
-      const assistantId = uid('a-');
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: assistantId,
-          role: 'assistant',
-          content: '',
-          timestamp: Date.now(),
-          streaming: true,
-          model: prefs?.model ?? 'auto',
-        },
-      ]);
+                pushMessage({
+                  id: uid('a-'),
+                  role: 'assistant',
+                  content: turn.text,
+                  timestamp: Date.now(),
+                  routeLabel: 'Kayıtlar',
+                });
+                setMode('idle');
+                hapticSuccess();
+                await speakForTurn(turn.text).catch(() => {});
+                lastSpokenRef.current = turn.text;
 
-      try {
-        const res = await askYankiSmart({
-          text,
-          selectedModel: prefs?.model ?? 'auto',
-          previousModel: lastRouteModelRef.current,
-          tag: 'chat',
-          onRoute: (r) => {
-            setRouteLabel(r.label);
-            lastRouteModelRef.current = r.model;
-            replaceMessage(assistantId, { routeLabel: r.label, model: r.model });
-          },
-          onDelta: (_chunk, full) => replaceMessage(assistantId, { content: full }),
-        });
-
-        const final: Message = {
-          id: assistantId,
-          role: 'assistant',
-          content: res.text,
-          timestamp: Date.now(),
-          model: res.route.model,
-          routeLabel: res.cached ? `${res.route.label} · önbellek` : res.route.label,
-          expandable: res.route.offerDetail,
-          sourceQuestion: text,
-          streaming: false,
-        };
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? final : m)));
-        persist(final);
-        setMode('idle');
-        setRouteLabel(undefined);
-        hapticSuccess();
-
-        extractAndSaveMemory(text, res.text)
-          .then(() => loadMemory())
-          .catch(() => {});
-        maybeSummarize()
-          .then((done) => {
-            if (done) loadMemory();
-          })
-          .catch(() => {});
-        if (telegramOk) sendTelegramMessage(`${text}\n\n→ ${res.text.slice(0, 900)}`).catch(() => {});
-        await speakReply(res.text).catch(() => {});
-
-        /* ÖNERİ: yanıttan SONRA, kısa ve tek. Kullanıcı yanıt verirse
-         * (kabul / gerek yok / sonra) `handleSuggestionReply` işler. */
-        if (chatSuggestion) {
-          const sug = chatSuggestion;
-          getDriver()
-            .then((db) => (db ? markSuggestionShown(db, sug.id) : undefined))
-            .catch(() => {});
-          const line = `Bu arada: ${sug.title}. ${sug.body} — kabul edeyim mi? (kabul / gerek yok / sonra)`;
-          pushMessage({
-            id: uid('s-'),
-            role: 'assistant',
-            content: line,
-            timestamp: Date.now(),
-            routeLabel: 'Öneri',
-          });
-          await speakReply(line).catch(() => {});
-          setChatSuggestion(null);
+                // Değişiklik olduysa öneri incelemesini TETİKLE (debounce'lu).
+                const rid = (turn.result?.outcome as any)?.recordId;
+                if (rid && turn.result?.ok) {
+                  scheduleReview(d, rid, {
+                    // Model çağrısını BAĞLA — yoksa inceleme hiç yapılmaz.
+                    chat: makeReviewChat((messages, o) =>
+                      chatWithYanki(messages, {
+                        model: o.model,
+                        max_tokens: o.max_tokens,
+                        temperature: o.temperature,
+                        tag: o.tag,
+                      })
+                    ),
+                    onDone: () => {
+                      pickSuggestionForChat(d)
+                        .then((sug) => setChatSuggestion(sug))
+                        .catch(() => {});
+                    },
+                  });
+                }
+                return;
+              }
+            } catch {
+              // Araç yolu çöktüyse sohbet yoluna düş — kullanıcıyı kilitlemeyiz.
+            } finally {
+              releaseBusy();
+              setMode('idle');
+            }
+          }
         }
-      } catch (e: any) {
-        const msg = e?.message || 'Bilinmeyen hata';
-        replaceMessage(assistantId, {
-          content: msg,
-          streaming: false,
-          isError: true,
-          routeLabel: undefined,
-        });
-        setMode('idle');
+
+        /* ------------------------------------------------------------------
+         * ÖNERİ SUNUMU (sonraki konuşmada, TEK öneri, kısa)
+         *
+         * Kural: oturum kapalıyken sesli bölme yok. Öneri yalnız kullanıcı
+         * bir şey söylediğinde, kısa bir ara cümle olarak sunulur.
+         * Üst üste yığılmaz: `chatSuggestion` en fazla bir tane tutar.
+         * ---------------------------------------------------------------- */
+        if (chatSuggestion && !/^(kabul|gerek yok|sonra|evet|hayır)/i.test(text)) {
+          // Kullanıcı öneriye doğrudan yanıt vermedi; konuşmaya devam ediyor.
+          // Öneriyi araya sıkıştırmayalım — bir sonraki uygun ana bırakalım.
+        }
+
+        // --- LLM yanıtı ---
+        busyRef.current = true;
+        hapticTap();
+        const userMsg: Message = { id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin };
+        pushMessage(userMsg);
+        setInput('');
+        setPartialText('');
+        setPartialRef('');
+        setMode('thinking');
         setRouteLabel(undefined);
-        toast(msg, 'error');
+
+        const assistantId = uid('a-');
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantId,
+            role: 'assistant',
+            content: '',
+            timestamp: Date.now(),
+            streaming: true,
+            model: prefs?.model ?? 'auto',
+          },
+        ]);
+
+        try {
+          const res = await askYankiSmart({
+            text,
+            selectedModel: prefs?.model ?? 'auto',
+            previousModel: lastRouteModelRef.current,
+            tag: 'chat',
+            onRoute: (r) => {
+              setRouteLabel(r.label);
+              lastRouteModelRef.current = r.model;
+              replaceMessage(assistantId, { routeLabel: r.label, model: r.model });
+            },
+            onDelta: (_chunk, full) => replaceMessage(assistantId, { content: full }),
+          });
+
+          const final: Message = {
+            id: assistantId,
+            role: 'assistant',
+            content: res.text,
+            timestamp: Date.now(),
+            model: res.route.model,
+            routeLabel: res.cached ? `${res.route.label} · önbellek` : res.route.label,
+            expandable: res.route.offerDetail,
+            sourceQuestion: text,
+            streaming: false,
+          };
+          setMessages((prev) => prev.map((m) => (m.id === assistantId ? final : m)));
+          persist(final);
+          setMode('idle');
+          setRouteLabel(undefined);
+          hapticSuccess();
+
+          extractAndSaveMemory(text, res.text)
+            .then(() => loadMemory())
+            .catch(() => {});
+          maybeSummarize()
+            .then((done) => {
+              if (done) loadMemory();
+            })
+            .catch(() => {});
+          if (telegramOk) sendTelegramMessage(`${text}\n\n→ ${res.text.slice(0, 900)}`).catch(() => {});
+          await speakForTurn(res.text, !chatSuggestion).catch(() => {});
+
+          /* ÖNERİ: yanıttan SONRA, kısa ve tek. Kullanıcı yanıt verirse
+           * (kabul / gerek yok / sonra) `handleSuggestionReply` işler. */
+          if (chatSuggestion) {
+            const sug = chatSuggestion;
+            getDriver()
+              .then((db) => (db ? markSuggestionShown(db, sug.id) : undefined))
+              .catch(() => {});
+            const line = `Bu arada: ${sug.title}. ${sug.body} — kabul edeyim mi? (kabul / gerek yok / sonra)`;
+            pushMessage({
+              id: uid('s-'),
+              role: 'assistant',
+              content: line,
+              timestamp: Date.now(),
+              routeLabel: 'Öneri',
+            });
+            await speakForTurn(line).catch(() => {});
+            setChatSuggestion(null);
+          }
+        } catch (e: any) {
+          const msg = e?.message || 'Bilinmeyen hata';
+          replaceMessage(assistantId, {
+            content: msg,
+            streaming: false,
+            isError: true,
+            routeLabel: undefined,
+          });
+          setMode('idle');
+          setRouteLabel(undefined);
+          toast(msg, 'error');
+        } finally {
+          // Kuyrukta bekleyen varsa işlemeyi tetikle (aşağıdaki effect işler).
+          releaseBusy();
+        }
       } finally {
-        busyRef.current = false;
-        // Kuyrukta bekleyen varsa işlemeyi tetikle (aşağıdaki effect işler).
-        if (queueRef.current.length) setDrainTick((t) => t + 1);
+        if (fromVoice && !voiceReplyStarted && voiceSession && voiceSession.getState().phase !== 'ended') {
+          voiceSession.cancel();
+        }
       }
     },
-    [input, online, prefs?.model, prefs?.tts, telegramOk, loadReminders, loadMemory, pushMessage, replaceMessage, speakReply, toast]
+    [input, online, prefs?.model, prefs?.tts, telegramOk, loadReminders, loadMemory, pushMessage, replaceMessage, releaseBusy, speakReply, toast]
   );
 
   /* ------------------------------------------------------------ kuyruk --- */
@@ -1079,9 +1129,9 @@ export default function Home() {
    * bağlı kalmasın (her yeniden tanımlamada effect yeniden kurulmasın).
    * Ref deklarasyonu, `send`'den SONRA ve `drainQueue`'dan ÖNCE olmalı.
    */
-  const sendRef = useRef<((t?: string) => Promise<void>) | null>(null);
+  const sendRef = useRef<SendHandler | null>(null);
   useEffect(() => {
-    sendRef.current = send as unknown as (t?: string) => Promise<void>;
+    sendRef.current = send;
   }, [send]);
 
   /**
@@ -1090,16 +1140,21 @@ export default function Home() {
    */
   const drainQueue = useCallback(async () => {
     if (drainingRef.current || busyRef.current) return;
+    const handler = sendRef.current;
+    if (!handler) return;
     const next = queueRef.current.shift();
     if (!next) return;
     drainingRef.current = true;
-    setQueued([...queueRef.current]);
+    setQueued(queuedSendTexts(queueRef.current));
     try {
-      await sendRef.current?.(next);
+      await dispatchQueuedSend(next, handler);
+    } catch (error: any) {
+      toast(error?.message || 'Kuyruktaki istek gönderilemedi', 'error');
     } finally {
       drainingRef.current = false;
+      setQueued(queuedSendTexts(queueRef.current));
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     if (drainTick === 0) return;
@@ -1108,7 +1163,9 @@ export default function Home() {
       // send() bitene kadar bekleyip bir sonrakine geç.
       await drainQueue();
       if (cancelled) return;
-      if (queueRef.current.length) setDrainTick((t) => t + 1);
+      // If another path is still busy, its shared releaseBusy() will wake us;
+      // do not spin the effect while waiting for that path to finish.
+      if (queueRef.current.length && !busyRef.current) setDrainTick((t) => t + 1);
     })();
     return () => {
       cancelled = true;
@@ -1266,9 +1323,9 @@ export default function Home() {
         });
       }
     } finally {
-      busyRef.current = false;
+      releaseBusy();
     }
-  }, [pendingApproval, pushMessage, speakReply, toast]);
+  }, [pendingApproval, pushMessage, releaseBusy, speakReply, toast]);
 
   /** Kart üzerinden vazgeç: işi iptal et, DB'de hiçbir değişiklik yok. */
   const cancelFromCard = useCallback(async () => {
@@ -1334,10 +1391,10 @@ export default function Home() {
         setMode('idle');
         toast(e?.message || 'Detay alınamadı', 'error');
       } finally {
-        busyRef.current = false;
+        releaseBusy();
       }
     },
-    [persist, replaceMessage, speakReply, toast]
+    [persist, releaseBusy, replaceMessage, speakReply, toast]
   );
 
   /* --------------------------------------------------------------- mikrofon --- */
@@ -1354,78 +1411,89 @@ export default function Home() {
    */
   const listenOnce = useCallback(
     async (kind: 'first' | 'followup') => {
-      if (kind === 'first') {
-        setPartialRef('');
-        setMode('listening');
-        setVoiceOpen(true);
-      }
-      const sess = ensureVoiceSessionRef.current?.();
-      if (!sess) return;
-      if (kind === 'first') sess.startListening();
-      // 'followup': oturum zaten followup fazında; fazı `voice-session` yönetir.
+      setPartialRef('');
+      setMode('listening');
+      modeRef.current = 'listening';
+      setVoiceOpen(true);
 
+      const failRecognition = (message: string) => {
+        setMode('idle');
+        modeRef.current = 'idle';
+        setVoiceOpen(false);
+        const active = voiceSessionRef.current;
+        if (active && active.getState().phase !== 'ended') active.cancel();
+        toast(message, 'error');
+      };
+
+      const session = ensureVoiceSessionRef.current?.();
+      if (!session) {
+        failRecognition('Ses oturumu başlatılamadı. Tekrar dene.');
+        return;
+      }
+      if (kind === 'first') session.startListening();
+      // Follow-up penceresini voice-session açmıştır; burada timer sıfırlanmaz.
+
+      let errorReported = false;
       try {
         await startListening(
-        {
-          onStart: () => {
-            setMode('listening');
-            /*
-             * Dinleme GERÇEKTEN hazır → kısa başlangıç geri bildirimi.
-             *
-             * `listeningReady()` yalnız `listening` fazında çalışır. Takip
-             * turunda oturum hâlâ `followup` fazında; önce
-             * `followUpSpeechStarted()` çağrılmalı — o her iki işi de yapar
-             * (fazı `listening`e çeker, pencere zamanlayıcısını temizler,
-             * 'followup' bildirimini verir). İlk turda doğrudan
-             * `listeningReady()` çağrılır.
-             */
-            const sess = voiceSessionRef.current;
-            if (!sess) return;
-            if (sess.getState().phase === 'followup') sess.followUpSpeechStarted();
-            else sess.listeningReady(kind);
-          },
-          onPartial: (t) => setPartialRef(t),
-          onResult: (t) => {
-            if (lastResultRef.current && lastResultRef.current.text === t && Date.now() - lastResultRef.current.at < 2500) {
-              return;
-            }
-            lastResultRef.current = { text: t, at: Date.now() };
-            setPartialRef(t);
-            stopListening().catch(() => {});
-            setVoiceOpen(false);
-            setMode('idle');
-            setTimeout(() => send(t), 120);
-          },
-          onError: (err) => {
-            setMode('idle');
-            setVoiceOpen(false);
-            toast(speechError(err), 'error');
-          },
-          onEnd: () => {
-            if (modeRef.current === 'listening') {
-              // Sonuç gelmeden tanıma bittiyse: kullanıcının yazdığı kısmi metni
-              // çöpe atma — gönderme ekranında düzenleyebilsin.
+          {
+            onStart: () => {
+              const active = voiceSessionRef.current;
+              if (!active || active.getState().phase === 'ended') {
+                void cancelListening();
+                return;
+              }
+              if (active.getState().phase === 'followup') active.followUpSpeechStarted();
+              else active.listeningReady(kind);
+              setMode('listening');
+              modeRef.current = 'listening';
+              setVoiceOpen(true);
+            },
+            onPartial: (t) => setPartialRef(t),
+            onResult: (t) => {
+              const transcript = t.trim();
+              if (!transcript) return;
+              setPartialRef(transcript);
+              setVoiceOpen(false);
               setMode('idle');
-            }
+              modeRef.current = 'idle';
+              // Final sonuç zaten tanıyıcıyı bitirir. `stop()` burada
+              // gereksizdir ve bazı servislerde ikinci bir finali tetikleyebilir.
+              void send(transcript, true).catch((e: any) => {
+                toast(e?.message || 'Sesli istek gönderilemedi', 'error');
+              });
+            },
+            onError: (err) => {
+              if (errorReported) return;
+              errorReported = true;
+              failRecognition(speechError(err));
+            },
+            onEnd: () => {
+              if (modeRef.current !== 'listening') return;
+              // Final gelmediyse kısmi metni düzenleme için overlay'de tut.
+              setMode('idle');
+              modeRef.current = 'idle';
+              const hasPartial = !!partialRef.current.trim();
+              setVoiceOpen(hasPartial);
+              if (!hasPartial) {
+                const active = voiceSessionRef.current;
+                if (active && active.getState().phase !== 'ended') active.cancel();
+              }
+            },
           },
-        },
-        'tr-TR'
-      );
+          'tr-TR'
+        );
       } catch (e: any) {
-        setMode('idle');
-        if (kind === 'first') setVoiceOpen(false);
-        toast(e?.message || 'Mikrofon başlatılamadı', 'error');
+        if (!errorReported) {
+          errorReported = true;
+          failRecognition(e?.message || 'Mikrofon başlatılamadı');
+        }
       }
     },
-    [online, send, toast]
+    [send, toast]
   );
 
-  /**
-   * Takip penceresi için mikrofon başlatıcı ref'i.
-   *
-   * `listenOnce` burada tanımlı; `ensureVoiceSession` ise ÖNCE. Tanım sırasını
-   * bozmamak için ref üzerinden köprü kuruluyor.
-   */
+  /** Follow-up callback'inin her render'daki güncel send/toast closure'ını kullanması için köprü. */
   const listenOnceRef = useRef<((kind: 'first' | 'followup') => Promise<void>) | null>(null);
   useEffect(() => {
     listenOnceRef.current = listenOnce;
@@ -1439,16 +1507,28 @@ export default function Home() {
    */
   const micPress = useCallback(async () => {
     if (modeRef.current === 'listening') {
-      await stopListening();
+      // The user is explicitly submitting the partial transcript. Abort the
+      // native recognizer so a later final event cannot submit it a second time.
+      await cancelListening();
       const t = partialRef.current.trim();
       setMode('idle');
+      modeRef.current = 'idle';
       setVoiceOpen(false);
-      if (t) send(t);
+      if (t) {
+        void send(t, true).catch((e: any) => toast(e?.message || 'Sesli istek gönderilemedi', 'error'));
+      } else {
+        const session = voiceSessionRef.current;
+        if (session && session.getState().phase !== 'ended') session.cancel();
+      }
       return;
     }
     if (modeRef.current === 'speaking') {
+      speechTokenRef.current += 1;
+      const session = voiceSessionRef.current;
+      if (session && session.getState().phase !== 'ended') session.cancel();
       await stopSpeaking();
       setMode('idle');
+      modeRef.current = 'idle';
       return;
     }
     if (modeRef.current === 'thinking') return;
@@ -1522,14 +1602,17 @@ export default function Home() {
          * `onFollowUpClose` mikrofonu kapatır.
          */
         onFollowUpOpen: () => {
-          void listenOnce('followup');
+          void listenOnceRef.current?.('followup');
         },
         onFollowUpClose: () => {
           cancelListening().catch(() => {});
         },
         onEnded: () => {
           setVoiceOpen(false);
+          // A session callback must not overwrite a separate request's active UI mode.
+          if (busyRef.current) return;
           setMode('idle');
+          modeRef.current = 'idle';
         },
       }
     );
@@ -1548,14 +1631,20 @@ export default function Home() {
 
   const stopVoice = useCallback(async () => {
     await cancelListening();
+    const session = voiceSessionRef.current;
+    if (session && session.getState().phase !== 'ended') session.cancel();
     setMode('idle');
+    modeRef.current = 'idle';
     setVoiceOpen(false);
   }, []);
 
   const stopSpeakingNow = useCallback(async () => {
     speechTokenRef.current += 1;
+    const session = voiceSessionRef.current;
+    if (session && session.getState().phase !== 'ended') session.cancel();
     await stopSpeaking();
     setMode('idle');
+    modeRef.current = 'idle';
   }, []);
   useEffect(() => {
     stopSpeakingRef.current = stopSpeakingNow;
@@ -1567,7 +1656,7 @@ export default function Home() {
    * Neden: özel bir yanıt kulaklıkta okunurken kulaklık çıkarsa ses
    * hoparlörden devam ederdi. Android'in `ACTION_AUDIO_BECOMING_NOISY`
    * yayını bunun için var; native alıcı olayı `media-diag.json`'a yazıyor,
-   * burada 1,5 sn'de bir okunup yeni bir "noisy" olayı varsa ses kesiliyor.
+   * burada varsayılan 500 ms'de bir okunup yeni bir "noisy" olayı varsa ses kesiliyor.
    *
    * DÜRÜST NOT: bu yol cihazda ölçülmedi. Sıralı olmayan broadcast olduğu
    * için manifest alıcısı güvenilir çağrılır — yine de gerçek cihazda
@@ -1910,6 +1999,12 @@ export default function Home() {
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
+        {databaseNotice ? (
+          <View style={styles.databaseNotice} accessibilityRole="alert" accessibilityLiveRegion="assertive">
+            <Text style={styles.databaseNoticeTitle}>{databaseNotice.title}</Text>
+            <Text style={styles.databaseNoticeBody}>{databaseNotice.body}</Text>
+          </View>
+        ) : null}
         {screen === 'chat' ? (
           <ChatScreen
             messages={messages}
@@ -2108,17 +2203,24 @@ export default function Home() {
       ) : null}
 
       <VoiceOverlay
-        visible={voiceOpen && mode === 'listening'}
-        state="listening"
+        visible={voiceOpen && (mode === 'listening' || mode === 'idle')}
+        state={mode}
         transcript={partialText}
         onCancel={stopVoice}
         onStop={stopSpeakingNow}
         onEditTranscript={(t) => setPartialRef(t)}
         onSend={async (t) => {
-          await stopListening();
+          // Edited transcript is authoritative; abort, don't request another final.
+          await cancelListening();
           setVoiceOpen(false);
           setMode('idle');
-          if (t.trim()) send(t);
+          modeRef.current = 'idle';
+          if (t.trim()) {
+            await send(t, true).catch((e: any) => toast(e?.message || 'Sesli istek gönderilemedi', 'error'));
+          } else {
+            const session = voiceSessionRef.current;
+            if (session && session.getState().phase !== 'ended') session.cancel();
+          }
         }}
       />
     </SafeAreaView>
@@ -2137,6 +2239,19 @@ function speechError(raw: string): string {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.colors.background },
   flex: { flex: 1 },
+  databaseNotice: {
+    marginHorizontal: 12,
+    marginTop: 8,
+    marginBottom: 4,
+    padding: 12,
+    gap: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: theme.colors.warning,
+    backgroundColor: 'rgba(240,180,120,0.10)',
+  },
+  databaseNoticeTitle: { ...theme.type.label, color: theme.colors.warning },
+  databaseNoticeBody: { ...theme.type.caption, color: theme.colors.text, lineHeight: 18 },
   glowTop: {
     position: 'absolute',
     top: -120,

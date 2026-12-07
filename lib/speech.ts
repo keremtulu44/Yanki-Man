@@ -20,6 +20,7 @@ import {
   isRecognitionAvailable,
   getSupportedLocales,
 } from 'expo-speech-recognition';
+import { createSpeechStartGate } from './speech-start-gate';
 
 export type SpeechState = 'idle' | 'listening' | 'processing';
 
@@ -39,6 +40,7 @@ const SILENCE_TIMEOUT = 2_600;
 
 let bound = false;
 let sessionActive = false;
+const startGate = createSpeechStartGate();
 let currentCallbacks: SpeechCallbacks | null = null;
 const subscriptions: { remove: () => void }[] = [];
 let hardTimer: ReturnType<typeof setTimeout> | null = null;
@@ -229,26 +231,34 @@ export function isListening(): boolean {
 }
 
 export async function startListening(callbacks: SpeechCallbacks, locale: string = 'tr-TR') {
-  // Önceki oturum takılı kaldıysa temizle
-  if (sessionActive) {
-    cancelListening();
-  }
+  // Önceki oturum takılı kaldıysa temizle; yeni istek eskisini geçersiz kılsın.
+  if (sessionActive) await cancelListening();
+  const generation = startGate.begin();
   bind();
   currentCallbacks = callbacks;
 
   if (!isRecognitionAvailable()) {
-    callbacks.onError?.('Bu cihazda konuşma tanıma yok. Google uygulamasını güncelle.');
+    const message = 'Bu cihazda konuşma tanıma yok. Google uygulamasını güncelle.';
+    if (startGate.isCurrent(generation) && currentCallbacks === callbacks) {
+      currentCallbacks = null;
+      callbacks.onError?.(message);
+    }
     throw new Error('Tanıma yok');
   }
 
   const micOk = await ensureMicPermission();
+  // Permission sheet may outlive the bounded follow-up window or user cancel.
+  // Never start a native recognizer after that request has been invalidated.
+  if (!startGate.isCurrent(generation)) return;
   if (!micOk) {
     const msg = 'Mikrofon izni verilmedi. Ayarlar → Uygulamalar → Yankı → İzinler.';
+    if (currentCallbacks === callbacks) currentCallbacks = null;
     callbacks.onError?.(msg);
     throw new Error(msg);
   }
 
   try {
+    if (!startGate.isCurrent(generation)) return;
     sessionActive = true;
     await SR.start({
       lang: locale,
@@ -270,8 +280,10 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
       },
     } as any);
   } catch (e: any) {
+    // A cancelled/stale native start must not notify a later UI turn.
+    if (!startGate.isCurrent(generation)) return;
     sessionActive = false;
-    currentCallbacks = null;
+    if (currentCallbacks === callbacks) currentCallbacks = null;
     const msg = e?.message || 'Mikrofon başlatılamadı';
     callbacks.onError?.(msg);
     throw e;
@@ -288,6 +300,7 @@ export async function stopListening() {
 
 /** Sonucu beklemeden iptal eder (arayüz kapandığında). */
 export async function cancelListening() {
+  startGate.invalidate();
   sessionActive = false;
   currentCallbacks = null;
   clearTimers();
@@ -297,6 +310,7 @@ export async function cancelListening() {
 }
 
 export function cleanupSpeech() {
+  startGate.invalidate();
   sessionActive = false;
   currentCallbacks = null;
   clearTimers();

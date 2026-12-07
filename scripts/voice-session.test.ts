@@ -13,12 +13,15 @@
  * tanıyıcının pencere boyunca canlı kaldığı.
  */
 import {
+  beginVoiceTurn,
+  completeVoiceReply,
   createVoiceSession,
   clampFollowUp,
   FOLLOWUP_MIN_MS,
   FOLLOWUP_MAX_MS,
   FOLLOWUP_DEFAULT_MS,
 } from '../lib/voice-session';
+import { createSpeechStartGate } from '../lib/speech-start-gate';
 
 let passed = 0;
 let failed = 0;
@@ -229,15 +232,54 @@ console.log('\n[BAĞIMSIZ OTURUM — biten oturum yeniden kullanılmaz]');
   eq(b.getState().phase, 'followup', 'yeni oturumda takip penceresi çalışır');
 }
 
-console.log('\n[geri çağrı hatası oturumu bozmaz]');
+console.log('\n[uzun oturum — 20+ tur ve takip durumu]');
 {
   const t = fakeTimer();
+  const ready: string[] = [];
+  const s = createVoiceSession(
+    { followUpMs: 5000, micDuringSpeech: false },
+    { onListeningReady: (kind) => ready.push(kind) },
+    t.timer
+  );
+
+  for (let turn = 1; turn <= 20; turn++) {
+    if (turn === 1) {
+      s.startListening();
+      s.listeningReady();
+    } else {
+      s.followUpSpeechStarted();
+    }
+    s.thinking();
+    s.speaking();
+    s.replyFinished();
+    eq(s.getState().turns, turn, `${turn}. tur doğru sayıldı`);
+    eq(s.getState().phase, 'followup', `${turn}. tur sonrası takip açık`);
+    eq(t.pendingCount(), 1, `${turn}. turda tek takip zamanlayıcısı`);
+  }
+
+  s.followUpSpeechStarted();
+  s.thinking();
+  s.speaking();
+  s.replyFinished();
+  eq(s.getState().turns, 21, '20 turdan sonra sonraki tur da çalışır');
+  eq(s.getState().phase, 'followup', '21. turdan sonra takip durumu geçerli');
+  s.cancel();
+  eq(t.pendingCount(), 0, 'uzun oturum iptalinde zamanlayıcı sızıntısı yok');
+  eq(ready[0], 'first', 'ilk tur ilk olarak bildirildi');
+}
+
+console.log('\n[mikrofon açılış callback hatası — oturum fail closed]');
+{
+  const t = fakeTimer();
+  const events: string[] = [];
   const s = createVoiceSession(
     { followUpMs: 3000, micDuringSpeech: false },
     {
       onFollowUpOpen: () => {
         throw new Error('çağıran hata verdi');
       },
+      onFollowUpClose: () => events.push('close'),
+      onEnded: () => events.push('ended'),
     },
     t.timer
   );
@@ -250,10 +292,10 @@ console.log('\n[geri çağrı hatası oturumu bozmaz]');
   } catch {
     threw = true;
   }
-  // NOT: burada hata yayılır — çağıranın kendi hatasını görmesi doğru.
-  // Önemli olan: durum makinesi tutarlı kalmalı.
   eq(threw, true, 'çağıran hatası yayılır (gizlenmez)');
-  eq(s.getState().phase, 'followup', 'durum yine de tutarlı');
+  eq(s.getState().phase, 'ended', 'mikrofon açılış hatası oturumu kapatır');
+  eq(events, ['close', 'ended'], 'hata halinde mikrofona kapat komutu gider');
+  eq(t.pendingCount(), 0, 'callback hatası takip timerı bırakmaz');
 }
 
 console.log('\n[kullanıcı önce, sonra model — sıra dışı çağrılar]');
@@ -270,5 +312,164 @@ console.log('\n[kullanıcı önce, sonra model — sıra dışı çağrılar]');
   eq(t.pendingCount(), 0, 'istenmeyen zamanlayıcı kurulmadı');
 }
 
-console.log(`\n${passed} geçti, ${failed} başarısız`);
-if (failed) process.exit(1);
+async function testVoiceTurnLifecycle() {
+  console.log('\n[izin/başlatma beklerken iptal — geç gelen recognizer start engellenir]');
+  {
+    const gate = createSpeechStartGate();
+    const pendingPermission = gate.begin();
+    ok(gate.isCurrent(pendingPermission), 'başlatma talebi güncel');
+    gate.invalidate();
+    ok(!gate.isCurrent(pendingPermission), 'kullanıcı iptali bekleyen izin/start talebini geçersiz kılar');
+    const nextTurn = gate.begin();
+    ok(gate.isCurrent(nextTurn), 'sonraki sesli tur yeni generation alır');
+    ok(!gate.isCurrent(pendingPermission), 'eski izin yanıtı yeni turu başlatamaz');
+  }
+
+  console.log('\n[final STT → send → TTS → sınırlı takip — uygulama lifecycle helper\'ları]');
+  {
+    const t = fakeTimer();
+    const events: string[] = [];
+    const s = createVoiceSession(
+      { followUpMs: 3200, micDuringSpeech: false },
+      {
+        onFollowUpOpen: (ms) => events.push(`mic-open:${ms}`),
+        onFollowUpClose: () => events.push('mic-close'),
+        onEnded: () => events.push('ended'),
+      },
+      t.timer
+    );
+
+    s.startListening();
+    s.listeningReady('first');
+    ok(beginVoiceTurn(s), 'final recognition send() içinde thinking durumuna alınır');
+    eq(s.getState().phase, 'thinking', 'tanıma → send geçişi thinking');
+
+    let speechCalls = 0;
+    const completed = await completeVoiceReply(s, async () => {
+      speechCalls++;
+      return true;
+    });
+    eq(speechCalls, 1, 'send yanıtı TTS ile gerçekten okunur');
+    eq(completed, true, 'başarılı TTS tamamlandı');
+    eq(s.getState().phase, 'followup', 'yanıt tamamlanınca takip penceresi açılır');
+    eq(events, ['mic-open:3200'], 'takip yalnız başarılı TTS sonrası mikrofonu açar');
+    eq(t.pendingMs(), [3200], 'mikrofon süresi ayarlı ve sınırlı');
+
+    s.followUpSpeechStarted();
+    ok(beginVoiceTurn(s), 'takipteki sonraki STT sonucu da yeni send turu olur');
+    await completeVoiceReply(s, async () => true);
+    eq(s.getState().turns, 2, 'ikinci sesli yanıt takip sayacını ilerletir');
+    eq(t.pendingCount(), 1, 'uzayan sesli görüşmede tek aktif takip zamanlayıcısı');
+    s.cancel();
+    eq(s.getState().phase, 'ended', 'kullanıcı iptali takip oturumunu bitirir');
+    eq(t.pendingCount(), 0, 'iptal takip zamanlayıcısını temizler');
+  }
+
+  console.log('\n[takip açılırken senkron iptal — timer kurulmaz]');
+  {
+    const t = fakeTimer();
+    let session!: ReturnType<typeof createVoiceSession>;
+    const events: string[] = [];
+    session = createVoiceSession(
+      { followUpMs: 5000, micDuringSpeech: false },
+      {
+        onFollowUpOpen: () => session.cancel(),
+        onFollowUpClose: () => events.push('close'),
+        onEnded: () => events.push('ended'),
+      },
+      t.timer
+    );
+    session.startListening();
+    session.thinking();
+    session.speaking();
+    session.replyFinished();
+    eq(session.getState().phase, 'ended', 'callback içi iptal phase ended yapar');
+    eq(events, ['close', 'ended'], 'iptal callbackleri bir kez çalışır');
+    eq(t.pendingCount(), 0, 'iptalden sonra pencere timerı kurulmaz');
+  }
+
+  console.log('\n[TTS hatası / kapalı TTS — fail closed]');
+  {
+    const t = fakeTimer();
+    const events: string[] = [];
+    const s = createVoiceSession(
+      { followUpMs: 5000, micDuringSpeech: false },
+      {
+        onFollowUpOpen: () => events.push('mic-open'),
+        onFollowUpClose: () => events.push('mic-close'),
+        onEnded: () => events.push('ended'),
+      },
+      t.timer
+    );
+    s.startListening();
+    ok(beginVoiceTurn(s), 'STT sonucu işlenmek üzere claim edilir');
+    const completed = await completeVoiceReply(s, async () => false);
+    eq(completed, false, 'TTS hata sonucu başarısız sayılır');
+    eq(s.getState().phase, 'ended', 'TTS başarısızsa ses oturumu kapanır');
+    eq(events, ['mic-close', 'ended'], 'hata sonrası mikrofon açılmaz');
+    eq(t.pendingCount(), 0, 'hata sonrası takip zamanlayıcısı yok');
+  }
+
+  console.log('\n[TTS sırasında kullanıcı iptali / geç gelen completion]');
+  {
+    const t = fakeTimer();
+    const events: string[] = [];
+    const s = createVoiceSession(
+      { followUpMs: 5000, micDuringSpeech: false },
+      {
+        onFollowUpOpen: () => events.push('mic-open'),
+        onEnded: () => events.push('ended'),
+      },
+      t.timer
+    );
+    s.startListening();
+    ok(beginVoiceTurn(s), 'sesli istek başlatıldı');
+    let finishSpeech!: (success: boolean) => void;
+    const pending = completeVoiceReply(
+      s,
+      () => new Promise<boolean>((resolve) => {
+        finishSpeech = resolve;
+      })
+    );
+    eq(s.getState().phase, 'speaking', 'TTS beklerken session speaking');
+    s.cancel();
+    finishSpeech(true);
+    eq(await pending, false, 'iptal sonrası geç completion reddedilir');
+    eq(s.getState().phase, 'ended', 'geç TTS sonucu sessionı yeniden açmaz');
+    eq(events, ['ended'], 'iptalden sonra mikrofon takip için açılmaz');
+    eq(t.pendingCount(), 0, 'iptal penceresi zamanlayıcı bırakmaz');
+  }
+
+  console.log('\n[yazılı tur / bitmiş session — mikrofona sahiplenme yok]');
+  {
+    const t = fakeTimer();
+    const s = createVoiceSession({ followUpMs: 5000, micDuringSpeech: false }, {}, t.timer);
+    ok(!beginVoiceTurn(s), 'idle oturum text-only send tarafından voice turn olarak işaretlenemez');
+    eq(s.getState().phase, 'idle', 'yazılı mesaj için voice phase değişmez');
+
+    s.startListening();
+    s.cancel();
+    ok(!beginVoiceTurn(s), 'kullanıcı iptal edince geç gelen STT sonucu sahiplenilmez');
+    let spokenAfterCancel = false;
+    eq(
+      await completeVoiceReply(s, async () => {
+        spokenAfterCancel = true;
+        return true;
+      }),
+      false,
+      'iptal edilmiş session reply tamamlayamaz'
+    );
+    eq(spokenAfterCancel, false, 'iptal sonrası TTS callback çağrılmaz');
+    eq(t.pendingCount(), 0, 'text-only/iptal yolunda takip zamanlayıcısı yok');
+  }
+}
+
+testVoiceTurnLifecycle()
+  .then(() => {
+    console.log(`\n${passed} geçti, ${failed} başarısız`);
+    if (failed) process.exit(1);
+  })
+  .catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });

@@ -69,6 +69,24 @@ async function main() {
   ok(isTerminal('done') && isTerminal('cancelled') && isTerminal('rolled_back'), 'terminal durumlar');
   ok(!isTerminal('uncertain'), 'uncertain terminal DEĞİL (kullanıcı uzlaştırır)');
 
+  console.log('\n[eşzamanlı iş sahiplenme — tek geçiş kazanmalı]');
+  {
+    const d = createNodeDriver();
+    await migrate(d);
+    const job = await createJob(d, {
+      kind: 'record.create', source: 'manual', approval: 'required',
+      params: { type: 'note', title: 'race', body: '' }, now: 1000,
+    });
+    const starts = await Promise.all([
+      transitionJob(d, job.id, 'running', { bumpAttempts: true }, 2000),
+      transitionJob(d, job.id, 'running', { bumpAttempts: true }, 2000),
+    ]);
+    eq(starts.filter((result) => result.ok).length, 1, 'çift eşzamanlı start yalnız bir kez başarılı');
+    eq((await getJob(d, job.id))?.state, 'running', 'kazanan yürütücü işi running yaptı');
+    eq((await getJob(d, job.id))?.attempts, 1, 'attempts tek kez arttı');
+    d.close();
+  }
+
   /* -------------------------------------------- parametre doğrulama --- */
   console.log('\n[parametre doğrulama]');
   {
@@ -415,6 +433,26 @@ async function main() {
     ok(!twice.ok, 'aynı iş iki kez uygulanamaz');
     eq(await count(), before + 1, 'ikinci deneme ek kayıt yaratmadı');
 
+    d.close();
+  }
+
+  console.log('\n[aynı onaylı yazmanın eşzamanlı çift tetiklemesi]');
+  {
+    const d = createNodeDriver();
+    await migrate(d);
+    const ctx = await ctxFor(d, 'manual');
+    const params = { type: 'note', title: 'tek kayıt', body: 'aynı onay' };
+    const queued = await runAction(ctx, {
+      actionId: 'record.create', params, source: 'manual', requestedApproval: 'required', now: 10_000,
+    });
+    const execute = () => runAction(ctx, {
+      actionId: 'record.create', params, source: 'manual', approvedJobId: queued.job!.id, now: 11_000,
+    });
+    const results = await Promise.all([execute(), execute()]);
+    eq(results.filter((result) => result.ok).length, 1, 'aynı onaydan tek yürütme başarılı');
+    eq((await d.one<{ n: number }>('SELECT COUNT(*) AS n FROM records'))?.n, 1, 'çift tetikleme tek kayıt yazdı');
+    eq((await d.one<{ n: number }>('SELECT COUNT(*) AS n FROM record_versions'))?.n, 1, 'tek sürüm izi yazıldı');
+    eq((await getJob(d, queued.job!.id))?.state, 'done', 'iş sonucu done olarak tutarlı kaldı');
     d.close();
   }
 

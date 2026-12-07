@@ -5,6 +5,8 @@ export interface Message {
   content:string;
   timestamp:number;
   model?:string;
+  /** Kaynak işareti; kuyruktaki sesli istek yeni bir mikrofon turu başlatmaz. */
+  origin?:'typed'|'voice';
   isError?:boolean;
   /** Akış sürerken true — imleç gösterilir */
   streaming?:boolean;
@@ -23,7 +25,7 @@ export interface MemoryRecord { id:string; text:string; sourceChatIds?:string; c
 export interface SummaryRecord { id:string; periodStart:number; periodEnd:number; summary:string; messageCount:number; createdAt:number; }
 export interface TelegramConfig { botToken:string; chatId:string; enabled:boolean; }
 export interface NotificationItem { id:string; app:string; title:string; text:string; timestamp:number; read:boolean; important?:boolean; }
-export interface ResearchJob { id:string; query:string; status:'idle'|'searching'|'analyzing'|'done'|'error'; webResults?:string; result?:string; sources?:string[]; createdAt:number; durationMs?:number; }
+export interface ResearchJob { id:string; persistentId?:string; query:string; status:'idle'|'searching'|'analyzing'|'done'|'error'; webResults?:string; result?:string; sources?:string[]; createdAt:number; durationMs?:number; }
 // Faz 7
 export type WatchSource = 'web' | 'telegram' | 'notification' | 'custom';
 export type RoutineTriggerType = 'time' | 'interval' | 'event' | 'watch';

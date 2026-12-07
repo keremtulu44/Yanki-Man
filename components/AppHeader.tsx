@@ -22,7 +22,7 @@ export function AppHeader({
   online: boolean;
   listening?: boolean;
   modelLabel: string;
-  onPressModel: () => void;
+  onPressModel?: () => void;
   onPressSettings: () => void;
   onPressClear?: () => void;
 }) {
@@ -56,16 +56,23 @@ export function AppHeader({
         </View>
       </View>
 
-      <Pressable
-        onPress={onPressModel}
-        style={({ pressed }) => [styles.modelPill, pressed && { opacity: 0.7 }]}
-        accessibilityRole="button"
-        accessibilityLabel={`Model: ${modelLabel}`}
-      >
-        <Ionicons name="sparkles" size={11} color={theme.colors.primary} />
-        <Text style={styles.modelText} numberOfLines={1}>{modelLabel}</Text>
-        <Ionicons name="chevron-down" size={11} color={theme.colors.textDim} />
-      </Pressable>
+      {onPressModel ? (
+        <Pressable
+          onPress={onPressModel}
+          style={({ pressed }) => [styles.modelPill, pressed && { opacity: 0.7 }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Model: ${modelLabel}`}
+        >
+          <Ionicons name="sparkles" size={11} color={theme.colors.primary} />
+          <Text style={styles.modelText} numberOfLines={1}>{modelLabel}</Text>
+          <Ionicons name="chevron-down" size={11} color={theme.colors.textDim} />
+        </Pressable>
+      ) : (
+        <View style={styles.modelPill} accessibilityLabel={`Model: ${modelLabel}`}>
+          <Ionicons name="sparkles" size={11} color={theme.colors.primary} />
+          <Text style={styles.modelText} numberOfLines={1}>{modelLabel}</Text>
+        </View>
+      )}
 
       {onPressClear ? (
         <Pressable onPress={onPressClear} hitSlop={8} style={styles.iconBtn} accessibilityLabel="Sohbeti temizle">

@@ -14,8 +14,9 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import { Platform } from 'react-native';
 import { Reminder } from './types';
-import { saveReminder, deleteReminder, updateReminderDone, getPendingReminders, getOverdueReminders } from './storage';
+import { saveReminder, deleteReminder, updateReminderDone, getPendingReminders, getOverdueReminders, getReminders } from './storage';
 import { requestNotifications } from './permissions';
+import { updateReminderCompletion } from './reminder-lifecycle';
 
 // Ön planda gelen bildirim: başlık + gövde görünsün (expo-notifications 0.28)
 Notifications.setNotificationHandler({
@@ -247,12 +248,11 @@ export async function createReminderFromNaturalLanguage(input: string): Promise<
 }
 
 export async function markReminderDone(id: string, done: boolean) {
-  await updateReminderDone(id, done);
-  if (done) {
-    const pendings = await getPendingReminders();
-    const r = pendings.find((x) => x.id === id);
-    if (r?.notificationId) await cancelReminderNotification(r.notificationId);
-  }
+  await updateReminderCompletion(id, done, {
+    getReminders: () => getReminders('all'),
+    updateDone: updateReminderDone,
+    cancelNotification: cancelReminderNotification,
+  });
 }
 
 export async function deleteReminderWithNotification(id: string) {

@@ -183,16 +183,21 @@ export async function transitionJob(
 ): Promise<{ ok: boolean; job?: Job; reason?: string }> {
   const job = await getJob(d, id);
   if (!job) return { ok: false, reason: 'not_found' };
-  if (job.state === to) return { ok: true, job };
+  // Başlatma idempotent değildir: aynı onay/olay ikinci kez çalışmayı
+  // sahiplenmemeli. Aksi halde iki yürütücü de aynı işi yazabilir.
+  if (job.state === to) {
+    if (to === 'running') return { ok: false, reason: 'iş zaten çalışıyor', job };
+    return { ok: true, job };
+  }
   if (!canTransition(job.state, to)) {
     return { ok: false, reason: `geçersiz geçiş: ${job.state} → ${to}`, job };
   }
-  await d.run(
+  const update = await d.run(
     `UPDATE jobs
         SET state = ?, result = COALESCE(?, result), error = COALESCE(?, error),
             preview = COALESCE(?, preview),
             attempts = attempts + ?, updatedAt = ?
-      WHERE id = ?`,
+      WHERE id = ? AND state = ?`,
     [
       to,
       patch.result ?? null,
@@ -201,9 +206,13 @@ export async function transitionJob(
       patch.bumpAttempts ? 1 : 0,
       now,
       id,
+      job.state,
     ]
   );
   const next = await getJob(d, id);
+  if (update.changes !== 1) {
+    return { ok: false, reason: `iş durumu eşzamanlı değişti (${job.state} → ${next?.state ?? 'yok'})`, job: next ?? undefined };
+  }
   return { ok: true, job: next ?? undefined };
 }
 

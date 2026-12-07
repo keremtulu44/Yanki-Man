@@ -1,17 +1,14 @@
 /**
- * Yankı — UI akışı uçtan uca testi
+ * Yankı — SQLite action-layer integration test (NOT a rendered UI test).
  *
- * `components/screens/RecordsScreen.tsx` içindeki çağrı dizisinin BİREBİR
- * simülasyonu. Amaç: "arayüz gerçekten çalışıyor mu?" sorusunu Node
- * testiyle değil, ekranın kendi çağrı sırasıyla doğrulamak.
+ * This invokes production runAction/record functions against node:sqlite.
+ * It does not render RecordsScreen, press controls, or test React navigation,
+ * keyboard, layout, accessibility, or device behavior.
  *
- * Kapsanan 8 kabul kriteri:
- *  1) kayıt oluştur + oku            5) geri alma YENİ sürüm yazar
- *  2) değişiklik önizlemesi          6) iş durumu kalıcı ve görünür
- *  3) onay kayıt+sürüme bağlı        7) bayat onay veriyi ezmez
- *  4) uygula + sonucu doğrula        8) çift uygulama engellenir
+ * Covered here: create approval, update approval/version, stale-version
+ * rejection, restore-as-new-version, and persisted job state.
  *
- * Çalıştır:  npx tsx scripts/ui-flow.test.ts
+ * Run: npm run test:records-flow
  */
 import { createNodeDriver } from './support/node-sqlite-driver';
 import { migrate } from '../lib/db/migrate';
@@ -87,7 +84,7 @@ const ui = (d: SqlDriver): ActionContext => {
   check(r3?.body === 'BAŞKASI', 'çakışmada veri ezilmedi');
   check(r4?.version === beforeRestore + 1, 'restore YENİ sürüm yazdı');
   check(r4?.body === 'süt', 'restore içeriği doğru');
-  console.log(bad === 0 ? '\n✅ UI YOLU UÇTAN UCA DOĞRULANDI' : `\n❌ ${bad} kontrol başarısız`);
+  console.log(bad === 0 ? '\n✅ ACTION-LAYER CHECKS PASSED (not rendered UI)' : `\n❌ ${bad} kontrol başarısız`);
   d.close();
   process.exit(bad === 0 ? 0 : 1);
 })();

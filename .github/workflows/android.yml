@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-ci-${{ github.ref }}
@@ -30,6 +30,9 @@ jobs:
       - name: Bağımlılıklar
         run: npm ci
 
+      - name: Yüksek/critical npm açığı kapısı
+        run: npm audit --audit-level=high
+
       - name: TypeScript
         run: npx tsc --noEmit
 
@@ -40,6 +43,14 @@ jobs:
       # Bu adım geçmezse APK üretilmez: veri bütünlüğü kapısı.
       - name: Veritabanı testleri (migrasyon, sürüm, çakışma, rollback)
         run: npm run test:db
+
+      # Daha yeni user_version'da raw SQL, prepared statements ve driver da yazamaz.
+      - name: Uyumsuz SQLite şeması salt okunur kalır
+        run: npm run test:db-compatibility
+
+      # Expo SDK 52 / Metro eski tar ve image-size API'lerini güvenli güncel API'lerle kullanır.
+      - name: Expo/Metro güvenli bağımlılık API uyumluluğu
+        run: npm run test:expo-tar-compat
 
       - name: İş ve onay testleri (yetki atlatma, uncertain, grant)
         run: npm run test:jobs
@@ -52,6 +63,18 @@ jobs:
       - name: Sesli oturum (takip penceresi, sızıntı)
         run: npm run test:voice
 
+      # Kuyruktaki sesli istek kaynak işaretini taşır, ama mic turunu yeniden başlatmaz.
+      - name: Sesli istek kuyruğu üretim sınırı
+        run: npm run test:send-queue
+
+      # Kulaklık watcher'ı başlangıç yarışına ve eski noisy olaylarının tekrarına karşı.
+      - name: Medya teşhis watcher'ı (saf JS; cihaz testi değildir)
+        run: npm run test:media-diag
+
+      # Research kartı oturumluk gizlenir; persisted job silinmez/iptal edilmez.
+      - name: Araştırma gizleme kalıcılık regresyonu
+        run: npm run test:research-delete
+
       # Zamanlayıcı sızıntısı ve rutin/tarama çift çalışma kilitleri
       - name: Zamanlayıcı güvenliği (sızıntı, çift çalışma)
         run: npm run test:timers
@@ -60,9 +83,13 @@ jobs:
       - name: Güvenilmeyen içerik (prompt injection)
         run: npm run test:untrusted
 
-      # Ekranın KENDİ çağrı sırası: oluştur→önizle→onayla→uygula→doğrula→geri al
-      - name: Kayıt akışı uçtan uca (UI yolu)
-        run: npm run test:ui
+      # Hatırlatıcı tamamlandığında bildirim kimliği durum güncellemesinden önce alınır.
+      - name: Hatırlatıcı yan etki sırası
+        run: npm run test:reminders
+
+      # Gerçek SQLite action-layer entegrasyonu; React ekranı render etmez.
+      - name: Kayıt action-layer akışı (UI testi değil)
+        run: npm run test:records-flow
 
       # Taşınabilirlik kapısı: kaynakta MAKİNEYE ÖZEL mutlak yol olmamalı.
       # (Bir kez /home/user/... yolu commit'lendi ve yalnız CI'da patladı.)
@@ -84,13 +111,15 @@ jobs:
         if: always()
         run: |
           echo "## Kontroller" >> $GITHUB_STEP_SUMMARY
-          echo "- TypeScript + router + DB + iş/onay + asistan + UI akışı testleri" >> $GITHUB_STEP_SUMMARY
+          echo "- TypeScript + router + DB compatibility + iş/onay + asistan + reminder + action-layer testleri (React UI render testi değildir)" >> $GITHUB_STEP_SUMMARY
           echo "- Metro bundle (Android)" >> $GITHUB_STEP_SUMMARY
 
   apk:
     name: APK üret
     needs: verify
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -167,11 +196,36 @@ jobs:
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           ls -lh out/
 
-      - name: İmza doğrula
+      - name: Paket ve imza kimliği
         run: |
+          set -euo pipefail
+          APK="out/${{ steps.apk.outputs.name }}"
           BT="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
-          "$BT/apksigner" verify --verbose "out/${{ steps.apk.outputs.name }}" | head -12 || true
-          "$BT/apksigner" verify --print-certs "out/${{ steps.apk.outputs.name }}" | grep -i "SHA-256" | head -2 || true
+          if "$BT/aapt2" dump badging "$APK" >/dev/null 2>&1; then
+            BADGING=$("$BT/aapt2" dump badging "$APK")
+          else
+            BADGING=$("$BT/aapt" dump badging "$APK")
+          fi
+          SIGNATURE=$("$BT/apksigner" verify --print-certs "$APK")
+          EXPECTED_PACKAGE=$(node -p "require('./app.json').expo.android.package")
+          EXPECTED_VERSION=$(node -p "require('./app.json').expo.version")
+          EXPECTED_CODE=$(node -p "require('./app.json').expo.android.versionCode")
+          if ! grep -Fq "name='$EXPECTED_PACKAGE'" <<< "$BADGING"; then
+            echo "::error::APK package ID does not match app.json ($EXPECTED_PACKAGE)"
+            exit 1
+          fi
+          if ! grep -Fq "versionCode='$EXPECTED_CODE'" <<< "$BADGING" || ! grep -Fq "versionName='$EXPECTED_VERSION'" <<< "$BADGING"; then
+            echo "::error::APK version does not match app.json ($EXPECTED_VERSION / $EXPECTED_CODE)"
+            exit 1
+          fi
+          {
+            echo "Expected package: $EXPECTED_PACKAGE"
+            echo "Expected version: $EXPECTED_VERSION ($EXPECTED_CODE)"
+            echo "APK badging: $(head -1 <<< "$BADGING")"
+            grep -i "SHA-256" <<< "$SIGNATURE"
+          } | tee out/apk-identity.txt
+          echo "### APK package/signing identity" >> "$GITHUB_STEP_SUMMARY"
+          cat out/apk-identity.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: APK içerik denetimi (izin + font + simge)
         run: |

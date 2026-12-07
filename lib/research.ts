@@ -17,7 +17,8 @@ import { sanitizeUntrusted } from './untrusted';
 import { ResearchJob } from './types';
 import { getDriver } from './storage';
 import { createJob, transitionJob, listJobs } from './jobs';
-import { researchJobFromPersisted, extractSources } from './research-map';
+import { researchJobFromPersisted, extractSources, researchCompletion } from './research-map';
+import { hideResearchJobForSession } from './research-session';
 import type { SqlDriver } from './db/driver';
 
 let jobs: ResearchJob[] = [];
@@ -52,7 +53,7 @@ export async function createResearchJob(query:string):Promise<ResearchJob>{
       });
       // draft → running
       await transitionJob(db, pj.id, 'running', { bumpAttempts: true }, now);
-      (job as any).persistentId = pj.id;
+      job.persistentId = pj.id;
     }
   } catch {
     // Kalıcılık kurulamazsa araştırma yine çalışır; sessizce devam.
@@ -70,10 +71,13 @@ async function runResearch(job:ResearchJob, db: SqlDriver | null = null, persist
     job.status='searching';
     emit();
     let webResults = '';
+    const failures: string[] = [];
     try{
       webResults = await chatWithYanki([{role:'user', content:`Web'de ara ve bulduklarını kaynak linkleriyle listele: ${job.query}`}], { model:'web', max_tokens:2000 });
     }catch(e:any){
-      webResults = `Web araması hatası: ${e.message} — yine de derin analizle devam ediyorum.\nVarsayım: ${job.query} hakkında genel bilgi.`;
+      const message = String(e?.message || e);
+      failures.push(`Web araması: ${message}`);
+      webResults = `Web araması hatası: ${message} — yine de derin analizle devam ediyorum.\nVarsayım: ${job.query} hakkında genel bilgi.`;
     }
     job.webResults = webResults;
     job.status='analyzing';
@@ -105,14 +109,17 @@ async function runResearch(job:ResearchJob, db: SqlDriver | null = null, persist
         {role:'user', content:`SORU (kullanıcının gerçek isteği): ${job.query}\n\n<kaynak-verisi>\n${safeWeb}\n</kaynak-verisi>\n\nBunları sentezle, özet + detay + kaynaklar ver.`}
       ], { model:'deep', max_tokens:2500, temperature:0.5 });
     }catch(e:any){
-      analysis = webResults + `\n\n[Deep analiz yapılamadı: ${e.message}]`;
+      const message = String(e?.message || e);
+      failures.push(`Deep analiz: ${message}`);
+      analysis = webResults + `\n\n[Deep analiz yapılamadı: ${message}]`;
     }
 
+    const completion = researchCompletion(analysis, failures);
     job.result = analysis;
-    job.status='done';
+    job.status = completion.status;
     job.durationMs = Date.now() - start;
     emit();
-    await finishPersistent(db, persistentId, true, analysis.slice(0, 4000));
+    await finishPersistent(db, persistentId, completion.ok, completion.detail);
   }catch(e:any){
     job.status='error';
     job.result = `Araştırma hatası: ${e.message}`;
@@ -175,7 +182,7 @@ export async function loadPersistedResearch(
   let added = 0;
   try {
     const rows = await listJobs(db, { limit: limit * 2 });
-    const existing = new Set(jobs.map((j) => (j as any).persistentId).filter(Boolean));
+    const existing = new Set(jobs.map((j) => j.persistentId).filter((id): id is string => !!id));
     for (const j of rows) {
       if (j.kind !== 'research.query') continue;
       if (existing.has(j.id)) continue;
@@ -197,5 +204,13 @@ export async function loadPersistedResearch(
   return added;
 }
 
-export function deleteResearchJob(id:string){ jobs = jobs.filter(j=>j.id!==id); emit(); }
-export function clearResearchJobs(){ jobs = []; emit(); }
+/**
+ * Session-only hide chosen for the Research card action. This deliberately
+ * leaves the persisted `jobs` row untouched and does not cancel live work.
+ * `loadPersistedResearch` can therefore show it again after app restart.
+ */
+export function deleteResearchJob(id: string) {
+  jobs = hideResearchJobForSession(jobs, id);
+  emit();
+}
+export function clearResearchJobs() { jobs = []; emit(); }

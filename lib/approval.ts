@@ -164,6 +164,22 @@ export async function resolveVoiceApproval(
 }
 
 /**
+ * Ham tanıma metnini sınıflandırıp onay kararına bağlar. UI ve testler bu
+ * kapıyı ortak kullanır; serbest cümle hiçbir zaman doğrudan write izni olmaz.
+ */
+export async function resolveVoiceApprovalFromText(
+  d: SqlDriver,
+  text: string,
+  opts: { now?: number; lastSpoken?: string } = {}
+): Promise<VoiceApprovalResult> {
+  const intent = classifyVoiceReply(text);
+  if (intent !== 'approve' && intent !== 'reject') {
+    return { jobId: null, reply: '', outcome: 'none' };
+  }
+  return resolveVoiceApproval(d, intent, { ...opts, heard: text });
+}
+
+/**
  * Onay anında kayıt gerçekten değişti mi? Değiştiyse eski onay geçersizdir.
  * (runAction'daki TOCTOU kapısının ön kontrolü — ikinci savunma hattı.)
  */
@@ -192,13 +208,15 @@ export function spokenApprovalSummary(p: PendingApproval, recordTitle?: string):
   const target = recordTitle ? `"${recordTitle}"` : 'kayıt';
   switch (kind) {
     case 'record.applyUpdate':
-      return `${target} kaydını güncellemek istiyorum. Uygulamak için evet, vazgeçmek için vazgeç de.`;
+      // Short approval/rejection tokens are deliberately omitted: the echo
+      // guard must still allow a genuine one-word spoken response.
+      return `${target} kaydını güncellemek istiyorum. Sözlü yanıt verebilir veya karttaki seçeneği kullanabilirsin.`;
     case 'record.create':
-      return `Yeni kayıt oluşturmak istiyorum. Onaylıyor musun?`;
+      return `Yeni kayıt oluşturmak istiyorum. Devam edeyim mi?`;
     case 'record.restore':
-      return `${target} kaydını önceki sürüme döndürmek istiyorum. Onaylıyor musun?`;
+      return `${target} kaydını önceki sürüme döndürmek istiyorum. Devam edeyim mi?`;
     default:
-      return `${target} üzerinde bir işlem yapmak istiyorum: ${p.summary.slice(0, 80)}. Onaylıyor musun?`;
+      return `${target} üzerinde bir işlem yapmak istiyorum: ${p.summary.slice(0, 80)}. Devam edeyim mi?`;
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "yanki",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
@@ -12,12 +12,19 @@
     "test:router": "tsx scripts/router.test.ts",
     "test:db": "tsx scripts/db.test.ts",
     "test:jobs": "tsx scripts/jobs.test.ts",
-    "test:all": "npm run test:router && npm run test:db && npm run test:jobs && npm run test:agent && npm run test:voice && npm run test:timers && npm run test:untrusted && npm run test:ui",
-    "test:ui": "tsx scripts/ui-flow.test.ts",
+    "test:all": "npm run test:router && npm run test:db && npm run test:db-compatibility && npm run test:expo-tar-compat && npm run test:jobs && npm run test:agent && npm run test:voice && npm run test:send-queue && npm run test:media-diag && npm run test:research-delete && npm run test:timers && npm run test:untrusted && npm run test:reminders && npm run test:records-flow",
+    "test:reminders": "tsx scripts/reminders.test.ts",
+    "test:records-flow": "tsx scripts/records-flow.test.ts",
     "test:agent": "tsx scripts/agent.test.ts",
     "test:voice": "tsx scripts/voice-session.test.ts",
+    "test:send-queue": "tsx scripts/send-queue.test.ts",
+    "test:media-diag": "tsx scripts/media-diag.test.ts",
+    "test:research-delete": "tsx scripts/research-delete.test.ts",
     "test:timers": "tsx scripts/timers.test.ts",
-    "test:untrusted": "tsx scripts/untrusted.test.ts"
+    "test:untrusted": "tsx scripts/untrusted.test.ts",
+    "test:db-compatibility": "tsx scripts/db-compatibility.test.ts",
+    "postinstall": "node scripts/patch-expo-tar-compat.js",
+    "test:expo-tar-compat": "tsx scripts/expo-tar-compat.test.ts"
   },
   "dependencies": {
     "@expo-google-fonts/manrope": "^0.4.3",
@@ -44,7 +51,8 @@
     "expo-splash-screen": "0.29.24",
     "expo-sqlite": "~15.1.4",
     "expo-status-bar": "~2.0.1",
-    "query-string": "^8.2.0",
+    "expo-system-ui": "~4.0.9",
+    "query-string": "^9.5.1",
     "react": "18.3.1",
     "react-native": "0.76.9",
     "react-native-gesture-handler": "~2.20.2",
@@ -58,5 +66,11 @@
     "tsx": "^4.23.15",
     "typescript": "^5.3.3"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "tar": "8.1.5",
+    "postcss": "8.5.34",
+    "image-size": "2.0.3",
+    "@xmldom/xmldom": "0.8.15"
+  }
 }

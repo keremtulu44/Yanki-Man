@@ -2,7 +2,7 @@
  * Yankı — veritabanı entegrasyon testleri
  *
  * GERÇEK SQLite üzerinde çalışır (node:sqlite). Test edilenler:
- *  - migrasyon 0→2, idempotentlik, user_version
+ *  - migrasyon 0→SCHEMA_VERSION, idempotentlik, user_version
  *  - kayıt oluştur/oku/listele/ara
  *  - koşullu güncelleme ve ÇAKIŞMA (bayat sürüm ezmez)
  *  - snapshot + geri alma (yeni sürüm olarak)
@@ -14,7 +14,7 @@
  */
 import { createNodeDriver } from './support/node-sqlite-driver';
 import { migrate, readSchemaVersion, schemaCompatible } from '../lib/db/migrate';
-import { SCHEMA_VERSION, pendingMigrations } from '../lib/db/schema';
+import { SCHEMA_VERSION, pendingMigrations, MIGRATIONS } from '../lib/db/schema';
 import {
   createRecord,
   getRecord,
@@ -58,7 +58,7 @@ async function main() {
     const r1 = await migrate(d);
     eq(r1.from, 0, 'migrasyon başlangıç sürümü 0');
     eq(r1.to, SCHEMA_VERSION, `migrasyon sonrası v${SCHEMA_VERSION}`);
-    eq(r1.applied, [1, 2], 'uygulanan migrasyonlar [1,2]');
+    eq(r1.applied, MIGRATIONS.map((m) => m.version), 'tüm migrasyonlar sırayla uygulandı');
 
     const r2 = await migrate(d);
     eq(r2.applied, [], 'ikinci migrasyon idempotent (0 uygulama)');
@@ -77,10 +77,13 @@ async function main() {
 
   /* ------------------------------------------------- pendingMigrations --- */
   console.log('\n[pendingMigrations]');
-  eq(pendingMigrations(0).map((m) => m.version), [1, 2], 'v0 → [1,2]');
-  eq(pendingMigrations(1).map((m) => m.version), [2], 'v1 → [2]');
-  eq(pendingMigrations(2).map((m) => m.version), [], 'v2 → []');
-  eq(pendingMigrations(9).map((m) => m.version), [], 'v9 → [] (ileri sürüm)');
+  const allVersions = MIGRATIONS.map((m) => m.version);
+  eq(pendingMigrations(0).map((m) => m.version), allVersions, 'v0 → tümü');
+  // Bir sürümden sonrası: o sürümden büyük olanlar
+  const afterV1 = allVersions.filter((v) => v > 1);
+  eq(pendingMigrations(1).map((m) => m.version), afterV1, 'v1 → sonrası');
+  eq(pendingMigrations(SCHEMA_VERSION).map((m) => m.version), [], 'güncel → []');
+  eq(pendingMigrations(SCHEMA_VERSION + 7).map((m) => m.version), [], 'ileri sürüm → []');
   ok(!schemaCompatible(SCHEMA_VERSION + 1).ok, 'ileri DB sürümü uyumsuz sayılır');
   ok(schemaCompatible(SCHEMA_VERSION).ok, 'aynı sürüm uyumlu');
   ok(schemaCompatible(1).ok, 'eski sürüm uyumlu (migrasyon bekler)');

@@ -1,0 +1,56 @@
+/**
+ * Yankı — AI aksiyon köprüsü (mobil sarmalayıcı)
+ *
+ * Mantığın TAMAMI `lib/agent-core.ts` içinde: saf, mobil bağımsız, test
+ * edilebilir. Bu dosyanın tek işi gerçek model çağrısını (`chatWithYanki`)
+ * çekirdeğe bağlamak ve API hazırlığını bildirmek.
+ *
+ * NEDEN BÖYLE: `apiwrapper` → `metrics` → `storage` → `expo-sqlite` →
+ * `react-native` zinciri Node testinde yüklenemez. Çekirdeği ayırarak
+ * sohbet aksiyonu mantığı GERÇEK SQLite üzerinde test edilebilir hale geldi.
+ */
+import { chatWithYanki, isApiReady } from './apiwrapper';
+import { SqlDriver } from './db/driver';
+import { ActionContext } from './actions';
+import {
+  runAssistantTurn as coreTurn,
+  AgentContext,
+  AiTurnResult,
+} from './agent-core';
+
+export {
+  AI_ACTIONS,
+  stateLabel,
+  enrichReadOutcome,
+  parseActionJson,
+  looksLikeAction,
+} from './agent-core';
+export type { AiActionId, AiTurnResult, ActionProposal, ChatFn } from './agent-core';
+
+/** Uygulama bağlamı için: gerçek model çağrısı + API hazırlığı. */
+export function appAgentContext(db: SqlDriver, action: ActionContext): AgentContext {
+  return {
+    db,
+    action,
+    apiReady: isApiReady(),
+    chat: (messages, opts) =>
+      chatWithYanki(
+        messages.map((m) => ({ role: m.role, content: m.content })),
+        {
+          model: opts.model,
+          max_tokens: opts.max_tokens,
+          temperature: opts.temperature,
+          tag: opts.tag,
+        }
+      ),
+  };
+}
+
+/** Uygulamada kullanılan giriş noktası — gerçek modeli bağlar. */
+export async function runAssistantTurnLive(
+  db: SqlDriver,
+  action: ActionContext,
+  opts: Parameters<typeof coreTurn>[1]
+): Promise<AiTurnResult> {
+  return coreTurn(appAgentContext(db, action), opts);
+}

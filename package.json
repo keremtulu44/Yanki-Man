@@ -12,8 +12,9 @@
     "test:router": "tsx scripts/router.test.ts",
     "test:db": "tsx scripts/db.test.ts",
     "test:jobs": "tsx scripts/jobs.test.ts",
-    "test:all": "npm run test:router && npm run test:db && npm run test:jobs && npm run test:ui",
-    "test:ui": "tsx scripts/ui-flow.test.ts"
+    "test:all": "npm run test:router && npm run test:db && npm run test:jobs && npm run test:agent && npm run test:ui",
+    "test:ui": "tsx scripts/ui-flow.test.ts",
+    "test:agent": "tsx scripts/agent.test.ts"
   },
   "dependencies": {
     "@expo-google-fonts/manrope": "^0.4.3",

@@ -16,7 +16,7 @@
  */
 
 /** Şema sürümü — yeni migrasyon eklerken artır. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /**
  * v1 — mevcut tablolar. Mevcut kurulumlarda `IF NOT EXISTS` sayesinde zararsız.
@@ -177,9 +177,52 @@ CREATE TABLE IF NOT EXISTS kv (
 `;
 
 /** Sürüm numarası → uygulanacak DDL. Sıra önemlidir. */
+/**
+ * v3 — öneri (suggestion) katmanı + backlog olay geçmişi.
+ *
+ * Öneriler KAYNAK KAYITLARA BAĞLIDIR: bir öneri silinen kaydı göstermez.
+ * `dedupeKey` aynı gerçek için ikinci kart açılmasını engeller; reddedilen
+ * öneri bu anahtar üzerinden BİR DAHA dayatılmaz.
+ *
+ * `status`: new → shown → accepted | rejected | snoozed
+ *   • rejected: bir daha gösterilmez (kullanıcı kararı kalıcı)
+ *   • snoozed: `snoozedUntil` sonrasına kadar gösterilmez
+ *
+ * `sourceHash`: incelenen içeriğin özeti. Aynı içerik ikinci kez
+ * incelenmez → model çağrısı tekrarlanmaz (döngü koruması).
+ */
+const V3 = `
+CREATE TABLE IF NOT EXISTS suggestions (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  dedupeKey TEXT NOT NULL,
+  recordId TEXT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'new',
+  snoozedUntil INTEGER,
+  sourceHash TEXT,
+  createdAt INTEGER NOT NULL,
+  updatedAt INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_suggestions_dedupe ON suggestions(dedupeKey);
+CREATE INDEX IF NOT EXISTS idx_suggestions_status ON suggestions(status, createdAt);
+CREATE INDEX IF NOT EXISTS idx_suggestions_record ON suggestions(recordId);
+
+CREATE TABLE IF NOT EXISTS suggestion_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  suggestionId TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  note TEXT,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_suggestion_events ON suggestion_events(suggestionId, at);
+`;
+
 export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: V1 },
   { version: 2, sql: V2 },
+  { version: 3, sql: V3 },
 ];
 
 /**

@@ -1,23 +1,67 @@
 /**
- * Yankı Faz 6 - Araştırma Ajanı (web + deep)
- * Akış: web (Exa) arama → deep analiz → kaynaklı yanıt
- * ApiWrapper: web modeli Exa ile arar, deep ile sentezler
+ * Yankı — araştırma
+ *
+ * Akış: web araması → deep sentez → kaynaklı yanıt.
+ *
+ * KALICILIK (bu pakette eklendi):
+ *   Araştırma sonucu `jobs` tablosuna YANSITILIR — ayrı bir iş sistemi
+ *   kurulmaz. Süreç öldüğünde RAM'deki liste boşalır, ama `jobs` kaydı
+ *   kalır ve `reconcileInterruptedJobs` onu `uncertain` yapar; böylece
+ *   "kaybolmuş araştırma" yerine "sonucu doğrulanamadı" görünür.
+ *
+ *   RAM'deki `jobs` dizisi UI'ya hızlı erişim için kalır (canlı durum);
+ *   doğruluk kaynağı veritabanıdır.
  */
 import { chatWithYanki } from './apiwrapper';
 import { ResearchJob } from './types';
+import { getDriver } from './storage';
+import { createJob, transitionJob } from './jobs';
+import type { SqlDriver } from './db/driver';
 
 let jobs: ResearchJob[] = [];
 
 export function getResearchJobs():ResearchJob[]{ return [...jobs]; }
 
+/**
+ * Araştırma başlatır.
+ *
+ * Ayrıca `jobs` tablosuna `research.query` türünde kalıcı bir kayıt açar.
+ * Böylece uygulama kapanırsa araştırma "kaybolmaz"; açılışta `uncertain`
+ * olarak görünür ve kullanıcı isterse yeniden başlatır. İkinci bir iş
+ * sistemi DEĞİL — mevcut `jobs` altyapısı.
+ */
 export async function createResearchJob(query:string):Promise<ResearchJob>{
-  const job:ResearchJob = { id: Date.now().toString(36), query, status:'searching', createdAt: Date.now() };
+  const now = Date.now();
+  const job:ResearchJob = { id: now.toString(36), query, status:'searching', createdAt: now };
   jobs = [job, ...jobs];
-  runResearch(job);
+
+  // Kalıcı iz — başarısız olsa bile araştırma RAM'de çalışmaya devam eder.
+  let db: SqlDriver | null = null;
+  try {
+    db = await getDriver();
+    if (db) {
+      const pj = await createJob(db, {
+        kind: 'research.query',
+        source: 'manual',
+        approval: 'none',
+        params: { query },
+        preview: query.slice(0, 120),
+        now,
+      });
+      // draft → running
+      await transitionJob(db, pj.id, 'running', { bumpAttempts: true }, now);
+      (job as any).persistentId = pj.id;
+    }
+  } catch {
+    // Kalıcılık kurulamazsa araştırma yine çalışır; sessizce devam.
+    db = null;
+  }
+
+  runResearch(job, db, (job as any).persistentId);
   return job;
 }
 
-async function runResearch(job:ResearchJob){
+async function runResearch(job:ResearchJob, db: SqlDriver | null = null, persistentId?: string){
   const start = Date.now();
   try{
     // Adım 1: Web araması (model: web → Exa)
@@ -52,10 +96,35 @@ async function runResearch(job:ResearchJob){
     job.status='done';
     job.durationMs = Date.now() - start;
     emit();
+    await finishPersistent(db, persistentId, true, analysis.slice(0, 4000));
   }catch(e:any){
     job.status='error';
     job.result = `Araştırma hatası: ${e.message}`;
     emit();
+    await finishPersistent(db, persistentId, false, String(e?.message || e).slice(0, 500));
+  }
+}
+
+/** Kalıcı iş kaydını kapatır: running → verifying → done|failed. */
+async function finishPersistent(
+  db: SqlDriver | null,
+  persistentId: string | undefined,
+  ok: boolean,
+  detail: string
+) {
+  if (!db || !persistentId) return;
+  const now = Date.now();
+  try {
+    await transitionJob(db, persistentId, 'verifying', {}, now);
+    await transitionJob(
+      db,
+      persistentId,
+      ok ? 'done' : 'failed',
+      ok ? { result: detail } : { error: detail },
+      now
+    );
+  } catch {
+    // Durum geçişi başarısızsa (ör. iş zaten kapanmış) sessizce geç.
   }
 }
 

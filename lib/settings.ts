@@ -30,6 +30,25 @@ export interface Prefs {
   onboarded: boolean;
   /** Sesli yanıt için "en doğal sesi" otomatik seç (varsayılan) */
   naturalVoice: boolean;
+  /**
+   * SESLİ TAKİP PENCERESİ (ms).
+   *
+   * Yanıt okunduktan sonra mikrofonun kaç ms açık kalacağı. 0 = kapalı.
+   * SINIRSIZ DİNLEME YOK: üst sınır 15 sn, varsayılan 5 sn. Süre dolunca
+   * oturum kendiliğinden kapanır (kullanıcı konuşmazsa kayıt sürmez).
+   */
+  voiceFollowUpMs: number;
+}
+
+/** Takip penceresi sınırları — ayar ne yazarsa yazsın bu aralığa sıkışır. */
+export const FOLLOWUP_MIN_MS = 0;
+export const FOLLOWUP_MAX_MS = 15_000;
+export const FOLLOWUP_DEFAULT_MS = 5_000;
+
+export function clampFollowUp(ms: unknown): number {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return FOLLOWUP_DEFAULT_MS;
+  return Math.max(FOLLOWUP_MIN_MS, Math.min(FOLLOWUP_MAX_MS, Math.round(n)));
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -46,6 +65,7 @@ export const DEFAULT_PREFS: Prefs = {
   pitch: 0.88,
   onboarded: false,
   naturalVoice: true,
+  voiceFollowUpMs: FOLLOWUP_DEFAULT_MS,
 };
 
 const KEY = 'yanki.prefs.v3';

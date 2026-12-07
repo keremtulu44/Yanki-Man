@@ -1,11 +1,14 @@
 /**
  * Yankı — aksiyon kayıt defteri ve kontrollü yürütücü
  *
- * İLK PAKET KAPSAMI: yalnız kayıt (record) işlemleri.
- *   record.get          sideEffect: none
- *   record.previewUpdate sideEffect: none  (onay önizlemesi üretir)
- *   record.applyUpdate   sideEffect: write (onay gerektirir)
- *   record.restore       sideEffect: write (onay gerektirir)
+ * KAPSAM: kayıt (record) ve iş (job) işlemleri.
+ *   record.list          sideEffect: none   (arama/listeleme)
+ *   record.get           sideEffect: none
+ *   job.status           sideEffect: none   (meşguliyet/iş sorgusu)
+ *   record.previewUpdate sideEffect: none   (onay önizlemesi üretir)
+ *   record.create        sideEffect: write  (onay gerektirir)
+ *   record.applyUpdate   sideEffect: write  (onay gerektirir)
+ *   record.restore       sideEffect: write  (onay gerektirir)
  *
  * GÜVENLİK KURALLARI (bu dosyanın tamamı buna göre yazıldı):
  *
@@ -27,6 +30,8 @@ import {
   describeChanges,
   getRecord,
   createRecord,
+  listRecords,
+  searchRecords,
   listVersions,
   updateRecord,
   restoreVersion,
@@ -41,6 +46,7 @@ import {
   getJob,
   addJobItem,
   setJobItemState,
+  listJobs,
 } from './jobs';
 
 /* --------------------------------------------------------------- kayıt --- */
@@ -106,6 +112,12 @@ export interface ActionOutcome {
   newVersion?: number;
   previousVersion?: number;
   detail?: string;
+  /**
+   * Okuma aksiyonlarının taşıdığı veri (kayıt listesi, iş listesi...).
+   * Yazma yollarında kullanılmaz; yalnız `sideEffect:'none'` için doludur.
+   * Serbest biçimli tutuldu ki yeni okuma aksiyonu şemayı değiştirmesin.
+   */
+  data?: Record<string, unknown>;
 }
 
 export interface VerifyResult {
@@ -186,6 +198,59 @@ export const ACTIONS: Record<string, ActionDef> = {
         recordId: rec.id,
         newVersion: rec.version,
         detail: `${rec.title || '(başlıksız)'} · v${rec.version}`,
+        data: { record: rec },
+      };
+    },
+  },
+
+  'record.list': {
+    id: 'record.list',
+    version: 1,
+    title: 'Kayıtları listele/ara',
+    policy: 'none',
+    sideEffect: 'none',
+    params: {
+      query: { type: 'string', maxLength: 200 },
+      type: { type: 'string', maxLength: 20 },
+      limit: { type: 'number' },
+    },
+    async execute(p, ctx) {
+      const limit = Math.max(1, Math.min(Number(p.limit) || 10, 20));
+      const q = String(p.query ?? '').trim();
+      const rows = q
+        ? await searchRecords(ctx.db, q, limit)
+        : await listRecords(ctx.db, {
+            ...(p.type ? { type: p.type } : {}),
+            limit,
+          });
+      return {
+        ok: true,
+        detail: `${rows.length} kayıt`,
+        data: { records: rows },
+      };
+    },
+  },
+
+  'job.status': {
+    id: 'job.status',
+    version: 1,
+    title: 'İş durumunu söyle',
+    policy: 'none',
+    sideEffect: 'none',
+    params: {
+      jobId: { type: 'string', maxLength: 120 },
+    },
+    async execute(p, ctx) {
+      if (p.jobId) {
+        const j = await getJob(ctx.db, String(p.jobId));
+        if (!j) return { ok: false, reason: 'iş bulunamadı' };
+        return { ok: true, detail: `${j.kind} · ${j.state}`, data: { jobs: [j] } };
+      }
+      const jobs = await listJobs(ctx.db, { limit: 10 });
+      return {
+        ok: true,
+        detail: `${jobs.length} iş`,
+        data: { jobs },
       };
     },
   },

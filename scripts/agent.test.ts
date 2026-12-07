@@ -1,0 +1,519 @@
+/**
+ * Yankı — sohbet aksiyonu, onay, backlog ve öneri testleri
+ *
+ * GERÇEK SQLite üzerinde. Test edilen davranışlar:
+ *
+ *  A) parseActionJson: geçersiz çıktı → null (sıfır etki)
+ *  B) runAssistantTurn: okuma → düz cümle (JSON sızmaz)
+ *  C) runAssistantTurn: yazma → onay kartı, DB değişmez
+ *  D) kapsam dışı aksiyon → backlog'a yazılır, uydurma çalıştırılmaz
+ *  E) backlog: aynı istek ikinci kez → yeni madde AÇILMAZ
+ *  F) backlog: farklı istek → ayrı madde (onaysız birleştirme yok)
+ *  G) sesli onay: tek bekleyen + "evet" → bağlanır
+ *  H) sesli onay: iki bekleyen + "evet" → BELİRSİZ (çalıştırmaz)
+ *  I) sesli onay: TTL geçmiş → bayat, uygulanmaz
+ *  J) TTS yankısı: kendi sesi komut sayılmaz
+ *  K) öneri: aynı dedupeKey ikinci kart açmaz
+ *  L) öneri: reddedilen bir daha gösterilmez ve yeniden üretilmez
+ *  M) öneri: "sonra" → süre dolunca görünür
+ *  N) parseReviewJson: geçersiz JSON → null
+ *
+ * Çalıştır:  npx tsx scripts/agent.test.ts
+ */
+import { createNodeDriver } from './support/node-sqlite-driver';
+import { migrate } from '../lib/db/migrate';
+import type { SqlDriver } from '../lib/db/driver';
+import { ActionContext, runAction } from '../lib/actions';
+import { createGrantStore } from '../lib/grants';
+import { getRecord, createRecord } from '../lib/records';
+import { getJob } from '../lib/jobs';
+// SAF modüller — hiçbiri mobil bağımlılık çekmez (apiwrapper YOK)
+import {
+  parseActionJson,
+  looksLikeAction,
+  classifyVoiceReply,
+  isEcho,
+} from '../lib/ai-parse';
+import { runAssistantTurn, AI_ACTIONS } from '../lib/agent-core';
+import { resolveVoiceApproval, resolveUndoTarget } from '../lib/approval';
+import {
+  addBacklogItem,
+  listBacklog,
+  getBacklogItem,
+  backlogKey,
+  isKnownCapability,
+} from '../lib/backlog';
+import {
+  createSuggestion,
+  listSuggestions,
+  rejectSuggestion,
+  snoozeSuggestion,
+  parseReviewJson,
+  pickSuggestionForChat,
+  contentHash,
+} from '../lib/suggestions';
+
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+function ok(cond: unknown, name: string, detail = '') {
+  if (cond) {
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failed++;
+    failures.push(name + (detail ? ` — ${detail}` : ''));
+    console.log(`  ✗ ${name}${detail ? ' — ' + detail : ''}`);
+  }
+}
+function eq(a: unknown, b: unknown, name: string) {
+  ok(JSON.stringify(a) === JSON.stringify(b), name, `beklenen: ${JSON.stringify(b)} gelen: ${JSON.stringify(a)}`);
+}
+
+async function ctxFor(d: SqlDriver, source: any = 'ai'): Promise<ActionContext> {
+  const store = createGrantStore(d);
+  return { db: d, source, hasGrant: (id: string, now?: number) => store.isGranted(id, now) };
+}
+
+async function fresh(): Promise<SqlDriver & { close: () => void }> {
+  const d = createNodeDriver();
+  await migrate(d);
+  return d;
+}
+
+async function main() {
+  /* ------------------------------------------- A) JSON ayrıştırma --- */
+  console.log('\n[parseActionJson — geçersiz çıktı sıfır etki]');
+  {
+    ok(parseActionJson('') === null, 'boş metin → null');
+    ok(parseActionJson('merhaba, nasılsın?') === null, 'düz sohbet → null');
+    ok(parseActionJson('{"action":"record.list","params":{}}') !== null, 'geçerli JSON → öneri');
+    ok(parseActionJson('```json\n{"action":"record.list"}\n```') !== null, 'kod bloğu toleranslı');
+    ok(parseActionJson('{"params":{}}') === null, 'aksiyon adı yok → null');
+    ok(parseActionJson('{bozuk json') === null, 'bozuk JSON → null');
+    ok(parseActionJson('[]') === null, 'dizi → null');
+
+    const withSay = parseActionJson('Önce şunu yapayım: {"action":"record.get","params":{"recordId":"r1"},"say":"Bakıyorum"}');
+    ok(withSay?.say === 'Bakıyorum', 'ön söz + say alanı ayrıştırıldı');
+    eq(withSay?.params, { recordId: 'r1' }, 'params korundu');
+
+    // params JSON dizesi olarak gelirse
+    const asString = parseActionJson('{"action":"record.list","params":"{\\"query\\":\\"market\\"}"}');
+    eq(asString?.params, { query: 'market' }, 'string params ayrıştırıldı');
+
+    // İkinci JSON nesnesi zincir kabul etmez
+    const multi = parseActionJson('{"action":"record.list"} {"action":"record.create"}');
+    eq(multi?.action, 'record.list', 'yalnız İLK nesne alınır (zincir yok)');
+  }
+
+  /* --------------------------------------- B) ön sınıflandırıcı --- */
+  console.log('\n[looksLikeAction — gereksiz model çağrısını önler]');
+  {
+    ok(looksLikeAction('kayıtları göster'), 'kayıt + göster → araç yolu');
+    ok(looksLikeAction('market notu ekle'), 'not + ekle → araç yolu');
+    ok(looksLikeAction('yapılacakları listele'), 'liste + listele → araç yolu');
+    ok(!looksLikeAction('merhaba nasılsın'), 'düz sohbet → araç yolu değil');
+    ok(!looksLikeAction('bana bir şiir yaz'), 'şiir → araç yolu değil');
+  }
+
+  /* ------------------------------------ C) okuma → düz cümle --- */
+  console.log('\n[runAssistantTurn — okuma düz cümleye çevrilir]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    await createRecord(d, { type: 'note', title: 'Market', body: 'süt', now: 1000 });
+    await createRecord(d, { type: 'note', title: 'İşler', body: 'rapor', now: 2000 });
+
+    const r = await runAssistantTurn(
+      { db: d, action: ctx },
+      { text: 'kayıtları göster', propose: () => ({ action: 'record.list', params: {} }) }
+    );
+    ok(r.used, 'araç yolu kullanıldı');
+    ok(r.text.includes('kayıt buldum'), 'okuma sonucu cümleye çevrildi');
+    ok(!r.text.includes('{"'), 'JSON kullanıcıya sızmadı');
+    ok(r.text.includes('Market'), 'kayıt adı görünüyor');
+
+    // Belirli kaydı getir
+    const all = await d.all('SELECT id, title FROM records ORDER BY createdAt DESC');
+    const target = (all[0] as any).id;
+    const g = await runAssistantTurn(
+      { db: d, action: ctx },
+      { text: 'şu kaydı oku', propose: () => ({ action: 'record.get', params: { recordId: target } }) }
+    );
+    ok(g.used && g.text.includes('İşler'), 'record.get içeriği getirdi');
+    ok(!g.text.includes('"'), 'JSON sızmadı (get)');
+
+    d.close();
+  }
+
+  /* ------------------------------- D) yazma → onay, DB değişmez --- */
+  console.log('\n[runAssistantTurn — yazma onaya düşer, DB değişmez]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    const before = (await d.all('SELECT COUNT(*) AS n FROM records'))[0] as any;
+
+    const r = await runAssistantTurn(
+      { db: d, action: ctx },
+      {
+        text: 'yeni kayıt ekle: Market',
+        propose: () => ({ action: 'record.create', params: { type: 'note', title: 'Market', body: '' } }),
+      }
+    );
+    ok(r.used, 'araç yolu kullanıldı');
+    ok(r.needsApproval === true, 'onay istendi');
+    ok(!!r.job, 'iş kaydı üretildi');
+    eq(r.job?.state, 'awaiting_approval', 'iş onay bekliyor');
+    const after = (await d.all('SELECT COUNT(*) AS n FROM records'))[0] as any;
+    eq(after.n, before.n, 'ONAYSIZ yazma YAPILMADI (sıfır etki)');
+
+    // Onay sonrası uygula
+    const applied = await runAction(ctx, {
+      actionId: 'record.create',
+      params: { type: 'note', title: 'Market', body: '' },
+      source: 'ai',
+      approvedJobId: r.job!.id,
+    });
+    ok(applied.ok, 'onaylı iş uygulandı');
+    eq((await d.all('SELECT COUNT(*) AS n FROM records'))[0] && ((await d.all('SELECT COUNT(*) AS n FROM records'))[0] as any).n, before.n + 1, 'onaydan sonra 1 kayıt eklendi');
+
+    d.close();
+  }
+
+  /* --------------------- E) geçersiz parametre → hiçbir şey --- */
+  console.log('\n[geçersiz parametre — hiçbir işlem yapılmaz]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    const before = (await d.all('SELECT COUNT(*) AS n FROM jobs'))[0] as any;
+
+    const r = await runAssistantTurn(
+      { db: d, action: ctx },
+      { text: 'kayıt ekle', propose: () => ({ action: 'record.create', params: {} }) }
+    );
+    ok(r.used, 'araç yolu denendi');
+    ok(!!r.error, 'hata raporlandı');
+    ok(r.text.includes('anlayamadım'), 'kullanıcıya anlaşılır cümle');
+    ok(!r.text.includes('{'), 'JSON sızmadı');
+    const after = (await d.all('SELECT COUNT(*) AS n FROM jobs'))[0] as any;
+    eq(after.n, before.n, 'geçersiz girdi iş kaydı bile açmadı');
+
+    d.close();
+  }
+
+  /* --------------------- F) kapsam dışı → backlog --- */
+  console.log('\n[kapsam dışı aksiyon → geliştirme listesi]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+
+    const r = await runAssistantTurn(
+      { db: d, action: ctx },
+      { text: 'telefona mesaj gönder', propose: () => ({ action: 'sms.send', params: { to: '555' } }) }
+    );
+    ok(r.used, 'araç yolu kullanıldı');
+    ok(r.text.includes('Geliştirme listesine ekledim'), 'kullanıcıya backlog bildirildi');
+    ok(!!r.error, 'kapsam dışı hata kaydedildi');
+
+    const items = await listBacklog(d, { limit: 10 });
+    ok(items.length === 1, 'backlog maddesi oluştu');
+    ok(items[0].istek.includes('mesaj'), 'madde kullanıcının isteğini taşıyor');
+    ok(String(items[0].eksik).includes('sms.send'), 'eksik yetenek yazıldı');
+    ok(!!items[0].neden, 'neden yazıldı');
+
+    // İkinci kez aynı istek → YENİ MADDE AÇILMAZ
+    await runAssistantTurn(
+      { db: d, action: ctx },
+      { text: 'telefona mesaj gönder', propose: () => ({ action: 'sms.send', params: { to: '555' } }) }
+    );
+    const after = await listBacklog(d, { limit: 10 });
+    eq(after.length, 1, 'aynı başarısızlık ikinci madde açmadı');
+    ok((after[0].tekrar ?? 0) >= 2, 'mevcut maddeye tekrar sayacı eklendi');
+
+    d.close();
+  }
+
+  /* --------------------------------- G) backlog ayrı fikirler --- */
+  console.log('\n[backlog — ayrı fikirler birleştirilmez]');
+  {
+    const d = await fresh();
+    const a = await addBacklogItem(d, {
+      istek: 'YouTube Music çalabiliyorum',
+      neden: 'desteklenmiyor',
+      eksik: 'ytmusic',
+      now: 1000,
+    });
+    const b = await addBacklogItem(d, {
+      istek: 'Dosya tarayabiliyorum',
+      neden: 'desteklenmiyor',
+      eksik: 'file.scan',
+      now: 2000,
+    });
+    ok(!a.merged && !b.merged, 'iki ayrı madde açıldı');
+    eq((await listBacklog(d, { limit: 10 })).length, 2, 'iki madde listede');
+
+    // Aynı istek (küçük harf/farklı noktalama) → birleşir
+    const c = await addBacklogItem(d, { istek: 'youtube music çalabiliyorum!', now: 3000 });
+    ok(c.merged, 'aynı istek birleşti');
+    eq((await listBacklog(d, { limit: 10 })).length, 2, 'madde sayısı artmadı');
+
+    ok(backlogKey('YouTube Music') === backlogKey('youtube  music'), 'anahtar normalizasyonu');
+
+    // isKnownCapability: backlog içeriği "yetenek" sayılmaz
+    ok(!isKnownCapability('YouTube Music çalabiliyorum'), 'desteklenmeyen şey yetenek sanılmıyor');
+    ok(isKnownCapability('kayıt oluşturma'), 'gerçek yetenek tanınıyor');
+
+    d.close();
+  }
+
+  /* ------------------------------ H) sesli onay sınıflandırma --- */
+  console.log('\n[classifyVoiceReply]');
+  {
+    eq(classifyVoiceReply('evet'), 'approve', '"evet" → onay');
+    eq(classifyVoiceReply('Onayla.'), 'approve', '"onayla" → onay');
+    eq(classifyVoiceReply('uygula'), 'approve', '"uygula" → onay');
+    eq(classifyVoiceReply('vazgeç'), 'reject', '"vazgeç" → ret');
+    eq(classifyVoiceReply('hayır'), 'reject', '"hayır" → ret');
+    eq(classifyVoiceReply('tekrar söyle'), 'again', '"tekrar" → yeniden');
+    // Uzun cümle onay DEĞİL
+    eq(
+      classifyVoiceReply('evet ama önce şu kaydı da güncelle sonra bakalım'),
+      'none',
+      'uzun cümle onay sayılmaz'
+    );
+    eq(classifyVoiceReply('bugün hava nasıl'), 'none', 'alakasız → none');
+  }
+
+  /* ------------------------- I) sesli onay belirsizlik --- */
+  console.log('\n[resolveVoiceApproval — belirsiz "evet" yanlış iş çalıştırmaz]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    const now = 100_000;
+
+    // Tek bekleyen → bağlanır
+    const q1 = await runAction(ctx, {
+      actionId: 'record.create',
+      params: { type: 'note', title: 'A', body: '' },
+      source: 'ai',
+      now,
+    });
+    ok(!!q1.job, 'tek iş kuyruğa girdi');
+
+    const v1 = await resolveVoiceApproval(d, 'approve', { now: now + 1000 });
+    eq(v1.outcome, 'ready', 'tek bekleyen → hazır');
+    eq(v1.jobId, q1.job!.id, 'doğru işe bağlandı');
+
+    // İki bekleyen → BELİRSİZ
+    await runAction(ctx, {
+      actionId: 'record.create',
+      params: { type: 'note', title: 'B', body: '' },
+      source: 'ai',
+      now: now + 2000,
+    });
+    const v2 = await resolveVoiceApproval(d, 'approve', { now: now + 3000 });
+    eq(v2.outcome, 'ambiguous', 'iki bekleyen → belirsiz');
+    ok(v2.jobId === null, 'belirsizken HİÇBİR iş çalıştırılmaz');
+    ok(v2.reply.includes('bekleyen onay'), 'kullanıcıya netleştirme soruldu');
+
+    // Bayat onay → uygulanmaz
+    const stale = await resolveVoiceApproval(d, 'approve', { now: now + 10 * 60 * 1000 });
+    eq(stale.outcome, 'stale', 'TTL geçmiş onay → bayat');
+    ok(stale.jobId === null, 'bayat onay uygulanmaz');
+    ok(stale.reply.includes('güvenlik'), 'kullanıcıya sebep söylendi');
+
+    d.close();
+  }
+
+  /* -------------------------------------- J) TTS yankısı --- */
+  console.log('\n[isEcho — TTS kendi sesi komut sayılmaz]');
+  {
+    ok(isEcho('uygulamak için evet de', 'uygulamak için evet de'), 'aynı metin → yankı');
+    ok(isEcho('Uygulamak için evet de!', 'uygulamak için evet de'), 'noktalama farkı → yankı');
+    ok(!isEcho('evet', 'uygulamak için evet de'), 'kısa "evet" yankı sayılmaz');
+
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    await runAction(ctx, {
+      actionId: 'record.create',
+      params: { type: 'note', title: 'X', body: '' },
+      source: 'ai',
+      now: 1000,
+    });
+    const echoed = await resolveVoiceApproval(d, 'approve', {
+      now: 2000,
+      heard: 'uygulamak için evet de',
+      lastSpoken: 'uygulamak için evet de',
+    });
+    ok(echoed.jobId === null, 'yankı işi çalıştırmadı');
+    eq(echoed.outcome, 'none', 'yankı → none');
+    d.close();
+  }
+
+  /* --------------------------------- K) öneri katmanı --- */
+  console.log('\n[suggestions — kalıcı, kaynağa bağlı, reddedileni dayatmaz]');
+  {
+    const d = await fresh();
+    const rec = await createRecord(d, { type: 'note', title: 'Alişveriş', body: 'süt, 2 kutu süt', now: 1000 });
+    const hash = contentHash(rec);
+
+    const s1 = await createSuggestion(d, {
+      kind: 'repetition',
+      dedupeKey: `${rec.id}:repetition:sut-tekrar`,
+      recordId: rec.id,
+      title: 'Tekrar var',
+      body: 'süt iki kez yazılmış',
+      sourceHash: hash,
+      now: 1100,
+    });
+    ok(!!s1, 'öneri oluştu');
+
+    // Aynı dedupeKey → yeni satır AÇILMAZ
+    const again = await createSuggestion(d, {
+      kind: 'repetition',
+      dedupeKey: `${rec.id}:repetition:sut-tekrar`,
+      recordId: rec.id,
+      title: 'Başka başlık',
+      body: 'yeni metin',
+      now: 1200,
+    });
+    ok(again?.id === s1?.id, 'aynı anahtar → aynı öneri (yeni kart yok)');
+    eq((await listSuggestions(d, { limit: 10 })).length, 1, 'tek öneri satırı');
+
+    // Reddet → bir daha gösterilmez
+    await rejectSuggestion(d, s1!.id, 1300);
+    eq((await listSuggestions(d, { limit: 10 })).length, 0, 'reddedilen listede yok');
+
+    // Reddedilen anahtar yeniden üretilemez
+    const re = await createSuggestion(d, {
+      kind: 'repetition',
+      dedupeKey: `${rec.id}:repetition:sut-tekrar`,
+      recordId: rec.id,
+      title: 'Tekrar var',
+      body: 'süt iki kez yazılmış',
+      now: 1400,
+    });
+    ok(re === null, 'reddedilmiş öneri YENİDEN üretilemez (dayatma yok)');
+
+    // Başka anahtar → yeni öneri serbest
+    const s2 = await createSuggestion(d, {
+      kind: 'missing_info',
+      dedupeKey: `${rec.id}:missing_info:tarih`,
+      recordId: rec.id,
+      title: 'Tarih yok',
+      body: 'ne zaman alınacak?',
+      now: 1500,
+    });
+    ok(!!s2, 'farklı bulgu için yeni öneri açıldı');
+
+    // "Sonra" → süre dolmadan görünmez, dolunca görünür
+    await snoozeSuggestion(d, s2!.id, 1600, 1600 + 60_000);
+    eq((await listSuggestions(d, { limit: 10, now: 2000 })).length, 0, 'sonra → süre içinde gizli');
+    eq((await listSuggestions(d, { limit: 10, now: 1600 + 60_001 })).length, 1, 'sonra → süre dolunca görünür');
+
+    // Konuşmada en fazla BİR öneri seçilir
+    const picked = await pickSuggestionForChat(d, 1600 + 60_002);
+    ok(!!picked, 'konuşma için bir öneri seçildi');
+    eq(picked?.id, s2!.id, 'doğru öneri seçildi');
+
+    d.close();
+  }
+
+  /* ------------------------------ L) öneri JSON ayrıştırma --- */
+  console.log('\n[parseReviewJson — geçersiz çıktı öneri yazmaz]');
+  {
+    eq(parseReviewJson('') , null, 'boş → null');
+    eq(parseReviewJson('bir şeyler'), null, 'JSON yok → null');
+    eq(parseReviewJson('{"suggestions":"x"}'), null, 'suggestions dizi değil → null');
+    eq(parseReviewJson('{"suggestions":[]}'), [], 'boş liste kabul');
+
+    const good = parseReviewJson(
+      '{"suggestions":[{"kind":"inconsistency","title":"Tarih çelişkisi","body":"bir yerde 3, başka yerde 5"}]}'
+    );
+    eq(good?.length, 1, 'geçerli bulgu ayrıştırıldı');
+    eq(good?.[0].kind, 'inconsistency', 'tür korundu');
+
+    // Bilinmeyen tür atılır
+    const badKind = parseReviewJson('{"suggestions":[{"kind":"uydurma","title":"x","body":"y"}]}');
+    eq(badKind, [], 'bilinmeyen tür atıldı');
+
+    // Başlık/gövde boş → atılır
+    const empty = parseReviewJson('{"suggestions":[{"kind":"repetition","title":"","body":"y"}]}');
+    eq(empty, [], 'boş başlık atıldı');
+  }
+
+  /* ----------------------------------- M) geri alma hedefi --- */
+  console.log('\n[resolveUndoTarget — "geri al" doğru işleme bağlanır]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+
+    const none = await resolveUndoTarget(d, 1000);
+    eq(none.ok, false, 'iş yokken geri alınamaz');
+    ok(!none.ok && none.reason === 'none', 'sebep: none');
+
+    // Bir oluşturma işi tamamla
+    const q = await runAction(ctx, {
+      actionId: 'record.create',
+      params: { type: 'note', title: 'Geri', body: '' },
+      source: 'manual',
+      now: 2000,
+    });
+    await runAction(ctx, {
+      actionId: 'record.create',
+      params: { type: 'note', title: 'Geri', body: '' },
+      source: 'manual',
+      approvedJobId: q.job!.id,
+      now: 2100,
+    });
+    const after = await resolveUndoTarget(d, 3000);
+    // record.create params.recordId taşımaz → belirsiz sayılmalı, körlemesine çalışmamalı
+    ok(!after.ok, 'oluşturma işleminde geri alma hedefi belirsiz');
+    ok(!after.ok && (after.reason === 'ambiguous' || after.reason === 'no_version'), 'belirsizlik açıkça bildirildi');
+
+    // Güncelleme işi: hedef net
+    const rec = await createRecord(d, { type: 'note', title: 'Güncelle', body: 'a', now: 4000 });
+    const u = await runAction(ctx, {
+      actionId: 'record.applyUpdate',
+      params: { recordId: rec.id, expectedVersion: 1, body: 'b' },
+      source: 'manual',
+      now: 4100,
+    });
+    await runAction(ctx, {
+      actionId: 'record.applyUpdate',
+      params: { recordId: rec.id, expectedVersion: 1, body: 'b' },
+      source: 'manual',
+      approvedJobId: u.job!.id,
+      now: 4200,
+    });
+    const undo = await resolveUndoTarget(d, 5000);
+    ok(undo.ok, 'güncelleme sonrası geri alma hedefi bulundu');
+    if (undo.ok) {
+      eq(undo.recordId, rec.id, 'doğru kayıt');
+      eq(undo.targetVersion, 1, 'önceki sürüm hedefi');
+    }
+
+    d.close();
+  }
+
+  /* ------------------------------ N) AI kapsam listesi --- */
+  console.log('\n[AI_ACTIONS — kapsam dar ve sabit]');
+  {
+    eq(AI_ACTIONS.length, 7, '7 aksiyon');
+    ok(AI_ACTIONS.includes('record.list'), 'record.list var');
+    ok(AI_ACTIONS.includes('job.status'), 'job.status var');
+    ok(!(AI_ACTIONS as readonly string[]).includes('shell.exec'), 'shell yok');
+  }
+
+  console.log(`\n${passed} geçti, ${failed} başarısız`);
+  if (failed > 0) {
+    console.log('\nBaşarısızlar:');
+    failures.forEach((f) => console.log(' - ' + f));
+    process.exit(1);
+  }
+}
+
+main().catch((e) => {
+  console.error('Test çöktü:', e);
+  process.exit(1);
+});

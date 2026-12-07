@@ -31,6 +31,7 @@ import { SettingsSheet } from '../components/sheets/SettingsSheet';
 import { VoiceSheet } from '../components/sheets/VoiceSheet';
 import { RoutineSheet } from '../components/sheets/RoutineSheet';
 import { VoiceOverlay } from '../components/VoiceOverlay';
+import { ChatApprovalCard } from '../components/ChatApprovalCard';
 import { Onboarding } from '../components/Onboarding';
 import { useToast } from '../components/ui/Toast';
 
@@ -57,6 +58,28 @@ import {
 import { askYankiSmart } from '../lib/assistant';
 import { detailInstruction } from '../lib/router';
 import { startListening, stopListening, cancelListening, isSpeechAvailable } from '../lib/speech';
+import { runAssistantTurnLive } from '../lib/agent';
+import { listJobs, isActiveState } from '../lib/jobs';
+import { stateLabel } from '../lib/agent-core';
+import { ActionContext, runAction, cancelJob } from '../lib/actions';
+import { createGrantStore } from '../lib/grants';
+import { getDriver } from '../lib/storage';
+import { getRecord } from '../lib/records';
+import {
+  pickSuggestionForChat,
+  markSuggestionShown,
+  respondToSuggestion,
+  scheduleReview,
+  Suggestion,
+} from '../lib/suggestions';
+import {
+  classifyVoiceReply,
+  getPendingApprovals,
+  resolveVoiceApproval,
+  spokenApprovalSummary,
+  spokenJobResult,
+  PendingApproval,
+} from '../lib/approval';
 import { speak, stopSpeaking, addTTSListener } from '../lib/tts';
 import {
   clearHistory,
@@ -137,6 +160,19 @@ const MODEL_LABEL: Record<string, string> = {
   code: 'Kod',
 };
 
+/**
+ * "kabul" / "gerek yok" / "sonra" kısa yanıtlarını ayırır.
+ * Uzun cümleler öneri yanıtı SAYILMAZ (belirsizlik yanlış işe bağlanmasın).
+ */
+function parseSuggestionReply(text: string): 'accept' | 'reject' | 'later' | null {
+  const t = text.trim().toLocaleLowerCase('tr-TR').replace(/[.!?]/g, '');
+  if (t.split(' ').length > 3) return null;
+  if (['kabul', 'kabul et', 'evet kabul', 'olsun'].includes(t)) return 'accept';
+  if (['gerek yok', 'istemem', 'hayır', 'olmaz', 'boşver'].includes(t)) return 'reject';
+  if (['sonra', 'daha sonra', 'şimdi değil', 'simdi degil'].includes(t)) return 'later';
+  return null;
+}
+
 export default function Home() {
   const toast = useToast();
   const [prefs, setPrefs] = useState<Prefs | null>(null);
@@ -204,6 +240,24 @@ export default function Home() {
    * "meşgul" görüp mesajı YENİDEN kuyruğa atar → döngü.
    */
   const drainingRef = useRef(false);
+
+  /**
+   * BEKLEYEN ONAY — sohbet/ses yolundan gelen.
+   * Yalnız BİR tane tutulur: "birden çok belirsiz onay istemini üst üste
+   * yığma" kuralı. Yeni onay gelirse önceki kapatılır.
+   */
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  /**
+   * Onay kartında "önce → sonra" göstermek için kayıt önbelleği.
+   * Yalnız onay anında ilgili kaydı tutar; tüm arşivi belleğe almıyoruz.
+   */
+  const recordsCacheRef = useRef<{ id: string; title: string; body: string }[]>([]);
+  /** TTS'in son okuduğu metin — yankı koruması için */
+  const lastSpokenRef = useRef<string>('');
+  /** Konuşmada sunulmayı bekleyen öneri (en fazla bir tane) */
+  const [chatSuggestion, setChatSuggestion] = useState<Suggestion | null>(null);
+  /** "Dur" ile kesilen işin bilgisi */
+  const [stoppedJobNote, setStoppedJobNote] = useState<string | null>(null);
   const lastRouteModelRef = useRef<string | undefined>(undefined);
   const lastResultRef = useRef<{ text: string; at: number } | null>(null);
   const speechTokenRef = useRef(0);
@@ -377,11 +431,20 @@ export default function Home() {
     setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
   }, []);
 
+  /**
+   * Sesli oturum takibi: yanıt okunduktan sonra kısa bir dinleme penceresi.
+   * SINIRSIZ DEĞİL: `voiceFollowUp` ayarı ve `FOLLOWUP_MS` sınırı.
+   */
+  const followUpRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const speakReply = useCallback(
     async (text: string) => {
       if (!prefs?.tts) return;
       const clean = toSpeech(text);
       if (!clean.trim()) return;
+      // YANKI KORUMASI: okuduğumuz metni kaydet. Mikrofon bunu duyarsa
+      // komut/onay SAYILMAZ (bkz. lib/ai-parse → isEcho).
+      lastSpokenRef.current = clean;
       const token = ++speechTokenRef.current;
       try {
         await speak(clean, {
@@ -497,6 +560,228 @@ export default function Home() {
         }
       }
 
+      /* ------------------------------------------------------------------
+       * SESLİ ONAY / RET yakalama
+       *
+       * Kullanıcı "evet" dediğinde bu bir sohbet mesajı DEĞİL, bekleyen işe
+       * verilmiş bir taahhüttür. classifyVoiceReply yalnız KISA ifadeleri
+       * onay sayar; "evet ama şunu da ekle" yeni istektir.
+       * ---------------------------------------------------------------- */
+      /* ------------------------------------------------------------------
+       * ÖNERİ YANITI: kabul / gerek yok / sonra
+       *
+       * "Anlam değişikliği yine onaylı aksiyon yolundan geçsin" kuralı:
+       * "kabul" burada YAZMA YAPMAZ; yalnız öneriyi işaretler ve gerekli
+       * değişiklik varsa onay kartına düşer.
+       * ---------------------------------------------------------------- */
+      const sugReply = parseSuggestionReply(text);
+      if (sugReply && chatSuggestion) {
+        const d = await getDriver();
+        if (d) {
+          await respondToSuggestion(d, chatSuggestion.id, sugReply);
+          const label =
+            sugReply === 'accept'
+              ? 'Not aldım, kabul ettim.'
+              : sugReply === 'reject'
+              ? 'Tamam, bir daha önermem.'
+              : 'Sonra bakarım.';
+          pushMessage({
+            id: uid('a-'),
+            role: 'assistant',
+            content: `${label}`,
+            timestamp: Date.now(),
+            routeLabel: 'Öneri',
+          });
+          setChatSuggestion(null);
+          setInput('');
+          await speakReply(label).catch(() => {});
+          return;
+        }
+      }
+
+      const voiceIntent = classifyVoiceReply(text);
+      if (voiceIntent === 'approve' || voiceIntent === 'reject') {
+        const d = await getDriver();
+        if (d) {
+          const decision = await resolveVoiceApproval(d, voiceIntent, {
+            heard: text,
+            lastSpoken: lastSpokenRef.current,
+          });
+          if (decision.outcome !== 'none') {
+            setInput('');
+            if (decision.outcome === 'ready' && decision.jobId) {
+              // Onaylı işi mevcut kontrollü yoldan uygula.
+              const pending = pendingApproval;
+              if (pending && pending.job.id === decision.jobId) {
+                let params: any = null;
+                try {
+                  params = pending.job.params ? JSON.parse(pending.job.params) : null;
+                } catch {
+                  params = null;
+                }
+                if (params) {
+                  const ctx: ActionContext = {
+                    db: d,
+                    source: 'manual',
+                    hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
+                  };
+                  const applied = await runAction(ctx, {
+                    actionId: pending.job.kind,
+                    params,
+                    source: 'manual',
+                    approvedJobId: pending.job.id,
+                  });
+                  const job = applied.job ?? pending.job;
+                  const msg = applied.ok
+                    ? spokenJobResult(job, {
+                        title: params.title,
+                        version: applied.outcome?.newVersion,
+                      })
+                    : applied.reason || spokenJobResult(job);
+                  pushMessage({
+                    id: uid('a-'),
+                    role: 'assistant',
+                    content: msg,
+                    timestamp: Date.now(),
+                    routeLabel: 'Kayıt onayı',
+                  });
+                  setPendingApproval(null);
+                  hapticSuccess();
+                  speakReply(msg).catch(() => {});
+                }
+              } else {
+                // pendingApproval state'i düşmüşse yine de doğru işe bağla.
+                const all = await getPendingApprovals(d);
+                const target = all.find((x) => x.job.id === decision.jobId);
+                if (target) setPendingApproval(target);
+              }
+            } else {
+              // belirsiz / bayat / iptal
+              pushMessage({
+                id: uid('a-'),
+                role: 'assistant',
+                content: decision.reply,
+                timestamp: Date.now(),
+                routeLabel: 'Onay',
+              });
+              if (decision.outcome === 'rejected' || decision.outcome === 'stale') {
+                setPendingApproval(null);
+              }
+              speakReply(decision.reply).catch(() => {});
+            }
+            return;
+          }
+        }
+      }
+
+      /* ------------------------------------------------------------------
+       * KONTROLLÜ ARAÇ YOLU
+       *
+       * Yalnız "kayıt/not/liste" gibi sinyaller varsa denenir (ucuz ön
+       * sınıflandırıcı). Model JSON vermezse aşağıdaki normal sohbet yoluna
+       * düşer — kullanıcı farkı hissetmez.
+       * ---------------------------------------------------------------- */
+      if (online) {
+        const d = await getDriver();
+        if (d) {
+          busyRef.current = true;
+          setMode('thinking');
+          try {
+            const ctx: ActionContext = {
+              db: d,
+              source: 'ai',
+              hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
+            };
+            const turn = await runAssistantTurnLive(d, ctx, { text });
+            if (turn.used) {
+              setInput('');
+              pushMessage({
+                id: uid('u-'),
+                role: 'user',
+                content: text,
+                timestamp: Date.now(),
+              });
+
+              if (turn.needsApproval && turn.job) {
+                // Onay kartı: hangi kayıt + ne değişecek + hangi sürüm
+                const all = await getPendingApprovals(d);
+                const p = all.find((x) => x.job.id === turn.job!.id);
+                if (p) {
+                  // Kartta diff gösterebilmek için hedef kaydı belleğe al
+                  if (p.recordId) {
+                    try {
+                      const rec = await getRecord(d, p.recordId);
+                      recordsCacheRef.current = rec
+                        ? [{ id: rec.id, title: rec.title, body: rec.body }]
+                        : [];
+                    } catch {
+                      recordsCacheRef.current = [];
+                    }
+                  } else {
+                    recordsCacheRef.current = [];
+                  }
+                  setPendingApproval(p);
+                  const spoken = spokenApprovalSummary(p);
+                  pushMessage({
+                    id: uid('a-'),
+                    role: 'assistant',
+                    content: `${turn.preview ?? turn.text}\n\n_Onayını bekliyorum._`,
+                    timestamp: Date.now(),
+                    routeLabel: 'Onay bekliyor',
+                  });
+                  setMode('idle');
+                  await speakReply(spoken).catch(() => {});
+                  lastSpokenRef.current = spoken;
+                  return;
+                }
+              }
+
+              pushMessage({
+                id: uid('a-'),
+                role: 'assistant',
+                content: turn.text,
+                timestamp: Date.now(),
+                routeLabel: 'Kayıtlar',
+              });
+              setMode('idle');
+              hapticSuccess();
+              await speakReply(turn.text).catch(() => {});
+              lastSpokenRef.current = turn.text;
+
+              // Değişiklik olduysa öneri incelemesini TETİKLE (debounce'lu).
+              const rid = (turn.result?.outcome as any)?.recordId;
+              if (rid && turn.result?.ok) {
+                scheduleReview(d, rid, {
+                  onDone: () => {
+                    pickSuggestionForChat(d)
+                      .then((sug) => setChatSuggestion(sug))
+                      .catch(() => {});
+                  },
+                });
+              }
+              return;
+            }
+          } catch {
+            // Araç yolu çöktüyse sohbet yoluna düş — kullanıcıyı kilitlemeyiz.
+          } finally {
+            busyRef.current = false;
+            setMode('idle');
+          }
+        }
+      }
+
+      /* ------------------------------------------------------------------
+       * ÖNERİ SUNUMU (sonraki konuşmada, TEK öneri, kısa)
+       *
+       * Kural: oturum kapalıyken sesli bölme yok. Öneri yalnız kullanıcı
+       * bir şey söylediğinde, kısa bir ara cümle olarak sunulur.
+       * Üst üste yığılmaz: `chatSuggestion` en fazla bir tane tutar.
+       * ---------------------------------------------------------------- */
+      if (chatSuggestion && !/^(kabul|gerek yok|sonra|evet|hayır)/i.test(text)) {
+        // Kullanıcı öneriye doğrudan yanıt vermedi; konuşmaya devam ediyor.
+        // Öneriyi araya sıkıştırmayalım — bir sonraki uygun ana bırakalım.
+      }
+
       // --- LLM yanıtı ---
       busyRef.current = true;
       hapticTap();
@@ -561,7 +846,26 @@ export default function Home() {
           })
           .catch(() => {});
         if (telegramOk) sendTelegramMessage(`${text}\n\n→ ${res.text.slice(0, 900)}`).catch(() => {});
-        speakReply(res.text).catch(() => {});
+        await speakReply(res.text).catch(() => {});
+
+        /* ÖNERİ: yanıttan SONRA, kısa ve tek. Kullanıcı yanıt verirse
+         * (kabul / gerek yok / sonra) `handleSuggestionReply` işler. */
+        if (chatSuggestion) {
+          const sug = chatSuggestion;
+          getDriver()
+            .then((db) => (db ? markSuggestionShown(db, sug.id) : undefined))
+            .catch(() => {});
+          const line = `Bu arada: ${sug.title}. ${sug.body} — kabul edeyim mi? (kabul / gerek yok / sonra)`;
+          pushMessage({
+            id: uid('s-'),
+            role: 'assistant',
+            content: line,
+            timestamp: Date.now(),
+            routeLabel: 'Öneri',
+          });
+          await speakReply(line).catch(() => {});
+          setChatSuggestion(null);
+        }
       } catch (e: any) {
         const msg = e?.message || 'Bilinmeyen hata';
         replaceMessage(assistantId, {
@@ -624,14 +928,166 @@ export default function Home() {
     };
   }, [drainTick, drainQueue]);
 
-  /** Kuyruğu temizle ("dur/vazgeç" davranışı). */
-  const clearQueue = useCallback(() => {
-    if (!queueRef.current.length) return;
+  /**
+   * stopSpeakingNow, clearQueue'dan SONRA tanımlı; ref ile köprülüyoruz.
+   * (Tanım sırasını bozmak 1200 satırlık dosyada riskli.)
+   */
+  const stopSpeakingRef = useRef<() => Promise<void>>(async () => {});
+
+  /**
+   * "Dur / vazgeç" — KULLANICI DAVRANIŞI
+   *
+   * ÖNEMLİ: bu düğme artık yalnız "sıradaki mesajı sil" değil. Üç şey yapar:
+   *  1. Sırayı temizler (bekleyen istekler gönderilmez)
+   *  2. Çalışan sesi keser
+   *  3. Çalışan bir iş varsa kullanıcıya NE OLDUĞUNU söyler — sessizce
+   *     "durdum" demek, işin yarıda kalıp kalmadığını gizler.
+   */
+  const clearQueue = useCallback(async () => {
     const n = queueRef.current.length;
     queueRef.current = [];
     setQueued([]);
-    toast(`${n} bekleyen istek iptal edildi`, 'info');
+
+    // Çalışan sesi kes
+    try {
+      await stopSpeakingRef.current();
+    } catch {}
+
+    // Çalışan iş durumu
+    let note = '';
+    try {
+      const d = await getDriver();
+      if (d) {
+        const active = (await listJobs(d, { limit: 5 })).filter((j) =>
+          isActiveState(j.state)
+        );
+        if (active.length) {
+          const j = active[0];
+          note =
+            ` "${j.kind}" işi devam ediyor (${stateLabel(j.state)}). ` +
+            'Sonucu Kayıtlar → SON İŞLER bölümünde göreceksin.';
+        }
+      }
+    } catch {}
+
+    if (n || note) {
+      toast(`${n} bekleyen istek iptal edildi.${note}`, 'info');
+    } else {
+      toast('Durduruldu', 'info');
+    }
   }, [toast]);
+
+  /* ------------------------------------------- onay kartı yardımcıları --- */
+
+  /** Onay bekleyen işin hedef kaydının başlığı (kart ve sesli özet için). */
+  const pendingRecordTitle = useMemo(() => {
+    const rid = pendingApproval?.recordId;
+    if (!rid) return null;
+    const idx = recordsCacheRef.current.find((r) => r.id === rid);
+    return idx?.title ?? null;
+  }, [pendingApproval]);
+
+  /** Onaylanacak değişikliklerin diff satırları. */
+  const pendingChanges = useMemo(() => {
+    const p = pendingApproval;
+    if (!p) return undefined;
+    const rid = p.recordId;
+    const rec = rid ? recordsCacheRef.current.find((r) => r.id === rid) : null;
+    if (!rec) return undefined;
+    let params: any = null;
+    try {
+      params = p.job.params ? JSON.parse(p.job.params) : null;
+    } catch {
+      return undefined;
+    }
+    if (!params) return undefined;
+    const out: { field: string; before: string; after: string }[] = [];
+    if (params.title !== undefined && params.title !== rec.title) {
+      out.push({ field: 'başlık', before: rec.title, after: params.title });
+    }
+    if (params.body !== undefined && params.body !== rec.body) {
+      out.push({ field: 'içerik', before: rec.body, after: params.body });
+    }
+    return out.length ? out : undefined;
+  }, [pendingApproval]);
+
+  /** Kart üzerinden onay: mevcut kontrollü yoldan uygula. */
+  const approveFromCard = useCallback(async () => {
+    const p = pendingApproval;
+    if (!p) return;
+    let params: any = null;
+    try {
+      params = p.job.params ? JSON.parse(p.job.params) : null;
+    } catch {
+      params = null;
+    }
+    if (!params) {
+      toast('Onaylanan işin parametreleri okunamadı', 'error');
+      return;
+    }
+    const d = await getDriver();
+    if (!d) {
+      toast('Veritabanı açılamadı', 'error');
+      return;
+    }
+    busyRef.current = true;
+    try {
+      const ctx: ActionContext = {
+        db: d,
+        source: 'manual',
+        hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
+      };
+      const applied = await runAction(ctx, {
+        actionId: p.job.kind,
+        params,
+        source: 'manual',
+        approvedJobId: p.job.id,
+      });
+      const job = applied.job ?? p.job;
+      const msg = applied.ok
+        ? spokenJobResult(job, { title: params.title, version: applied.outcome?.newVersion })
+        : applied.reason || spokenJobResult(job);
+      pushMessage({
+        id: uid('a-'),
+        role: 'assistant',
+        content: msg,
+        timestamp: Date.now(),
+        routeLabel: 'Onay sonucu',
+      });
+      setPendingApproval(null);
+      if (applied.ok) hapticSuccess();
+      else toast(msg, 'error');
+      await speakReply(msg).catch(() => {});
+
+      // Yazma başarılıysa öneri incelemesini tetikle.
+      const rid = applied.outcome?.recordId;
+      if (applied.ok && rid) {
+        scheduleReview(d, rid, {
+          onDone: () => {
+            pickSuggestionForChat(d)
+              .then((sug) => setChatSuggestion(sug))
+              .catch(() => {});
+          },
+        });
+      }
+    } finally {
+      busyRef.current = false;
+    }
+  }, [pendingApproval, pushMessage, speakReply, toast]);
+
+  /** Kart üzerinden vazgeç: işi iptal et, DB'de hiçbir değişiklik yok. */
+  const cancelFromCard = useCallback(async () => {
+    const p = pendingApproval;
+    if (!p) return;
+    const d = await getDriver();
+    if (d) {
+      try {
+        await cancelJob(d, p.job.id);
+      } catch {}
+    }
+    setPendingApproval(null);
+    toast('Vazgeçildi — değişiklik yapılmadı', 'info');
+  }, [pendingApproval, toast]);
 
   const setPartialRef = (v: string) => {
     partialRef.current = v;
@@ -772,6 +1228,9 @@ export default function Home() {
     await stopSpeaking();
     setMode('idle');
   }, []);
+  useEffect(() => {
+    stopSpeakingRef.current = stopSpeakingNow;
+  }, [stopSpeakingNow]);
 
   /* ------------------------------------------------------------- gözlemci --- */
   const createWatchFromText = useCallback(
@@ -1119,6 +1578,19 @@ export default function Home() {
             onSuggestion={(t) => send(t)}
             queued={queued}
             onClearQueue={clearQueue}
+            approvalCard={
+              pendingApproval ? (
+                <ChatApprovalCard
+                  pending={pendingApproval}
+                  recordTitle={pendingRecordTitle ?? undefined}
+                  changes={pendingChanges}
+                  busy={busyRef.current}
+                  onApprove={() => approveFromCard()}
+                  onCancel={() => cancelFromCard()}
+                  voiceLine={spokenApprovalSummary(pendingApproval, pendingRecordTitle ?? undefined)}
+                />
+              ) : null
+            }
           />
         ) : screen === 'records' ? (
           <RecordsScreen

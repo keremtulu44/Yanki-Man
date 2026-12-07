@@ -49,6 +49,7 @@ export function ChatScreen({
   onSuggestion,
   queued,
   onClearQueue,
+  approvalCard,
 }: {
   messages: Message[];
   mode: AppMode;
@@ -67,6 +68,8 @@ export function ChatScreen({
   /** İş sürerken sıraya alınmış mesajlar — görünür kalmalı */
   queued?: string[];
   onClearQueue?: () => void;
+  /** Sohbet içi onay kartı (AI önerisi onay bekliyorsa) */
+  approvalCard?: React.ReactNode;
 }) {
   const listRef = useRef<FlatList<Message>>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -209,6 +212,9 @@ export function ChatScreen({
           }
         />
       )}
+
+      {/* Onay kartı Composer'ın ÜSTÜNDE durur: klavye açıkken de görünür */}
+      {approvalCard}
 
       <Composer
         value={input}

@@ -9,8 +9,25 @@
  *
  * Fark: node:sqlite senkron; bu adaptör Promise döner (sözleşme aynı kalsın).
  */
-import { DatabaseSync } from 'node:sqlite';
 import { SqlDriver, SqlRow } from '../../lib/db/driver';
+
+/**
+ * node:sqlite yalnız Node >= 22.5'te var. Daha eski sürümde hata mesajı
+ * "Cannot find module" olur ve sebebi anlaşılmaz — burada AÇIK söylüyoruz.
+ */
+function loadSqlite(): typeof import('node:sqlite') {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < 22 || (major === 22 && minor < 5)) {
+    throw new Error(
+      `Bu testler Node >= 22.5 gerektirir (node:sqlite). ` +
+        `Mevcut: v${process.versions.node}. CI'da node-version '22' kullanın.`
+    );
+  }
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  return require('node:sqlite') as typeof import('node:sqlite');
+}
+
+const { DatabaseSync } = loadSqlite();
 
 export function createNodeDriver(file = ':memory:'): SqlDriver & { close: () => void } {
   const db = new DatabaseSync(file);

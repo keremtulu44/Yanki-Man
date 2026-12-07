@@ -77,7 +77,20 @@ async function executeActions(routine:Routine):Promise<string[]>{
   return logs;
 }
 
+/**
+ * Yeniden giriş kilidi.
+ *
+ * RİSK: rutin değerlendirmesi 60 sn'de bir zamanlayıcıyla çalışıyor. Bir
+ * değerlendirme uzun sürerse (birden çok rutin + yavaş API) SONRAKİ tur
+ * iç içe başlar; `shouldRunRoutine` aynı rutini iki kez "vakti geldi" görür
+ * → AYNI rutin iki kez çalışır (çift not, çift bildirim). Kilit bunu keser.
+ */
+let evaluating=false;
+
 export async function evaluateRoutines():Promise<Routine[]>{
+  if(evaluating) return [];
+  evaluating=true;
+  try {
   const routines=await getRoutines(true);
   const now=Date.now();
   const triggered:Routine[]=[];
@@ -91,6 +104,7 @@ export async function evaluateRoutines():Promise<Routine[]>{
     }
   }
   return triggered;
+  } finally { evaluating=false; }
 }
 
 export async function runRoutineNow(id:string):Promise<string[]>{

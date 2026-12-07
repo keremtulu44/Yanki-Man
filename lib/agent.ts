@@ -10,6 +10,7 @@
  * sohbet aksiyonu mantığı GERÇEK SQLite üzerinde test edilebilir hale geldi.
  */
 import { chatWithYanki, isApiReady } from './apiwrapper';
+import { createResearchJob } from './research';
 import { SqlDriver } from './db/driver';
 import { ActionContext } from './actions';
 import {
@@ -33,6 +34,11 @@ export function appAgentContext(db: SqlDriver, action: ActionContext): AgentCont
     db,
     action,
     apiReady: isApiReady(),
+    // Araştırma köprüsü: mevcut araştırma altyapısını (kalıcı iş dahil) kullanır.
+    research: async (query: string) => {
+      const job = await createResearchJob(query);
+      return `Araştırmayı başlattım: "${job.query}". Sonuç hazır olunca Araştır sayfasında göreceksin.`;
+    },
     chat: (messages, opts) =>
       chatWithYanki(
         messages.map((m) => ({ role: m.role, content: m.content })),

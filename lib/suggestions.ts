@@ -492,7 +492,13 @@ export async function respondToSuggestion(
 export function scheduleReview(
   d: SqlDriver,
   recordId: string,
-  opts: { delayMs?: number; onDone?: (o: ReviewOutcome) => void } = {}
+  opts: {
+    delayMs?: number;
+    onDone?: (o: ReviewOutcome) => void;
+    /** Model çağrısı. VERİLMEZSE inceleme yapılmaz (sessiz atlama değil,
+     *  'no_api' olarak raporlanır). Uygulama bunu `chatWithYanki`'ye bağlar. */
+    chat?: ReviewOptions['chat'];
+  } = {}
 ): void {
   const delay = opts.delayMs ?? REVIEW_DEBOUNCE_MS;
   const key = recordId;
@@ -500,11 +506,32 @@ export function scheduleReview(
   if (prev) clearTimeout(prev);
   const t = setTimeout(() => {
     pending.delete(key);
-    reviewRecord(d, recordId)
+    reviewRecord(d, recordId, { chat: opts.chat })
       .then((o) => opts.onDone?.(o))
       .catch(() => opts.onDone?.({ created: 0, skipped: 'error' }));
   }, delay);
   pending.set(key, t);
+}
+
+/**
+ * Uygulama için hazır köprü: `scheduleReview`'a gerçek model çağrısını
+ * bağlar. `apiwrapper` burada import EDİLMİYOR — çağıran enjekte eder,
+ * böylece bu modül mobil bağımsız kalır (test edilebilirlik).
+ */
+export function makeReviewChat(
+  chat: (
+    messages: { role: 'system' | 'user'; content: string }[],
+    opts: { model: string; max_tokens: number; temperature: number; tag: string }
+  ) => Promise<string>
+): NonNullable<ReviewOptions['chat']> {
+  return (system, user, maxTokens) =>
+    chat(
+      [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      { model: 'fast', max_tokens: maxTokens, temperature: 0.2, tag: 'suggestion' }
+    );
 }
 
 /** Testte/beklemeden çalıştırmak için: bekleyen tüm zamanlayıcıları iptal eder. */

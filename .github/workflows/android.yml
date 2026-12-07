@@ -48,6 +48,18 @@ jobs:
       - name: Asistan katmanı (aksiyon, onay, backlog, öneri)
         run: npm run test:agent
 
+      # Sesli oturum durum makinesi: sınırlı takip penceresi, zamanlayıcı sızıntısı yok
+      - name: Sesli oturum (takip penceresi, sızıntı)
+        run: npm run test:voice
+
+      # Zamanlayıcı sızıntısı ve rutin/tarama çift çalışma kilitleri
+      - name: Zamanlayıcı güvenliği (sızıntı, çift çalışma)
+        run: npm run test:timers
+
+      # Web/not içeriğinden gelen metin talimat sanılmasın (prompt injection)
+      - name: Güvenilmeyen içerik (prompt injection)
+        run: npm run test:untrusted
+
       # Ekranın KENDİ çağrı sırası: oluştur→önizle→onayla→uygula→doğrula→geri al
       - name: Kayıt akışı uçtan uca (UI yolu)
         run: npm run test:ui

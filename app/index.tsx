@@ -59,8 +59,10 @@ import { askYankiSmart } from '../lib/assistant';
 import { detailInstruction } from '../lib/router';
 import { startListening, stopListening, cancelListening, isSpeechAvailable } from '../lib/speech';
 import { runAssistantTurnLive } from '../lib/agent';
-import { listJobs, isActiveState } from '../lib/jobs';
+import { listJobs, isActiveState, reconcileInterruptedJobs } from '../lib/jobs';
 import { stateLabel } from '../lib/agent-core';
+import { watchHeadphoneUnplug } from '../lib/media-diag';
+import { createVoiceSession, clampFollowUp } from '../lib/voice-session';
 import { ActionContext, runAction, cancelJob } from '../lib/actions';
 import { createGrantStore } from '../lib/grants';
 import { getDriver } from '../lib/storage';
@@ -70,6 +72,7 @@ import {
   markSuggestionShown,
   respondToSuggestion,
   scheduleReview,
+  makeReviewChat,
   Suggestion,
 } from '../lib/suggestions';
 import {
@@ -100,6 +103,7 @@ import {
   saveChatMessage,
   saveRoutine,
   saveWatchItem,
+  dbState,
 } from '../lib/storage';
 import {
   createReminderFromNaturalLanguage,
@@ -252,6 +256,16 @@ export default function Home() {
    * Yalnız onay anında ilgili kaydı tutar; tüm arşivi belleğe almıyoruz.
    */
   const recordsCacheRef = useRef<{ id: string; title: string; body: string }[]>([]);
+  /**
+   * SESLİ ÇALIŞMA OTURUMU (lib/voice-session.ts)
+   *
+   * Sınırlı takip penceresi yönetir. Sürekli kayıt YOK: pencere dolunca
+   * mikrofon kapanır ve oturum biter. Oturum nesnesi ref'te tutulur çünkü
+   * send/speakReply callback'leri onu görmeli ama yeniden kurulmamalı.
+   */
+  const voiceSessionRef = useRef<ReturnType<typeof createVoiceSession> | null>(null);
+  const voiceOpenRef = useRef(false);
+  const [followUpActive, setFollowUpActive] = useState(false);
   /** TTS'in son okuduğu metin — yankı koruması için */
   const lastSpokenRef = useRef<string>('');
   /** Konuşmada sunulmayı bekleyen öneri (en fazla bir tane) */
@@ -265,6 +279,10 @@ export default function Home() {
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  useEffect(() => {
+    voiceOpenRef.current = voiceOpen;
+  }, [voiceOpen]);
 
   /* ------------------------------------------------------------ yükleme --- */
   const loadHistory = useCallback(async () => {
@@ -350,6 +368,70 @@ export default function Home() {
     // Bildirim izni artık ilk açılışta (Onboarding) ve hatırlatıcı kurulunca isteniyor.
     // Burada kibarca sadece kanalları hazırlıyoruz (izin istemeden).
     ensureDefaultRoutines().then(loadObserver).catch(() => {});
+
+    /*
+     * ÇÖKME SONRASI UZLAŞTIRMA — açılışta, Kayıtlar ekranına bakılmadan.
+     *
+     * Neden burada: bu çağrı önceden YALNIZ RecordsScreen açılınca yapılıyordu.
+     * Kullanıcı uygulamayı açıp doğrudan sohbetten devam ederse, çökme
+     * sırasında `running` kalan iş sonsuza kadar "çalışıyor" görünürdü ve
+     * "ne yapıyorsun?" cevabı yanlış olurdu. `reconcileInterruptedJobs`
+     * `running`/`verifying` işleri `uncertain` yapar (otomatik tekrar YOK),
+     * `draft`/`awaiting_approval` işleri güvenle iptal eder.
+     */
+    (async () => {
+      try {
+        const d = await getDriver();
+        if (!d || !mounted) return;
+        const { reconciled } = await reconcileInterruptedJobs(d);
+        if (!mounted || !reconciled.length) return;
+        const uncertain = reconciled.filter((j) => j.state === 'uncertain').length;
+        const lines = reconciled.slice(0, 3).map((j: any) => `• ${j.kind} — ${j.state === 'uncertain' ? 'sonucu doğrulanamadı' : 'iptal (başlamamıştı)'}`);
+        const more = reconciled.length > 3 ? `\n… +${reconciled.length - 3} iş` : '';
+        pushMessage({
+          id: uid('rec-'),
+          role: 'assistant',
+          content:
+            `Uygulama kapalıyken ${reconciled.length} iş yarım kaldı:\n${lines.join('\n')}${more}` +
+            (uncertain
+              ? '\n\nSonucu doğrulanamayan işler OTOMATİK TEKRAR DENENMEDİ — kayıtları kontrol etmen gerekebilir.'
+              : '\n\nHiçbiri başlamamıştı, veri değişmedi.'),
+          timestamp: Date.now(),
+          routeLabel: 'Kurtarma',
+        });
+      } catch {
+        /* uzlaştırma başarısız olsa da uygulama açılır */
+      }
+    })();
+
+    /*
+     * ŞEMA UYUMSUZLUĞU — kullanıcıya AÇIKÇA söyle.
+     *
+     * Daha yeni bir veritabanı (eski APK'ya dönüş) durumunda artık yazma
+     * yapılmıyor (bkz. lib/storage → getDriver). Bunu sessizce yutmak,
+     * kullanıcının "kayıtlarım kayboldu" sanmasına yol açar. Nedeni ve
+     * yapılması gereken burada söyleniyor.
+     */
+    (async () => {
+      try {
+        await getDriver();
+        if (!mounted) return;
+        if (!dbState.compatible && dbState.reason) {
+          pushMessage({
+            id: uid('db-'),
+            role: 'assistant',
+            content:
+              'Veritabanı bu uygulama sürümünden DAHA YENİ olduğu için korumaya aldım.\n' +
+              dbState.reason +
+              '\n\nVeriyi bozmamak için yazma yapmıyorum. Uygulamanın yeni sürümünü kurman (veya Play Store güncellemesini geri almaman) gerekir. Okuma da kısıtlı olabilir.',
+            timestamp: Date.now(),
+            routeLabel: 'Veri',
+          });
+        }
+      } catch {
+        /* DB açılamadıysa aşağıdaki mevcut yol zaten bilgi veriyor */
+      }
+    })();
 
     const unsubNotif = subscribeNotifications(setNotifications);
     const unsubResearch = subscribeResearch(setResearchJobs);
@@ -460,7 +542,21 @@ export default function Home() {
       } catch (e: any) {
         toast(e?.message || 'Ses okunamadı', 'error');
       }
-      if (token === speechTokenRef.current) setMode('idle');
+      if (token === speechTokenRef.current) {
+        setMode('idle');
+        /*
+         * TAKİP PENCERESİ — yalnız sesli oturum açıksa.
+         * Kullanıcı yazarken (voiceOpen=false) mikrofon KENDİLİĞİNDEN açılmaz;
+         * bu, "oturum kapalıyken kendiliğinden sesli bölme yok" kuralıdır.
+         */
+        if (voiceOpenRef.current) {
+          const sess = voiceSessionRef.current;
+          if (sess) {
+            sess.speaking();
+            sess.replyFinished();
+          }
+        }
+      }
     },
     [prefs?.tts, prefs?.rate, prefs?.pitch, prefs?.voiceId, prefs?.naturalVoice, toast]
   );
@@ -514,6 +610,67 @@ export default function Home() {
         }
         return;
       }
+      /* --- İŞ YÖNETİMİ: "ne yapıyorsun", "iptal et", "sonuç ne oldu" --- */
+      if (
+        /^(ne yap[ıi]yorsun|ne yap[ıi]yosun|neler oluyor|i[şs]ler ne durumda)/i.test(lower) ||
+        /(i[şs]i|[şs]unu|bunu).*(iptal et|durdur)/i.test(lower)
+      ) {
+        const d = await getDriver();
+        if (!d) {
+          toast('Veritabanı açılamadı', 'error');
+          return;
+        }
+        const wantsCancel = /(iptal et|durdur)/i.test(lower);
+        const jobs = await listJobs(d, { limit: 10 });
+        const active = jobs.filter((j) => isActiveState(j.state));
+
+        if (wantsCancel) {
+          if (!active.length) {
+            // Aktif iş yok: sıradaki mesajları temizle
+            const label = 'Şu an çalışan bir işim yok. Sırada bekleyen istekleri temizledim.';
+            queueRef.current = [];
+            setQueued([]);
+            pushMessage({ id: uid('a-'), role: 'assistant', content: label, timestamp: Date.now(), routeLabel: 'İş yönetimi' });
+            speakReply(label).catch(() => {});
+            return;
+          }
+          // Onay bekleyenleri iptal et; çalışanları "durdurulamaz" diye bildir.
+          const pendingJobs = active.filter((j) => j.state === 'awaiting_approval');
+          const running = active.filter((j) => j.state !== 'awaiting_approval');
+          for (const j of pendingJobs) {
+            try {
+              await cancelJob(d, j.id);
+            } catch {}
+          }
+          const parts: string[] = [];
+          if (pendingJobs.length) parts.push(`${pendingJobs.length} bekleyen işi iptal ettim`);
+          if (running.length) {
+            parts.push(
+              `${running.length} iş çalışıyor (${running.map((r) => stateLabel(r.state)).join(', ')}) — bu noktada durdurmak yarım yazma riski taşıdığı için durdurmadım`
+            );
+          }
+          const label = parts.join('. ') + '.';
+          pushMessage({ id: uid('a-'), role: 'assistant', content: label, timestamp: Date.now(), routeLabel: 'İş yönetimi' });
+          setPendingApproval(null);
+          speakReply(label).catch(() => {});
+          return;
+        }
+
+        // "Ne yapıyorsun / sonuç ne oldu"
+        const recent = jobs.slice(0, 5);
+        let label: string;
+        if (!recent.length) {
+          label = 'Henüz bir işim yok.';
+        } else {
+          const lines = recent.map((j) => `• ${j.kind} — ${stateLabel(j.state)}${j.error ? ` (${j.error})` : ''}`);
+          label = `Son işlerim:\n${lines.join('\n')}`;
+          if (!active.length) label += '\nŞu an çalışan bir iş yok.';
+        }
+        pushMessage({ id: uid('a-'), role: 'assistant', content: label, timestamp: Date.now(), routeLabel: 'İş yönetimi' });
+        speakReply(label.split('\n')[0]).catch(() => {});
+        return;
+      }
+
       if (lower.includes('rutin') && (lower.includes('ekle') || lower.includes('oluştur') || lower.includes('olustur'))) {
         setInput('');
         setScreen('observer');
@@ -752,6 +909,15 @@ export default function Home() {
               const rid = (turn.result?.outcome as any)?.recordId;
               if (rid && turn.result?.ok) {
                 scheduleReview(d, rid, {
+                  // Model çağrısını BAĞLA — yoksa inceleme hiç yapılmaz.
+                  chat: makeReviewChat((messages, o) =>
+                    chatWithYanki(messages, {
+                      model: o.model,
+                      max_tokens: o.max_tokens,
+                      temperature: o.temperature,
+                      tag: o.tag,
+                    })
+                  ),
                   onDone: () => {
                     pickSuggestionForChat(d)
                       .then((sug) => setChatSuggestion(sug))
@@ -1063,6 +1229,14 @@ export default function Home() {
       const rid = applied.outcome?.recordId;
       if (applied.ok && rid) {
         scheduleReview(d, rid, {
+          chat: makeReviewChat((messages, o) =>
+            chatWithYanki(messages, {
+              model: o.model,
+              max_tokens: o.max_tokens,
+              temperature: o.temperature,
+              tag: o.tag,
+            })
+          ),
           onDone: () => {
             pickSuggestionForChat(d)
               .then((sug) => setChatSuggestion(sug))
@@ -1179,10 +1353,18 @@ export default function Home() {
     setPartialRef('');
     setMode('listening');
     setVoiceOpen(true);
+    {
+      const sess = ensureVoiceSession();
+      sess.startListening();
+    }
     try {
       await startListening(
         {
-          onStart: () => setMode('listening'),
+          onStart: () => {
+            setMode('listening');
+            // Dinleme GERÇEKTEN hazır → kısa başlangıç geri bildirimi.
+            voiceSessionRef.current?.listeningReady();
+          },
           onPartial: (t) => setPartialRef(t),
           onResult: (t) => {
             if (lastResultRef.current && lastResultRef.current.text === t && Date.now() - lastResultRef.current.at < 2500) {
@@ -1217,6 +1399,51 @@ export default function Home() {
     }
   }, [online, send, toast]);
 
+  /**
+   * Sesli oturumu hazırlar. `startVoice` içinde çağrılır.
+   * Takip penceresi dolunca mikrofonu KAPATIR ve oturumu bitirir —
+   * sürekli dinleme yok.
+   */
+  const ensureVoiceSession = useCallback(() => {
+    /*
+     * HATA DÜZELTMESİ — bitmiş oturum yeniden kullanılamaz.
+     *
+     * `createVoiceSession` tek kullanımlık bir tur zinciridir: `cancel()`
+     * veya pencere dolmasıyla `ended` durumuna geçer. Eskiden burada
+     * yalnız "ref doluysa onu döndür" vardı; sonuçta İKİNCİ sesli turda
+     * `listeningReady()` → `phase !== 'listening'` → sessizce dönüyor,
+     * başlangıç geri bildirimi ve takip penceresi hiç çalışmıyordu.
+     * Artık `ended` ise yenisi kurulur.
+     */
+    const cur = voiceSessionRef.current;
+    if (cur && cur.getState().phase !== 'ended') return cur;
+    const session = createVoiceSession(
+      {
+        followUpMs: clampFollowUp(prefs?.voiceFollowUpMs ?? 5000),
+        micDuringSpeech: false,
+      },
+      {
+        onListeningReady: () => {
+          // Kısa başlangıç: cihazda bip yerine haptik + mod değişimi.
+          hapticTap();
+          setMode('listening');
+        },
+        onFollowUpOpen: () => setFollowUpActive(true),
+        onFollowUpClose: () => {
+          setFollowUpActive(false);
+          cancelListening().catch(() => {});
+        },
+        onEnded: () => {
+          setFollowUpActive(false);
+          setVoiceOpen(false);
+          setMode('idle');
+        },
+      }
+    );
+    voiceSessionRef.current = session;
+    return session;
+  }, [prefs?.voiceFollowUpMs]);
+
   const stopVoice = useCallback(async () => {
     await cancelListening();
     setMode('idle');
@@ -1231,6 +1458,27 @@ export default function Home() {
   useEffect(() => {
     stopSpeakingRef.current = stopSpeakingNow;
   }, [stopSpeakingNow]);
+
+  /**
+   * GİZLİLİK BEKÇİSİ — kulaklık/Bluetooth ayrılınca konuşmayı kes.
+   *
+   * Neden: özel bir yanıt kulaklıkta okunurken kulaklık çıkarsa ses
+   * hoparlörden devam ederdi. Android'in `ACTION_AUDIO_BECOMING_NOISY`
+   * yayını bunun için var; native alıcı olayı `media-diag.json`'a yazıyor,
+   * burada 1,5 sn'de bir okunup yeni bir "noisy" olayı varsa ses kesiliyor.
+   *
+   * DÜRÜST NOT: bu yol cihazda ölçülmedi. Sıralı olmayan broadcast olduğu
+   * için manifest alıcısı güvenilir çağrılır — yine de gerçek cihazda
+   * doğrulanması gerekir (rapor: "cihazda doğrulanmadı").
+   */
+  useEffect(() => {
+    const stop = watchHeadphoneUnplug(() => {
+      speechTokenRef.current += 1; // uçuştaki TTS parçalarını geçersiz kıl
+      void stopSpeakingNow();
+      toast('Kulaklık ayrıldı, yanıt durduruldu', 'info');
+    });
+    return stop;
+  }, [stopSpeakingNow, toast]);
 
   /* ------------------------------------------------------------- gözlemci --- */
   const createWatchFromText = useCallback(

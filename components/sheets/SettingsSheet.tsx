@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Font from 'expo-font';
 import { theme } from '../../lib/theme';
@@ -9,6 +9,8 @@ import { Prefs } from '../../lib/settings';
 import { getApiConfig, setApiConfig, probeApiCapabilities, ApiCapabilities } from '../../lib/apiwrapper';
 import { UsageSummary, DAILY_BUDGET_TOKENS } from '../../lib/metrics';
 import { openAppSettings, openExactAlarmSettings, openTtsInstallScreen, requestNotifications } from '../../lib/permissions';
+import { FOLLOWUP_MAX_MS, FOLLOWUP_MIN_MS } from '../../lib/voice-session';
+import { buildDiagnosticReport } from '../../lib/media-diag';
 
 export function SettingsSheet({
   visible,
@@ -42,6 +44,19 @@ export function SettingsSheet({
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
   const [caps, setCaps] = useState<ApiCapabilities | null>(null);
+  const [diag, setDiag] = useState<string | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+
+  const runDiag = async () => {
+    setDiagBusy(true);
+    try {
+      setDiag(await buildDiagnosticReport());
+    } catch (e) {
+      setDiag(`teşhis alınamadı: ${e instanceof Error ? e.message : 'bilinmeyen hata'}`);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (visible) {
@@ -272,6 +287,23 @@ export function SettingsSheet({
           <Ionicons name="chevron-forward" size={15} color={theme.colors.textDim} />
         </Pressable>
         <View style={styles.field}>
+          <Text style={styles.label}>Konuşma sonrası dinleme penceresi</Text>
+          <Segmented
+            options={[
+              { id: '0', label: 'Kapalı' },
+              { id: '4000', label: '4 sn' },
+              { id: '6000', label: '6 sn' },
+              { id: '10000', label: '10 sn' },
+            ]}
+            value={String(prefs.voiceFollowUpMs)}
+            onChange={(v) => onChangePrefs({ voiceFollowUpMs: Number(v) })}
+          />
+          <Text style={styles.hint}>
+            Yankı yanıtı bitince bu kadar süre dinler; sonra kendiliğinden kapanır. Sürekli dinleme yok
+            ({FOLLOWUP_MIN_MS / 1000}–{FOLLOWUP_MAX_MS / 1000} sn aralığı).
+          </Text>
+        </View>
+        <View style={styles.field}>
           <Text style={styles.label}>Gözlemci tarama aralığı</Text>
           <Segmented
             options={[
@@ -292,6 +324,33 @@ export function SettingsSheet({
             Yönlendirme yerel çalışır: her mesaj için tek API isteği. “Otomatik” mod seçiliyken modeli Yankı seçer.
           </Text>
         </View>
+      </Card>
+
+      {/* Cihaz teşhisi */}
+      <Card style={{ gap: 10 }}>
+        <SectionTitle title="Cihaz teşhisi" icon="pulse-outline" />
+        <Text style={styles.hint}>
+          Kulaklık tuşlarının gerçekten olay üretip üretmediğini görmek için. Yalnız olay türü ve zaman
+          kaydedilir; konuşma içeriği kaydedilmez.
+        </Text>
+        <Pressable onPress={runDiag} style={styles.diagBtn} accessibilityRole="button" disabled={diagBusy}>
+          {diagBusy ? (
+            <ActivityIndicator color={theme.colors.primary} />
+          ) : (
+            <Text style={styles.diagBtnText}>{diag ? 'Yenile' : 'Teşhis çalıştır'}</Text>
+          )}
+        </Pressable>
+        {diag ? (
+          <View style={styles.diagBox}>
+            <Text style={styles.diagText} selectable>
+              {diag}
+            </Text>
+          </View>
+        ) : null}
+        <Text style={styles.hint}>
+          Not: çıktının boş olması “üçlü basış atanamaz” kanıtı değildir. Android medya tuşlarını öncelikli
+          MediaSession’a yollar; Bluetooth tuşları hiç görünmeyebilir. Bu yüzden cihazda ölçüm gerekir.
+        </Text>
       </Card>
 
       {/* Veri */}
@@ -363,6 +422,29 @@ const styles = StyleSheet.create({
   },
   budgetFill: { height: 6, borderRadius: 3, backgroundColor: theme.colors.primary },
   field: { gap: 7, paddingTop: 8 },
+  diagBtn: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: theme.colors.primary + '22',
+    borderWidth: 1,
+    borderColor: theme.colors.primary + '55',
+  },
+  diagBtnText: { color: theme.colors.primary, fontWeight: '700', fontSize: 13 },
+  diagBox: {
+    backgroundColor: theme.colors.background,
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  diagText: {
+    color: theme.colors.textDim,
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo', default: 'monospace' }),
+  },
   voiceRow: {
     flexDirection: 'row',
     alignItems: 'center',

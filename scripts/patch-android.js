@@ -218,6 +218,62 @@ for (const p of forbidden) {
   }
 }
 
+/* 1c — medya tuşu teşhis alıcısı ----------------------------------------
+ *
+ * GERÇEK native kod ekler (isim benzerliği değil): Kotlin sınıfını projeye
+ * kopyalar ve manifeste receiver olarak kaydeder.
+ *
+ * DÜRÜST UYARI: Android 5.0+ ACTION_MEDIA_BUTTON sıralı broadcast'tir;
+ * öncelikli MediaSession'a gider ve manifest alıcısı çoğu zaman ÇAĞRILMAZ.
+ * Bu alıcının sessiz kalması "tuş gelmiyor" kanıtı DEĞİLDİR. Cihazda
+ * ölçülmesi gerekir.
+ *
+ * Bu alıcı hiçbir ses KAYDETMEZ, yalnız olay türü + zaman yazar.
+ */
+{
+  const pkg = 'com.yanki.app';
+  const pkgPath = pkg.split('.').join(path.sep);
+  const kotlinSrc = path.join('android-native', 'MediaKeyDiagReceiver.kt');
+  const destDir = path.join('android', 'app', 'src', 'main', 'java', pkgPath);
+  const destFile = path.join(destDir, 'MediaKeyDiagReceiver.kt');
+
+  if (fs.existsSync(kotlinSrc)) {
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(kotlinSrc, destFile);
+    check('teşhis alıcısı kaynağa kopyalandı', fs.existsSync(destFile));
+
+    // Manifest'e receiver ekle (zaten varsa tekrar ekleme)
+    const receiverXml = `    <receiver
+        android:name=".MediaKeyDiagReceiver"
+        android:exported="true"
+        android:enabled="true">
+      <intent-filter android:priority="0">
+        <action android:name="android.intent.action.MEDIA_BUTTON" />
+        <action android:name="android.intent.action.ASSIST" />
+        <!-- Kulaklık/BT ayrılması: sıralı olmayan broadcast → GÜVENİLİR çalışır -->
+        <action android:name="android.media.AUDIO_BECOMING_NOISY" />
+      </intent-filter>
+    </receiver>`;
+    if (!m.includes('MediaKeyDiagReceiver')) {
+      // </application> hemen öncesine ekle
+      m = m.replace(/\s*<\/application>/, `\n${receiverXml}\n  </application>`);
+      fs.writeFileSync(manifestPath, m);
+      console.log('✓ MediaKeyDiagReceiver manifeste eklendi');
+    } else {
+      console.log('ℹ MediaKeyDiagReceiver zaten manifestte');
+    }
+    check('teşhis alıcısı manifestte', m.includes('MediaKeyDiagReceiver'));
+    // GÜVENLİK: bu alıcı hiçbir izin istememeli
+    check(
+      'teşhis alıcısı ek izin istemiyor',
+      !/MediaKeyDiagReceiver[\s\S]{0,400}?<uses-permission/.test(m)
+    );
+  } else {
+    // Kaynak yoksa derlemeyi kırmayalım ama SESSİZ de geçmeyelim.
+    console.warn('⚠ android-native/MediaKeyDiagReceiver.kt bulunamadı — teşhis alıcısı eklenmedi');
+  }
+}
+
 /* 2 — gradle.properties ------------------------------------------------- */
 const propsPath = path.join('android', 'gradle.properties');
 let props = must(propsPath);

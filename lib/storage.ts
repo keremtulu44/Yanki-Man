@@ -115,8 +115,36 @@ export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
   }catch(e){ console.warn('SQLite init failed',e); return null; }
 }
 
-/** Migrasyon sonrası driver — records/jobs katmanı bunu kullanır. */
+/**
+ * Migrasyon sonrası driver — records/jobs katmanı bunu kullanır.
+ *
+ * HATA DÜZELTMESİ — yeni şema koruması.
+ *
+ * `schemaCompatible()` sonucu `dbState.compatible`'a yazılıyordu ama
+ * HİÇBİR yazma yolu bunu kontrol etmiyordu. Kullanıcı yeni bir APK kurup
+ * sonra eski sürüme dönerse (veya iki APK yan yana kuruluysa) veritabanı
+ * uygulamadan YENİ olur; eski sürüm bilmediği kolon/tablolar üzerinde
+ * yazmaya devam eder ve veriyi SESSİZCE bozabilir.
+ *
+ * Artık uyumsuz durumda:
+ *  • okuma için `getDriverReadOnly()` kullanılmalı,
+ *  • yazma yapan çağrılar `null` alır (records/jobs katmanı zaten
+ *    `if (!d) return` deseniyle güvenli davranıyor),
+ *  • kullanıcıya neden gösterilir (`dbState.reason`).
+ *
+ * Kayıt kaybı yok: uyumsuz DB'de HİÇBİR yazma denenmez.
+ */
 export async function getDriver():Promise<SqlDriver|null>{
+  await getDB();
+  if (!dbState.compatible) return null;
+  return driver;
+}
+
+/**
+ * Okuma amaçlı driver — şema uyumsuz olsa bile veriyi GÖSTERMEK için.
+ * Buradan yazma yapılmamalı; yazma yapan fonksiyonlar `getDriver()` kullanır.
+ */
+export async function getDriverReadOnly():Promise<SqlDriver|null>{
   await getDB();
   return driver;
 }

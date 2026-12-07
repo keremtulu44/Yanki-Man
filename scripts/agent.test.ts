@@ -499,10 +499,13 @@ async function main() {
   /* ------------------------------ N) AI kapsam listesi --- */
   console.log('\n[AI_ACTIONS — kapsam dar ve sabit]');
   {
-    eq(AI_ACTIONS.length, 7, '7 aksiyon');
-    ok(AI_ACTIONS.includes('record.list'), 'record.list var');
-    ok(AI_ACTIONS.includes('job.status'), 'job.status var');
+    // Kapsam listesi SABİT ve dar: her eleman gerçekten bir aksiyon olmalı.
+    ok(AI_ACTIONS.length >= 7 && AI_ACTIONS.length <= 12, `kapsam dar (${AI_ACTIONS.length} aksiyon)`);
+    for (const id of ['record.list', 'record.get', 'record.create', 'record.applyUpdate', 'record.restore', 'job.status', 'backlog.list', 'backlog.add']) {
+      ok(AI_ACTIONS.includes(id as any), `${id} kapsamda`);
+    }
     ok(!(AI_ACTIONS as readonly string[]).includes('shell.exec'), 'shell yok');
+    ok(!(AI_ACTIONS as readonly string[]).includes('file.write'), 'dosya yazma yok');
   }
 
   console.log(`\n${passed} geçti, ${failed} başarısız`);

@@ -37,6 +37,7 @@ import {
   restoreVersion,
   RecordChange,
 } from './records';
+import { addBacklogItem } from './backlog';
 import {
   Job,
   JobSource,
@@ -251,6 +252,104 @@ export const ACTIONS: Record<string, ActionDef> = {
         ok: true,
         detail: `${jobs.length} iş`,
         data: { jobs },
+      };
+    },
+  },
+
+  /* ------------------------------------------------ geliştirme listesi --- */
+  'backlog.list': {
+    id: 'backlog.list',
+    version: 1,
+    title: 'Geliştirme listesini oku',
+    policy: 'none',
+    sideEffect: 'none',
+    params: {
+      durum: { type: 'string', maxLength: 20 },
+      limit: { type: 'number' },
+    },
+    async execute(p, ctx) {
+      const limit = Math.max(1, Math.min(Number(p.limit) || 10, 30));
+      const durum = (p.durum as any) || 'acik';
+      const rows = await listRecords(ctx.db, { type: 'backlog', limit: 100 });
+      const items = rows.map((r) => {
+        let meta: any = {};
+        try {
+          meta = r.meta ? JSON.parse(r.meta) : {};
+        } catch {
+          meta = {};
+        }
+        return {
+          id: r.id,
+          title: r.title,
+          body: r.body,
+          durum: meta?.durum || 'acik',
+          tekrar: Number(meta?.tekrar) || 1,
+        };
+      });
+      const filtered = durum === 'hepsi' ? items : items.filter((i) => i.durum === durum);
+      return {
+        ok: true,
+        detail: `${filtered.length} geliştirme maddesi`,
+        data: { backlog: filtered.slice(0, limit), total: filtered.length },
+      };
+    },
+  },
+
+  'backlog.get': {
+    id: 'backlog.get',
+    version: 1,
+    title: 'Geliştirme maddesini aç',
+    policy: 'none',
+    sideEffect: 'none',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+    },
+    async execute(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) return { ok: false, reason: 'madde bulunamadı' };
+      if (rec.type !== 'backlog') return { ok: false, reason: 'bu bir geliştirme maddesi değil' };
+      return {
+        ok: true,
+        recordId: rec.id,
+        detail: rec.title,
+        data: { record: rec },
+      };
+    },
+  },
+
+  'backlog.add': {
+    id: 'backlog.add',
+    version: 1,
+    title: 'Geliştirme listesine ekle',
+    policy: 'none',
+    sideEffect: 'none',
+    params: {
+      istek: { type: 'string', required: true, maxLength: 300 },
+      ornek: { type: 'string', maxLength: 300 },
+      neden: { type: 'string', maxLength: 300 },
+      eksik: { type: 'string', maxLength: 200 },
+    },
+    /**
+     * NOT: `sideEffect: 'none'` çünkü backlog maddesi KULLANICI VERİSİ
+     * DEĞİL, kullanıcının kendi isteğinin kaydıdır ve geri alınabilir.
+     * Kullanıcı "bunu listeye ekle" dediğinde araya onay kartı koymak
+     * akışı bozar (kullanıcı zaten onaylamış oluyor).
+     */
+    async execute(p, ctx) {
+      const res = await addBacklogItem(ctx.db, {
+        istek: String(p.istek),
+        ornek: p.ornek ? String(p.ornek) : undefined,
+        neden: p.neden ? String(p.neden) : undefined,
+        eksik: p.eksik ? String(p.eksik) : undefined,
+        now: ctx.now,
+      });
+      return {
+        ok: true,
+        recordId: res.item.record.id,
+        detail: res.merged
+          ? `Zaten listede: ${res.item.istek} (tekrar ${res.item.tekrar ?? 2})`
+          : `Listeye eklendi: ${res.item.istek}`,
+        data: { backlog: res.item, merged: res.merged },
       };
     },
   },

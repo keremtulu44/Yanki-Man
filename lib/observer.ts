@@ -124,7 +124,21 @@ export async function checkWatchItem(item:WatchItem):Promise<ObservationLog>{
   return log;
 }
 
+/**
+ * Yeniden giriş kilidi.
+ *
+ * RİSK: 45 sn'lik ilk tarama ile aralık taraması (veya yeniden başlatma
+ * sonrası iki tarama) ÇAKIŞIRSA aynı izleme öğesi iki kez yoklanır, çift
+ * bildirim gider ve `lastCheck` yarışla bozulur. Kilit çakışmayı engeller;
+ * çakışan çağrı BOŞ liste döner (çağıran hata görmez, iş kaybolmaz —
+ * çünkü tarama zaten çalışıyor).
+ */
+let running=false;
+
 export async function runAllChecks():Promise<ObservationLog[]>{
+  if(running) return [];
+  running=true;
+  try {
   const watches=await getWatchlist(true);
   const now=Date.now();
   const due=watches.filter(w=>{
@@ -140,6 +154,7 @@ export async function runAllChecks():Promise<ObservationLog[]>{
     }catch(e){ console.warn('checkWatch error',w.query,e); }
   }
   return results;
+  } finally { running=false; }
 }
 
 export async function getObserverStats():Promise<{total:number; active:number; alerts:number; lastCheck:number|null}>{
@@ -158,10 +173,26 @@ let bgTimer:any=null;
  * (günde 288 tarama × 2 istek). Artık taban 30 dakika ve ilk tarama 45 sn sonra.
  */
 export const MIN_OBSERVER_MINUTES = 30;
+/**
+ * İlk taramanın gecikmeli zamanlayıcısı.
+ *
+ * HATA DÜZELTMESİ: bu zamanlayıcı tutulmuyordu, yani `stopObserverPolling()`
+ * onu İPTAL EDEMİYORDU. `startObserverPolling` her çağrıldığında (çevrimdışı
+ * → çevrimiçi geçişi, tarama aralığı değişimi) yeni bir 45 sn'lik tarama
+ * birikir; hepsi çalışır ve fazladan API kotası harcardı. Artık tutuluyor ve
+ * hem yeniden başlatmada hem durdurmada temizleniyor.
+ */
+let bgKickoffTimer:any=null;
+function clearKickoff(){ if(bgKickoffTimer){ clearTimeout(bgKickoffTimer); bgKickoffTimer=null; } }
+
 export function startObserverPolling(minutes = 30){
   const safe = Math.max(MIN_OBSERVER_MINUTES, Number(minutes) || MIN_OBSERVER_MINUTES);
   if(bgTimer) clearInterval(bgTimer);
+  clearKickoff();
   bgTimer=setInterval(()=>{ runAllChecks().catch(()=>{}); }, safe*60*1000);
-  setTimeout(()=>runAllChecks().catch(()=>{}), 45000);
+  bgKickoffTimer=setTimeout(()=>{ bgKickoffTimer=null; runAllChecks().catch(()=>{}); }, 45000);
 }
-export function stopObserverPolling(){ if(bgTimer){ clearInterval(bgTimer); bgTimer=null; } }
+export function stopObserverPolling(){
+  clearKickoff();
+  if(bgTimer){ clearInterval(bgTimer); bgTimer=null; }
+}

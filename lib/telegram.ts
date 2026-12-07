@@ -107,7 +107,20 @@ export async function fetchTelegramUpdates(token: string): Promise<TgUpdate[]> {
   return data.result || [];
 }
 
+/**
+ * Aynı anda iki kez başlatılmaya karşı kilit.
+ *
+ * YARIŞ: bu fonksiyon async; `await getTelegramConfig()` noktasında iki
+ * çağrı iç içe girerse ikisi de `pollTimer` boş görüp İKİ zamanlayıcı
+ * kurardı → her 15 sn'de Telegram iki kez yoklanır (kota + çift yanıt).
+ * `starting` kilidi bunu engeller.
+ */
+let starting = false;
+
 export async function startTelegramPolling(onMessage: (text: string, chatId: string) => Promise<string | void>, intervalMs = 15000): Promise<void> {
+  if (starting) return; // zaten kuruluyor
+  starting = true;
+  try {
   const cfg = await getTelegramConfig();
   if (!cfg.enabled || !cfg.botToken) return;
   if (pollTimer) clearInterval(pollTimer);
@@ -150,6 +163,10 @@ export async function startTelegramPolling(onMessage: (text: string, chatId: str
       }
     } catch (e) { console.warn('telegram poll', e); }
   }, intervalMs);
+  } finally {
+    // Kilit HER durumda serbest bırakılır (ayarlar kapalıysa, hata olursa).
+    starting = false;
+  }
 }
 
 export function stopTelegramPolling() {

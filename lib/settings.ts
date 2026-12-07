@@ -8,6 +8,7 @@
  */
 import * as SecureStore from 'expo-secure-store';
 import { getSecure, saveSecure } from './storage';
+import { FOLLOWUP_DEFAULT_MS } from './voice-session';
 
 export interface Prefs {
   /** auto | fast | fleet | deep | web | code */
@@ -40,16 +41,13 @@ export interface Prefs {
   voiceFollowUpMs: number;
 }
 
-/** Takip penceresi sınırları — ayar ne yazarsa yazsın bu aralığa sıkışır. */
-export const FOLLOWUP_MIN_MS = 0;
-export const FOLLOWUP_MAX_MS = 15_000;
-export const FOLLOWUP_DEFAULT_MS = 5_000;
-
-export function clampFollowUp(ms: unknown): number {
-  const n = Number(ms);
-  if (!Number.isFinite(n)) return FOLLOWUP_DEFAULT_MS;
-  return Math.max(FOLLOWUP_MIN_MS, Math.min(FOLLOWUP_MAX_MS, Math.round(n)));
-}
+// Takip penceresi sınırları TEK KAYNAK: lib/voice-session.ts
+export {
+  FOLLOWUP_MIN_MS,
+  FOLLOWUP_MAX_MS,
+  FOLLOWUP_DEFAULT_MS,
+  clampFollowUp,
+} from './voice-session';
 
 export const DEFAULT_PREFS: Prefs = {
   model: 'auto',

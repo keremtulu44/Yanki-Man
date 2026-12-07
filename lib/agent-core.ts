@@ -62,6 +62,9 @@ export const AI_ACTIONS = [
   'record.applyUpdate',
   'record.restore',
   'job.status',
+  'backlog.list',
+  'backlog.add',
+  'backlog.get',
 ] as const;
 
 export type AiActionId = (typeof AI_ACTIONS)[number];
@@ -89,6 +92,9 @@ export interface AiTurnResult {
   /** Araç yolu denendi ama başarısızsa sebep */
   error?: string;
 }
+
+/** Araştırma sinyali: "araştır/arastir" gibi açık ifadeler. */
+const RESEARCH_SIGNAL = /\b(ara[şs]t[ıi]r|arastir)\b/i;
 
 /* ------------------------------------------------------- prompt kurulumu --- */
 
@@ -178,6 +184,12 @@ export interface AgentContext {
   apiReady?: boolean;
   /** Model çağrısı — verilmezse araç yolu çalışmaz (güvenli varsayılan) */
   chat?: ChatFn;
+  /**
+   * Araştırma köprüsü: `lib/research.ts`'e bağlanır. Burada DOĞRUDAN
+   * import edilmiyor çünkü o modül `storage` → `expo-sqlite` zincirini
+   * çeker ve bu dosyanın test edilebilirliğini bozar.
+   */
+  research?: (query: string) => Promise<string>;
 }
 
 /**
@@ -201,6 +213,25 @@ export async function runAssistantTurn(
 ): Promise<AiTurnResult> {
   const text = opts.text.trim();
   if (!text) return { used: false, text: '' };
+
+  // 0) ARAŞTIRMA: doğal dilde "araştır" geçiyorsa ayrı yola gider.
+  //    `actions` katmanına sokmuyoruz çünkü araştırma `storage`'a bağlı
+  //    (RAM listesi) ve testler mobil zinciri yükleyemez. Köprü enjekte edilir.
+  if (ctx.research && RESEARCH_SIGNAL.test(text)) {
+    const query = text.replace(/^\s*(bana\s+)?(kısaca\s+)?(araştır|arastir|ara|bak)\s*[:]?\s*/i, '').trim();
+    if (query.length >= 3) {
+      try {
+        const label = await ctx.research(query);
+        return { used: true, text: label };
+      } catch (e: any) {
+        return {
+          used: true,
+          text: 'Araştırma başlatılamadı. Bağlantıyı kontrol edip tekrar dene.',
+          error: String(e?.message || e),
+        };
+      }
+    }
+  }
 
   // 1) Ucuz ön sinyal — değilse sohbet yolu (ekstra istek harcanmaz).
   if (!opts.propose && !looksLikeAction(text)) return { used: false, text: '' };
@@ -332,6 +363,29 @@ async function describeOutcome(
       const lines = active.map((j) => `• ${j.kind} — ${stateLabel(j.state)}`);
       return `Şu an şunlarla uğraşıyorum:\n${lines.join('\n')}`;
     }
+    case 'backlog.list': {
+      const items = (data.backlog ?? []) as { title: string; durum: string; tekrar?: number }[];
+      const total = Number(data.total ?? items.length);
+      if (!items.length) return 'Geliştirme listemde açık madde yok.';
+      const lines = items
+        .slice(0, 6)
+        .map((i, idx) => `${idx + 1}. ${i.title}${i.tekrar && i.tekrar > 1 ? ` (${i.tekrar} kez istendi)` : ''}`);
+      const tail = total > items.length ? `\nToplam ${total} madde var.` : '';
+      return `Geliştirme listemde şunlar var:\n${lines.join('\n')}${tail}`;
+    }
+    case 'backlog.get': {
+      const rec = data.record as YankiRecord | undefined;
+      if (!rec) return 'Maddeyi bulamadım.';
+      return `**${rec.title}**\n${rec.body}`;
+    }
+    case 'backlog.add': {
+      return String(res.outcome?.detail ?? 'Listeye eklendi.');
+    }
+    case 'research.start': {
+      const r = data.research as { query: string; status: string } | undefined;
+      if (!r) return 'Araştırma başlatılamadı.';
+      return `Araştırmayı başlattım: "${r.query}". Sonuç hazır olunca Araştır sayfasında göreceksin.`;
+    }
     default:
       return res.outcome?.detail || 'Tamam.';
   }
@@ -381,6 +435,14 @@ export async function enrichReadOutcome(
   if (actionId === 'job.status') {
     const jobs = await listJobs(db, { limit: 10 });
     return { jobs };
+  }
+  if (actionId === 'backlog.list') {
+    const rows = await listRecords(db, { type: 'backlog', limit: 100 });
+    return { backlog: rows, total: rows.length };
+  }
+  if (actionId === 'backlog.get') {
+    const rec = await getRecord(db, String(params.recordId ?? ''));
+    return { record: rec };
   }
   return {};
 }

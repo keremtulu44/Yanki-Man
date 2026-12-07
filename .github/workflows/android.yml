@@ -44,6 +44,10 @@ jobs:
       - name: İş ve onay testleri (yetki atlatma, uncertain, grant)
         run: npm run test:jobs
 
+      # Sohbet aksiyonu, sesli onay, backlog, öneri (gerçek SQLite)
+      - name: Asistan katmanı (aksiyon, onay, backlog, öneri)
+        run: npm run test:agent
+
       # Ekranın KENDİ çağrı sırası: oluştur→önizle→onayla→uygula→doğrula→geri al
       - name: Kayıt akışı uçtan uca (UI yolu)
         run: npm run test:ui
@@ -68,7 +72,7 @@ jobs:
         if: always()
         run: |
           echo "## Kontroller" >> $GITHUB_STEP_SUMMARY
-          echo "- TypeScript + router + DB + iş/onay + UI akışı testleri" >> $GITHUB_STEP_SUMMARY
+          echo "- TypeScript + router + DB + iş/onay + asistan + UI akışı testleri" >> $GITHUB_STEP_SUMMARY
           echo "- Metro bundle (Android)" >> $GITHUB_STEP_SUMMARY
 
   apk:

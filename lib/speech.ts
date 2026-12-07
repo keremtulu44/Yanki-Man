@@ -170,9 +170,9 @@ function friendlyError(code: string, message?: string): string {
     case 'busy':
       return 'Tanıma meşgul. Bir saniye sonra tekrar dene.';
     case 'language-not-supported':
-      return 'Cihazda Türkçe konuşma tanıma yüklü değil. Google uygulamasından Türkçe paketi indir.';
+      return 'Cihazda Türkçe konuşma paketi yok. Speech Recognition & Synthesis uygulamasında Türkçe dilini indir.';
     case 'service-not-allowed':
-      return 'Konuşma tanıma servisi kapalı. Google uygulaması → Ses → Konuşma tanıma.';
+      return 'Konuşma tanıma servisi kapalı. Speech Recognition & Synthesis uygulamasını etkinleştir veya güncelle.';
     case 'audio-capture':
       return 'Mikrofon başka bir uygulama tarafından kullanılıyor.';
     case 'client':

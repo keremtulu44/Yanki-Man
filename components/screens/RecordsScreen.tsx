@@ -27,7 +27,7 @@ import {
 import { listJobs, Job, reconcileInterruptedJobs } from '../../lib/jobs';
 import { runAction, ActionContext } from '../../lib/actions';
 import { createGrantStore } from '../../lib/grants';
-import { getDriver } from '../../lib/storage';
+import { dbState, getDriver } from '../../lib/storage';
 
 /**
  * UI için aksiyon bağlamı. Grant deposu gerçek SecureStore/kv üzerinden
@@ -296,12 +296,19 @@ export function RecordsScreen({
   );
 
   const addRecord = useCallback(async () => {
+    if (busy) return;
     const t = newTitle.trim();
-    if (!t) return;
-    const d = await getDriver();
-    if (!d) return;
+    if (!t) {
+      toast('Önce kayıt başlığını yaz', 'info');
+      return;
+    }
     setBusy(true);
     try {
+      const d = await getDriver();
+      if (!d) {
+        toast(dbState.reason || 'Veritabanı kullanılamıyor; kayıt oluşturulmadı', 'error');
+        return;
+      }
       // YENİ KAYIT DA ONAY YOLUNDAN GEÇER: doğrudan createRecord çağırmak
       // onay/iş katmanını atlamak olurdu. runAction, iş kaydını ve sürüm
       // izini kendi içinde atomik olarak kurar.
@@ -337,10 +344,13 @@ export function RecordsScreen({
       setShowNew(false);
       toast('Kayıt oluşturuldu · v1', 'success');
       await load();
+    } catch (e: any) {
+      const detail = e?.message || String(e || 'bilinmeyen hata');
+      toast(`Kayıt oluşturulamadı: ${detail}`, 'error');
     } finally {
       setBusy(false);
     }
-  }, [newTitle, toast, load]);
+  }, [busy, newTitle, toast, load]);
 
   return (
     <View style={styles.root}>
@@ -404,8 +414,12 @@ export function RecordsScreen({
               <Pressable onPress={() => setShowNew(false)} style={styles.ghostBtn}>
                 <Text style={styles.ghostText}>Vazgeç</Text>
               </Pressable>
-              <Pressable onPress={addRecord} style={styles.primaryBtn}>
-                <Text style={styles.primaryText}>Oluştur</Text>
+              <Pressable
+                onPress={addRecord}
+                disabled={busy}
+                style={[styles.primaryBtn, busy && { opacity: 0.65 }]}
+              >
+                <Text style={styles.primaryText}>{busy ? 'Kaydediliyor…' : 'Oluştur'}</Text>
               </Pressable>
             </View>
           </Card>

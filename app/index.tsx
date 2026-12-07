@@ -1425,16 +1425,16 @@ export default function Home() {
         toast(message, 'error');
       };
 
-      const session = ensureVoiceSessionRef.current?.();
-      if (!session) {
-        failRecognition('Ses oturumu başlatılamadı. Tekrar dene.');
-        return;
-      }
-      if (kind === 'first') session.startListening();
-      // Follow-up penceresini voice-session açmıştır; burada timer sıfırlanmaz.
-
       let errorReported = false;
       try {
+        const session = ensureVoiceSessionRef.current?.();
+        if (!session) {
+          failRecognition('Ses oturumu başlatılamadı. Tekrar dene.');
+          return;
+        }
+        if (kind === 'first') session.startListening();
+        // Follow-up penceresini voice-session açmıştır; burada timer sıfırlanmaz.
+
         await startListening(
           {
             onStart: () => {
@@ -1538,7 +1538,7 @@ export default function Home() {
     }
     const ok = await isSpeechAvailable();
     if (!ok) {
-      toast('Bu cihazda konuşma tanıma yok. Klavyeden yazabilirsin.', 'error');
+      toast('Konuşma tanıma servisi bulunamadı. Speech Recognition & Synthesis uygulamasını etkinleştir veya güncelle; klavyeden de yazabilirsin.', 'error');
       return;
     }
     hapticPress();

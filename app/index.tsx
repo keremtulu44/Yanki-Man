@@ -265,7 +265,6 @@ export default function Home() {
    */
   const voiceSessionRef = useRef<ReturnType<typeof createVoiceSession> | null>(null);
   const voiceOpenRef = useRef(false);
-  const [followUpActive, setFollowUpActive] = useState(false);
   /** TTS'in son okuduğu metin — yankı koruması için */
   const lastSpokenRef = useRef<string>('');
   /** Konuşmada sunulmayı bekleyen öneri (en fazla bir tane) */
@@ -544,6 +543,17 @@ export default function Home() {
       }
       if (token === speechTokenRef.current) {
         setMode('idle');
+        /*
+         * `modeRef` bir effect ile güncelleniyor (`useEffect(..., [mode])`),
+         * yani `setMode('idle')` hemen ardından ref HÂLÂ 'speaking' olur.
+         *
+         * HATA DÜZELTMESİ: aşağıdaki `replyFinished()` → `onFollowUpOpen`
+         * → `micPress()`. `micPress` içinde `modeRef.current === 'speaking'`
+         * dalı sesi keser ve DİNLEMEZ → takip penceresi hemen ölürdü.
+         * Ref'i burada doğrudan güncelliyoruz ki mikrofon doğru dala gitsin.
+         */
+        modeRef.current = 'idle';
+
         /*
          * TAKİP PENCERESİ — yalnız sesli oturum açıksa.
          * Kullanıcı yazarken (voiceOpen=false) mikrofon KENDİLİĞİNDEN açılmaz;
@@ -1320,6 +1330,102 @@ export default function Home() {
   );
 
   /* --------------------------------------------------------------- mikrofon --- */
+
+  /**
+   * Tanıyıcıyı bir kez başlatır.
+   *
+   * `kind`: 'first' → kullanıcı mikrofona bastı (yeni oturum turu).
+   *         'followup' → takip penceresi açtı (oturum zaten `followup`).
+   *
+   * ÖNEMLİ: 'followup' modunda `startListening()` ÇAĞRILMAZ — o çağrı
+   * `voice-session` içindeki pencere zamanlayıcısını temizler ve süresiz
+   * dinlemeye yol açardı. Pencereyi `onFollowUpClose` kapatır.
+   */
+  const listenOnce = useCallback(
+    async (kind: 'first' | 'followup') => {
+      if (kind === 'first') {
+        setPartialRef('');
+        setMode('listening');
+        setVoiceOpen(true);
+      }
+      const sess = ensureVoiceSessionRef.current?.();
+      if (!sess) return;
+      if (kind === 'first') sess.startListening();
+      // 'followup': oturum zaten followup fazında; fazı `voice-session` yönetir.
+
+      try {
+        await startListening(
+        {
+          onStart: () => {
+            setMode('listening');
+            /*
+             * Dinleme GERÇEKTEN hazır → kısa başlangıç geri bildirimi.
+             *
+             * `listeningReady()` yalnız `listening` fazında çalışır. Takip
+             * turunda oturum hâlâ `followup` fazında; önce
+             * `followUpSpeechStarted()` çağrılmalı — o her iki işi de yapar
+             * (fazı `listening`e çeker, pencere zamanlayıcısını temizler,
+             * 'followup' bildirimini verir). İlk turda doğrudan
+             * `listeningReady()` çağrılır.
+             */
+            const sess = voiceSessionRef.current;
+            if (!sess) return;
+            if (sess.getState().phase === 'followup') sess.followUpSpeechStarted();
+            else sess.listeningReady(kind);
+          },
+          onPartial: (t) => setPartialRef(t),
+          onResult: (t) => {
+            if (lastResultRef.current && lastResultRef.current.text === t && Date.now() - lastResultRef.current.at < 2500) {
+              return;
+            }
+            lastResultRef.current = { text: t, at: Date.now() };
+            setPartialRef(t);
+            stopListening().catch(() => {});
+            setVoiceOpen(false);
+            setMode('idle');
+            setTimeout(() => send(t), 120);
+          },
+          onError: (err) => {
+            setMode('idle');
+            setVoiceOpen(false);
+            toast(speechError(err), 'error');
+          },
+          onEnd: () => {
+            if (modeRef.current === 'listening') {
+              // Sonuç gelmeden tanıma bittiyse: kullanıcının yazdığı kısmi metni
+              // çöpe atma — gönderme ekranında düzenleyebilsin.
+              setMode('idle');
+            }
+          },
+        },
+        'tr-TR'
+      );
+      } catch (e: any) {
+        setMode('idle');
+        if (kind === 'first') setVoiceOpen(false);
+        toast(e?.message || 'Mikrofon başlatılamadı', 'error');
+      }
+    },
+    [online, send, toast]
+  );
+
+  /**
+   * Takip penceresi için mikrofon başlatıcı ref'i.
+   *
+   * `listenOnce` burada tanımlı; `ensureVoiceSession` ise ÖNCE. Tanım sırasını
+   * bozmamak için ref üzerinden köprü kuruluyor.
+   */
+  const listenOnceRef = useRef<((kind: 'first' | 'followup') => Promise<void>) | null>(null);
+  useEffect(() => {
+    listenOnceRef.current = listenOnce;
+  }, [listenOnce]);
+
+  /**
+   * Kullanıcı mikrofona bastı — tek giriş noktası.
+   *
+   * Durum dalları burada; asıl tanıma `listenOnce`'ta. Böylece takip
+   * penceresi ile elle basma AYNI tanıyıcı kurulumunu kullanır (kopya yok).
+   */
   const micPress = useCallback(async () => {
     if (modeRef.current === 'listening') {
       await stopListening();
@@ -1350,54 +1456,8 @@ export default function Home() {
     try {
       await stopSpeaking();
     } catch {}
-    setPartialRef('');
-    setMode('listening');
-    setVoiceOpen(true);
-    {
-      const sess = ensureVoiceSession();
-      sess.startListening();
-    }
-    try {
-      await startListening(
-        {
-          onStart: () => {
-            setMode('listening');
-            // Dinleme GERÇEKTEN hazır → kısa başlangıç geri bildirimi.
-            voiceSessionRef.current?.listeningReady();
-          },
-          onPartial: (t) => setPartialRef(t),
-          onResult: (t) => {
-            if (lastResultRef.current && lastResultRef.current.text === t && Date.now() - lastResultRef.current.at < 2500) {
-              return;
-            }
-            lastResultRef.current = { text: t, at: Date.now() };
-            setPartialRef(t);
-            stopListening().catch(() => {});
-            setVoiceOpen(false);
-            setMode('idle');
-            setTimeout(() => send(t), 120);
-          },
-          onError: (err) => {
-            setMode('idle');
-            setVoiceOpen(false);
-            toast(speechError(err), 'error');
-          },
-          onEnd: () => {
-            if (modeRef.current === 'listening') {
-              // Sonuç gelmeden tanıma bittiyse: kullanıcının yazdığı kısmi metni
-              // çöpe atma — gönderme ekranında düzenleyebilsin.
-              setMode('idle');
-            }
-          },
-        },
-        'tr-TR'
-      );
-    } catch (e: any) {
-      setMode('idle');
-      setVoiceOpen(false);
-      toast(e?.message || 'Mikrofon başlatılamadı', 'error');
-    }
-  }, [online, send, toast]);
+    await listenOnce('first');
+  }, [online, send, toast, listenOnce]);
 
   /**
    * Sesli oturumu hazırlar. `startVoice` içinde çağrılır.
@@ -1428,13 +1488,35 @@ export default function Home() {
           hapticTap();
           setMode('listening');
         },
-        onFollowUpOpen: () => setFollowUpActive(true),
+        /*
+         * TAKİP PENCERESİ — mikrofonu GERÇEKTEN açar.
+         *
+         * HATA DÜZELTMESİ: eskiden yalnız `setFollowUpActive(true)` vardı ve
+         * bu state HİÇBİR yerde okunmuyordu → pencere sadece bir zamanlayıcı
+         * olarak çalışıyor, mikrofon açılmıyordu. Yani "kısa takip" fiilen
+         * yoktu.
+         *
+         * `micPress` bu kapanıştan SONRA tanımlı olduğu için (TDZ) ref
+         * üzerinden çağrılıyor. `micPress` kendi içinde `startListening()`
+         * yapıyor; o da açık pencere zamanlayıcısını temizliyor → çift
+         * pencere oluşmaz.
+         */
+        /*
+         * TAKİP PENCERESİ — mikrofonu açar ama `startListening()` ÇAĞIRMAZ.
+         *
+         * `startListening()` (voice-session) pencere zamanlayıcısını temizler;
+         * burada çağrılırsa takip SINIRSIZ dinlemeye dönüşür — yasak.
+         * `listenOnce` doğrudan tanıyıcıyı başlatır; pencere zamanlayıcısı
+         * `voice-session` içinde çalışmaya devam eder ve süre dolunca
+         * `onFollowUpClose` mikrofonu kapatır.
+         */
+        onFollowUpOpen: () => {
+          void listenOnce('followup');
+        },
         onFollowUpClose: () => {
-          setFollowUpActive(false);
           cancelListening().catch(() => {});
         },
         onEnded: () => {
-          setFollowUpActive(false);
           setVoiceOpen(false);
           setMode('idle');
         },
@@ -1443,6 +1525,15 @@ export default function Home() {
     voiceSessionRef.current = session;
     return session;
   }, [prefs?.voiceFollowUpMs]);
+
+  /**
+   * `ensureVoiceSession` ref'i — `listenOnce` bu fonksiyondan ÖNCE tanımlı
+   * olduğu için (TDZ) doğrudan çağıramıyor. Tanım sırası bozulmadan köprü.
+   */
+  const ensureVoiceSessionRef = useRef<(() => ReturnType<typeof createVoiceSession>) | null>(null);
+  useEffect(() => {
+    ensureVoiceSessionRef.current = ensureVoiceSession;
+  }, [ensureVoiceSession]);
 
   const stopVoice = useCallback(async () => {
     await cancelListening();

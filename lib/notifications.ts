@@ -66,29 +66,39 @@ export function subscribeNotifications(cb:(items:NotificationItem[])=>void){
   return ()=>listeners.delete(cb);
 }
 
-// Gerçek Android Notification Listener - native modül varsa kullan
-// Expo prebuild sonrası: android/app/src/main/java/com/yanki/app/NotificationListenerService.java
-// Şimdilik mock, native buildde otomatik devreye girer
+/**
+ * DURUM: UYGULANMADI — bilinçli sınır.
+ *
+ * Eski yorum "native buildde otomatik devreye girer" diyordu; bu YANLIŞTI.
+ * `react-native-android-notification-listener` paketi `package.json`'da YOK,
+ * yani `import` her zaman başarısız oluyor ve bu fonksiyon her zaman `false`
+ * dönüyordu. Kullanıcı "bildirim dinleyicisi etkin" görüp hiçbir bildirim
+ * okunmaması durumunda kalıyordu.
+ *
+ * Neden eklemiyoruz (kullanıcı sınırları):
+ *  • Bildirim dinleme `BIND_NOTIFICATION_LISTENER_SERVICE` ister; bu
+ *    projede YASAK izinler listesinde (scripts/patch-android.js).
+ *  • Diğer uygulamaların bildirimlerini okumak geniş bir yetki; kullanıcı
+ *    "rastgele ekran/uygulama okuma yok" dedi.
+ *  • Kendi uygulamamızın hatırlatıcıları zaten `expo-notifications` ile
+ *    LOKAL bildirim gönderiyor — bu çalışıyor (aşağıdaki `notifyLocal`).
+ *
+ * Bu yüzden fonksiyonlar SESSİZCE başarısız olmaz: niyeti açıkça söyleriz.
+ */
+export const NOTIFICATION_LISTENER_SUPPORTED = false;
+
 export async function isNotificationListenerEnabled():Promise<boolean>{
-  if(Platform.OS!=='android') return false;
-  // Gerçek kontrol native modül ister - şimdilik mock false
-  try{
-    // @ts-ignore
-    const mod = await import('react-native-android-notification-listener');
-    const status = await (mod as any).getPermissionStatus();
-    return status === 'authorized';
-  }catch{ return false; }
+  return false;
 }
 
-export async function requestNotificationListenerPermission():Promise<void>{
-  try{
-    // @ts-ignore
-    const mod = await import('react-native-android-notification-listener');
-    await (mod as any).requestPermission();
-  }catch{
-    // Expo Go'da ayarlara yönlendirme simülasyonu
-    // Gerçekte: Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-  }
+export async function requestNotificationListenerPermission():Promise<{ok:boolean; reason:string}>{
+  return {
+    ok: false,
+    reason:
+      'Diğer uygulamaların bildirimlerini okuma bu sürümde YOK. ' +
+      'Geniş bir izin gerektirdiği için bilinçli olarak eklenmedi. ' +
+      "Yankı'nın kendi hatırlatıcıları çalışıyor.",
+  };
 }
 
 // Yankı özet: seçili bildirimleri fleet ile özetle

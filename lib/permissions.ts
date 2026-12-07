@@ -48,14 +48,26 @@ export async function getNotificationStatus(): Promise<PermissionStatus> {
 export async function requestNotifications(): Promise<boolean> {
   try {
     if (Platform.OS === 'android') {
+      /*
+       * KİLİT EKRANI GİZLİLİĞİ — düzeltildi.
+       *
+       * Önceden `yanki-reminders` kanalı `PUBLIC` idi: hatırlatıcı metni
+       * (çoklukla kişisel bir not) kilit ekranında TAM görünürdü; telefon
+       * masadayken yanındaki kişi okuyabilirdi. `yanki-alerts` ise hiç
+       * ayarlanmamıştı (platform varsayılanı).
+       *
+       * Artık ikisi de `PRIVATE`: bildirim gelir (başlık/uygulama görünür),
+       * içerik yalnız kilit açılınca okunur. Hatırlatıcının kaçmaması için
+       * ses + titreşim KORUNUYOR.
+       */
       await Notifications.setNotificationChannelAsync('yanki-reminders', {
         name: 'Hatırlatıcılar',
         description: 'Zamanlanmış hatırlatıcılar ve rutin bildirimleri',
         importance: Notifications.AndroidImportance.HIGH,
-        // Ses + titreşim: hatırlatıcının kaçmaması için
+        // Ses + titreşim: hatırlatıcının kaçmaması için (gizlilikle çelişmiyor)
         sound: 'default',
         vibrationPattern: [0, 250, 180, 250],
-        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
         bypassDnd: false,
       });
       await Notifications.setNotificationChannelAsync('yanki-alerts', {
@@ -63,6 +75,8 @@ export async function requestNotifications(): Promise<boolean> {
         description: 'Takip ettiğin konularda değişim olduğunda',
         importance: Notifications.AndroidImportance.DEFAULT,
         sound: 'default',
+        // Takip konusu kişisel olabilir → kilit ekranında içerik gizli.
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
       });
     }
     if (Platform.OS === 'ios') {

@@ -132,6 +132,7 @@ import {
   createResearchJob,
   deleteResearchJob,
   subscribeResearch,
+  loadPersistedResearch,
 } from '../lib/research';
 import {
   parseWatchCommand,
@@ -433,6 +434,16 @@ export default function Home() {
     })();
 
     const unsubNotif = subscribeNotifications(setNotifications);
+    /*
+     * KALICI ARAŞTIRMA GEÇMİŞİ — açılışta yükle.
+     *
+     * Önceden yalnız RAM'deki liste gösteriliyordu: uygulama kapanınca
+     * araştırmalar "kayboluyordu" (oysa `jobs` tablosunda duruyorlardı).
+     * `loadPersistedResearch` bunları geri okur; sonucu doğrulanamayanlar
+     * "yarım kaldı" olarak görünür — UYDURULMAZ.
+     */
+    loadPersistedResearch().catch(() => {});
+
     const unsubResearch = subscribeResearch(setResearchJobs);
     const unsubUsage = subscribeUsage(loadUsage);
     const unsubTts = addTTSListener((s) => {

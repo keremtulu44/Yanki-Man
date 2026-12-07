@@ -74,6 +74,69 @@ console.log('\n[telegram — çift zamanlayıcı yarışı]');
   ok(/stopTelegramPolling[\s\S]{0,120}clearInterval\(pollTimer\)/.test(src), 'durdurma zamanlayıcıyı temizler');
 }
 
+console.log('\n[araştırma — kalıcı kayıttan geri yükleme (RAM kaybı)]');
+{
+  /* DÜZELTİLEN HATA: araştırma `jobs` tablosuna yazılıyordu ama açılışta
+   * geri OKUNMUYORDU → uygulama kapanınca ekrandan kayboluyordu.
+   * `researchJobFromPersisted` saf fonksiyon olduğu için burada sınanabilir. */
+  const { researchJobFromPersisted } = require('../lib/research-map');
+
+  const done = researchJobFromPersisted({
+    id: 'j1',
+    kind: 'research.query',
+    state: 'done',
+    params: JSON.stringify({ query: 'kahve demleme' }),
+    result: 'Sonuç metni https://ornek.com/kaynak',
+    createdAt: 1000,
+    updatedAt: 5000,
+  });
+  ok(done !== null, 'done iş yüklendi');
+  eq(done.query, 'kahve demleme', 'sorgu parametreden okundu');
+  eq(done.status, 'done', 'durum done');
+  ok(done.sources.includes('https://ornek.com/kaynak'), 'kaynak bağlantısı çıkarıldı');
+  eq(done.durationMs, 4000, 'süre hesaplandı');
+  eq(done.persistentId, 'j1', 'kalıcı kimlik korundu');
+
+  const uncertain = researchJobFromPersisted({
+    id: 'j2',
+    kind: 'research.query',
+    state: 'uncertain',
+    params: JSON.stringify({ query: 'yarım iş' }),
+    result: null,
+    createdAt: 2000,
+  });
+  ok(uncertain !== null, 'uncertain iş yüklendi (gizlenmedi)');
+  ok(/yarım kaldı/.test(uncertain.result), 'uncertain dürüstçe açıklandı');
+  ok(/doğrulanamadı/i.test(uncertain.result), 'doğrulanamadığı söylenir');
+  ok(!/https?:/.test(uncertain.result), 'yarım işte kaynak UYDURULMAZ');
+  eq(uncertain.sources, [], 'yarım işte kaynak listesi boş');
+  eq(uncertain.status, 'error', 'yarım iş başarı gibi gösterilmez');
+
+  const failed = researchJobFromPersisted({
+    id: 'j3', kind: 'research.query', state: 'failed',
+    params: JSON.stringify({ query: 'x' }), error: 'API kotası', createdAt: 3000,
+  });
+  ok(/API kotası/.test(failed.result), 'hata sebebi korundu');
+
+  const other = researchJobFromPersisted({
+    id: 'j4', kind: 'record.create', state: 'done', createdAt: 4000,
+  });
+  eq(other, null, 'araştırma OLMAYAN iş yüklenmez');
+
+  const badParams = researchJobFromPersisted({
+    id: 'j5', kind: 'research.query', state: 'done',
+    params: 'bu JSON değil', result: 'x', createdAt: 5000,
+  });
+  ok(badParams !== null, 'bozuk parametre çökme yapmaz');
+  eq(badParams.query, 'araştırma', 'bozuk parametrede güvenli varsayılan');
+
+  const emptyResult = researchJobFromPersisted({
+    id: 'j6', kind: 'research.query', state: 'done',
+    params: JSON.stringify({ query: 'q' }), result: '   ', createdAt: 6000,
+  });
+  ok(/kaydedilmemiş/.test(emptyResult.result), 'boş sonuç uydurulmaz, açıkça söylenir');
+}
+
 console.log('\n[taklit edilen zamanlayıcı davranışı — kilit mantığı]');
 {
   /* Gerçek modülleri import etmeden kilit DESENİNİ doğrula:

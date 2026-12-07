@@ -16,7 +16,8 @@ import { chatWithYanki } from './apiwrapper';
 import { sanitizeUntrusted } from './untrusted';
 import { ResearchJob } from './types';
 import { getDriver } from './storage';
-import { createJob, transitionJob } from './jobs';
+import { createJob, transitionJob, listJobs } from './jobs';
+import { researchJobFromPersisted, extractSources } from './research-map';
 import type { SqlDriver } from './db/driver';
 
 let jobs: ResearchJob[] = [];
@@ -143,12 +144,6 @@ async function finishPersistent(
   }
 }
 
-function extractSources(text:string):string[]{
-  const urlRegex = /https?:\/\/[^\s]+/g;
-  const urls = text.match(urlRegex) || [];
-  // benzersiz, max 6
-  return Array.from(new Set(urls)).slice(0,6);
-}
 
 let listeners:Set<(jobs:ResearchJob[])=>void>=new Set();
 function emit(){ listeners.forEach(cb=>cb([...jobs])); }
@@ -157,5 +152,50 @@ export function subscribeResearch(cb:(jobs:ResearchJob[])=>void){
   cb([...jobs]);
   return ()=>listeners.delete(cb);
 }
+/**
+ * KALICI ARAŞTIRMALARI YÜKLE — "RAM kaybı" düzeltmesi.
+ *
+ * HATA: araştırma sonucu `jobs` tablosuna yazılıyordu ama uygulama açılışında
+ * GERİ OKUNMUYORDU. Uygulama kapanınca ekrandaki araştırma geçmişi
+ * kayboluyordu; kullanıcı için "araştırmam gitti" görünüyordu.
+ *
+ * Bu fonksiyon `research.query` türündeki işleri okur ve RAM listesine
+ * ekler. Zaten RAM'de olan (bu oturumda çalışan) kayıtlar KORUNUR.
+ *
+ * @param limit en fazla kaç kayıt (varsayılan 20)
+ * @returns kaç kayıt eklendi
+ */
+export async function loadPersistedResearch(
+  limit = 20,
+  /** Test için driver enjekte edilebilir (varsayılan: uygulama DB'si). */
+  driver?: SqlDriver | null
+): Promise<number> {
+  const db = driver !== undefined ? driver : await getDriver();
+  if (!db) return 0;
+  let added = 0;
+  try {
+    const rows = await listJobs(db, { limit: limit * 2 });
+    const existing = new Set(jobs.map((j) => (j as any).persistentId).filter(Boolean));
+    for (const j of rows) {
+      if (j.kind !== 'research.query') continue;
+      if (existing.has(j.id)) continue;
+      if (added >= limit) break;
+
+      const mapped = researchJobFromPersisted(j);
+      if (!mapped) continue;
+      jobs = [mapped, ...jobs];
+      added += 1;
+    }
+    if (added) {
+      // En yeniden eskiye sırala (yüklenenler karışık gelebilir)
+      jobs = [...jobs].sort((a, b) => b.createdAt - a.createdAt);
+      emit();
+    }
+  } catch {
+    // Okuma başarısız olsa da uygulama çalışır; geçmiş boş görünür.
+  }
+  return added;
+}
+
 export function deleteResearchJob(id:string){ jobs = jobs.filter(j=>j.id!==id); emit(); }
 export function clearResearchJobs(){ jobs = []; emit(); }

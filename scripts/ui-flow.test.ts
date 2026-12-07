@@ -13,15 +13,20 @@
  *
  * Çalıştır:  npx tsx scripts/ui-flow.test.ts
  */
-import { createNodeDriver } from '/home/user/Yanki-Man/scripts/support/node-sqlite-driver';
-import { migrate } from '/home/user/Yanki-Man/lib/db/migrate';
-import { runAction, ActionContext } from '/home/user/Yanki-Man/lib/actions';
-import { createGrantStore } from '/home/user/Yanki-Man/lib/grants';
-import { getRecord, listVersions } from '/home/user/Yanki-Man/lib/records';
+import { createNodeDriver } from './support/node-sqlite-driver';
+import { migrate } from '../lib/db/migrate';
+import { runAction, ActionContext } from '../lib/actions';
+import { createGrantStore } from '../lib/grants';
+import { getRecord, listVersions } from '../lib/records';
+import type { SqlDriver } from '../lib/db/driver';
 
-const ui = (d: any): ActionContext => {
+const ui = (d: SqlDriver): ActionContext => {
   const store = createGrantStore(d);
-  return { db: d, source: 'manual', hasGrant: (id, now) => store.isGranted(id, now) };
+  return {
+    db: d,
+    source: 'manual',
+    hasGrant: (id: string, now?: number) => store.isGranted(id, now),
+  };
 };
 
 (async () => {

@@ -48,6 +48,19 @@ jobs:
       - name: Kayıt akışı uçtan uca (UI yolu)
         run: npm run test:ui
 
+      # Taşınabilirlik kapısı: kaynakta MAKİNEYE ÖZEL mutlak yol olmamalı.
+      # (Bir kez /home/user/... yolu commit'lendi ve yalnız CI'da patladı.)
+      - name: Mutlak yol denetimi
+        run: |
+          set -e
+          if grep -rnE '(^|[^a-zA-Z0-9._/-])/(home|Users)/[A-Za-z0-9._-]+/' \
+               --include='*.ts' --include='*.tsx' --include='*.js' \
+               lib app components scripts 2>/dev/null; then
+            echo "::error::Kaynakta makineye özel mutlak yol var"
+            exit 1
+          fi
+          echo "✓ makineye özel mutlak yol yok"
+
       - name: Metro bundle (Android)
         run: npx expo export --platform android --output-dir dist --clear
 

@@ -31,10 +31,21 @@ export async function getTelegramConfig(): Promise<TelegramConfig> {
   };
 }
 
-export async function saveTelegramConfig(cfg: TelegramConfig): Promise<void> {
-  await saveSecure(SECURE_BOT_TOKEN, cfg.botToken);
-  await saveSecure(SECURE_CHAT_ID, cfg.chatId);
-  await saveSecure(SECURE_ENABLED, cfg.enabled ? 'true' : 'false');
+/**
+ * Telegram yapılandırmasını SecureStore'a yazar.
+ *
+ * DÖNÜŞ: en az bir yazma başarısız olursa `false`. Çağıran taraf bunu
+ * kullanıcıya göstermeli — aksi halde "kaydedildi" sanıp token'ı
+ * kaybediyoruz. Token artık SQLite'a düz metin yedeklenmiyor (bkz.
+ * lib/storage.ts saveSecure), bu yüzden başarısızlık SESSİZ OLAMAZ.
+ */
+export async function saveTelegramConfig(cfg: TelegramConfig): Promise<boolean> {
+  const r = await Promise.all([
+    saveSecure(SECURE_BOT_TOKEN, cfg.botToken),
+    saveSecure(SECURE_CHAT_ID, cfg.chatId),
+    saveSecure(SECURE_ENABLED, cfg.enabled ? 'true' : 'false'),
+  ]);
+  return r.every(Boolean);
 }
 
 export async function isTelegramConfigured(): Promise<boolean> {

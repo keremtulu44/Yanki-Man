@@ -5,12 +5,30 @@
 import * as SQLite from 'expo-sqlite';
 import * as SecureStore from 'expo-secure-store';
 import { Message, Reminder, WatchItem, Routine, ObservationLog } from './types';
+import { createExpoDriver } from './db/expo-driver';
+import { migrate, schemaCompatible } from './db/migrate';
+import type { SqlDriver } from './db/driver';
 
-export async function saveSecure(key:string,value:string){ try{ await SecureStore.setItemAsync(key,value);}catch{} }
+/**
+ * GÜVENLİK: SecureStore'a yazılır, SQLite'a YEDEK YAZILMAZ.
+ *
+ * Önceki sürümde `saveSecure` başarısız olunca değer SQLite'taki düz metin
+ * `kv` tablosuna yazılıyordu. Telegram bot token'ı ve API anahtarı gibi
+ * sırlar için bu kabul edilemez: SQLite dosyası şifresizdir, yedekleme ve
+ * `adb backup` ile okunabilir. Artık başarısızlık sessizce yutulmuyor,
+ * `false` dönüyor; çağıran karar verir.
+ */
+export async function saveSecure(key:string,value:string):Promise<boolean>{
+  try{ await SecureStore.setItemAsync(key,value); return true; }catch{ return false; }
+}
 export async function getSecure(key:string){ try{ return await SecureStore.getItemAsync(key);}catch{return null;} }
 export async function deleteSecure(key:string){ try{ await SecureStore.deleteItemAsync(key);}catch{} }
 
 let db:SQLite.SQLiteDatabase|null=null;
+let driver:SqlDriver|null=null;
+/** Migrasyon sonucu — teşhis ekranında ve testte görünür. */
+export const dbState:{ version:number; compatible:boolean; reason?:string }={ version:0, compatible:true };
+
 export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
   if(db) return db;
   try{
@@ -84,8 +102,23 @@ export async function getDB():Promise<SQLite.SQLiteDatabase|null>{
       );
       CREATE INDEX IF NOT EXISTS idx_usage_at ON usage(at);
     `);
+
+    // user_version tabanlı migrasyon (v2: records / record_versions / jobs / kv)
+    driver = createExpoDriver(db);
+    const result = await migrate(driver, (v) => console.log(`[db] migrasyon v${v} uygulandı`));
+    dbState.version = result.to;
+    const compat = schemaCompatible(result.to);
+    dbState.compatible = compat.ok;
+    dbState.reason = compat.reason;
+    if (!compat.ok) console.warn('[db]', compat.reason);
     return db;
   }catch(e){ console.warn('SQLite init failed',e); return null; }
+}
+
+/** Migrasyon sonrası driver — records/jobs katmanı bunu kullanır. */
+export async function getDriver():Promise<SqlDriver|null>{
+  await getDB();
+  return driver;
 }
 
 // --- Chats ---

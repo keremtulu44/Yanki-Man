@@ -1,0 +1,70 @@
+/**
+ * Yankı — migrasyon yürütücüsü
+ *
+ * Her migrasyon TEK bir transaction içinde çalışır:
+ *   BEGIN → DDL → PRAGMA user_version = N → COMMIT
+ *
+ * DDL başarısız olursa hem tablolar hem `user_version` geri alınır. Böylece
+ * yarı uygulanmış şema kalmaz.
+ *
+ * PRAGMA user_version transaction içinde çalışır (SQLite bunu destekler).
+ */
+import { SqlDriver } from './driver';
+import { SCHEMA_VERSION, pendingMigrations } from './schema';
+
+export interface MigrationResult {
+  from: number;
+  to: number;
+  applied: number[];
+}
+
+/** Mevcut şema sürümünü okur. Tablo yoksa 0 döner. */
+export async function readSchemaVersion(d: SqlDriver): Promise<number> {
+  try {
+    const row = await d.one<{ user_version: number }>('PRAGMA user_version');
+    const v = row ? Number(row.user_version) : 0;
+    return Number.isFinite(v) ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Bekleyen migrasyonları uygular. İdempotent: ikinci çağrı 0 migrasyon uygular.
+ * @param onVersion her migrasyon sonrası çağrılır (loglama/test için)
+ */
+export async function migrate(
+  d: SqlDriver,
+  onVersion?: (version: number) => void
+): Promise<MigrationResult> {
+  const from = await readSchemaVersion(d);
+  const pending = pendingMigrations(from);
+  const applied: number[] = [];
+
+  for (const m of pending) {
+    await d.tx(async (t) => {
+      await t.exec(m.sql);
+      // PRAGMA parametre kabul etmez → sayısal değer, enjeksiyon riski yok.
+      await t.exec(`PRAGMA user_version = ${Math.floor(m.version)}`);
+    });
+    applied.push(m.version);
+    onVersion?.(m.version);
+  }
+
+  const to = await readSchemaVersion(d);
+  return { from, to, applied };
+}
+
+/**
+ * Uygulamanın beklediği şema sürümü ile DB'deki sürüm uyuşuyor mu?
+ * Uyuşmazsa (ör. çok eski APK açtı) hangi tarafın geride olduğunu söyler.
+ */
+export function schemaCompatible(dbVersion: number): { ok: boolean; reason?: string } {
+  if (dbVersion > SCHEMA_VERSION) {
+    return {
+      ok: false,
+      reason: `Veritabanı daha yeni (v${dbVersion} > v${SCHEMA_VERSION}). Bu uygulama sürümü veriyi bozmamak için yazma yapmamalı.`,
+    };
+  }
+  return { ok: true };
+}

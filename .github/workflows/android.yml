@@ -36,6 +36,18 @@ jobs:
       - name: Yönlendirici testleri
         run: npm run test:router
 
+      # Kayıt/iş/onay katmanı — GERÇEK SQLite üzerinde (node:sqlite).
+      # Bu adım geçmezse APK üretilmez: veri bütünlüğü kapısı.
+      - name: Veritabanı testleri (migrasyon, sürüm, çakışma, rollback)
+        run: npm run test:db
+
+      - name: İş ve onay testleri (yetki atlatma, uncertain, grant)
+        run: npm run test:jobs
+
+      # Ekranın KENDİ çağrı sırası: oluştur→önizle→onayla→uygula→doğrula→geri al
+      - name: Kayıt akışı uçtan uca (UI yolu)
+        run: npm run test:ui
+
       - name: Metro bundle (Android)
         run: npx expo export --platform android --output-dir dist --clear
 
@@ -43,7 +55,8 @@ jobs:
         if: always()
         run: |
           echo "## Kontroller" >> $GITHUB_STEP_SUMMARY
-          echo "- TypeScript + router testleri + Metro bundle" >> $GITHUB_STEP_SUMMARY
+          echo "- TypeScript + router + DB + iş/onay + UI akışı testleri" >> $GITHUB_STEP_SUMMARY
+          echo "- Metro bundle (Android)" >> $GITHUB_STEP_SUMMARY
 
   apk:
     name: APK üret

@@ -1,0 +1,598 @@
+/**
+ * Yankı — aksiyon kayıt defteri ve kontrollü yürütücü
+ *
+ * İLK PAKET KAPSAMI: yalnız kayıt (record) işlemleri.
+ *   record.get          sideEffect: none
+ *   record.previewUpdate sideEffect: none  (onay önizlemesi üretir)
+ *   record.applyUpdate   sideEffect: write (onay gerektirir)
+ *   record.restore       sideEffect: write (onay gerektirir)
+ *
+ * GÜVENLİK KURALLARI (bu dosyanın tamamı buna göre yazıldı):
+ *
+ *  1. MODEL YETKİ VERMEZ. Model yalnız `{action, params}` önerir; her parametre
+ *     burada doğrulanır. Doğrulanmayan girdi HİÇBİR değişiklik yapmaz.
+ *  2. `source` onay muafiyeti VERMEZ. `source:'ai'` veya `'routine'` gelmesi
+ *     `approval:'none'` verilmesine izin vermez. Onay ihtiyacını
+ *     `ActionDef.policy` belirler; `runAction` bunu ZORLAR.
+ *  3. Yazma aksiyonları önceden verilmiş bir yetki (grant) olmadan
+ *     `approval:'none'` ile çalışmaz. Grant = kullanıcının önceden açıkça
+ *     onayladığı, süreli ve aksiyon-bazlı izin (bkz. `GrantStore`).
+ *  4. Bayat sürümle uygulama/geri alma çakışma döner, ezmez.
+ */
+import { SqlDriver } from './db/driver';
+import {
+  YankiRecord,
+  RecordPatch,
+  diffRecord,
+  describeChanges,
+  getRecord,
+  createRecord,
+  listVersions,
+  updateRecord,
+  restoreVersion,
+  RecordChange,
+} from './records';
+import {
+  Job,
+  JobSource,
+  ApprovalPolicy,
+  createJob,
+  transitionJob,
+  getJob,
+  addJobItem,
+  setJobItemState,
+} from './jobs';
+
+/* --------------------------------------------------------------- kayıt --- */
+
+export type SideEffect = 'none' | 'write' | 'external_irreversible';
+
+export interface ActionParamDef {
+  type: 'string' | 'number' | 'boolean';
+  required?: boolean;
+  maxLength?: number;
+  /** Bu alanlar kullanıcıya gösterilen önizlemeyi etkiler */
+  sensitive?: boolean;
+}
+
+export interface ActionContext {
+  db: SqlDriver;
+  /** İşi başlatan kaynak — yalnız denetim amaçlı */
+  source: JobSource;
+  /**
+   * Kullanıcı bu aksiyona önceden izin verdi mi? (bkz. lib/grants.ts)
+   *
+   * `now` PARAMETRESİ ZORUNLU DEĞİL ama verilmelidir: grant süresi bu ana
+   * göre değerlendirilir. Verilmezse gerçek saat kullanılır — testte zaman
+   * enjekte edebilmek için `runAction` kendi `now` değerini geçirir.
+   */
+  hasGrant: (actionId: string, now?: number) => Promise<boolean>;
+  now?: number;
+}
+
+export interface ActionDef {
+  id: string;
+  version: number;
+  title: string;
+  /** Onay ihtiyacı. `write` aksiyonlar varsayılan `required`. */
+  policy: ApprovalPolicy;
+  sideEffect: SideEffect;
+  params: Record<string, ActionParamDef>;
+  /** Ön koşul: parametrelerden bağımsız hızlı kontrol */
+  precheck?: (p: any, ctx: ActionContext) => Promise<string | null>;
+  /** Önizleme metni üretir (onay kartında gösterilir) */
+  preview?: (p: any, ctx: ActionContext) => Promise<PreviewResult>;
+  /** Gerçek uygulama. Doğrulama sonrası çağrılır. */
+  execute: (p: any, ctx: ActionContext) => Promise<ActionOutcome>;
+  /** Sonuç doğrulama: uygulama gerçekten oldu mu? */
+  verify?: (p: any, ctx: ActionContext, out: ActionOutcome) => Promise<VerifyResult>;
+}
+
+export interface PreviewResult {
+  summary: string;
+  /** Onay kartında satır satır gösterilecek değişiklikler */
+  changes?: RecordChange[];
+  /** Hedef kayıt ve sürüm — onay bunlara bağlanır */
+  recordId: string;
+  expectedVersion: number;
+  exists?: boolean;
+}
+
+export interface ActionOutcome {
+  ok: boolean;
+  reason?: string;
+  /** Doğrulama ve geri alma için gerekli veri */
+  recordId?: string;
+  newVersion?: number;
+  previousVersion?: number;
+  detail?: string;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  detail: string;
+}
+
+/* ------------------------------------------------------------ yardımcı --- */
+
+function checkParam(name: string, def: ActionParamDef, value: unknown): string | null {
+  if (value === undefined || value === null) {
+    return def.required ? `eksik parametre: ${name}` : null;
+  }
+  if (def.type === 'string') {
+    if (typeof value !== 'string') return `parametre ${name} metin olmalı`;
+    if (def.maxLength && value.length > def.maxLength) {
+      return `parametre ${name} çok uzun (${value.length} > ${def.maxLength})`;
+    }
+    return null;
+  }
+  if (def.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return `parametre ${name} sayı olmalı`;
+    }
+    return null;
+  }
+  if (def.type === 'boolean') {
+    if (typeof value !== 'boolean') return `parametre ${name} mantıksal olmalı`;
+    return null;
+  }
+  return `bilinmeyen tip: ${def.type}`;
+}
+
+/** Saf: parametreleri şemaya göre doğrular. Bilinmeyen anahtar REDDEDİLİR. */
+export function validateParams(
+  def: ActionDef,
+  raw: unknown
+): { ok: true; params: any } | { ok: false; error: string } {
+  if (raw == null) raw = {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'parametreler nesne olmalı' };
+  }
+  const input = raw as Record<string, unknown>;
+  for (const key of Object.keys(input)) {
+    if (!(key in def.params)) {
+      // Bilinmeyen anahtar = modelin uydurduğu alan → fail-closed
+      return { ok: false, error: `bilinmeyen parametre: ${key}` };
+    }
+  }
+  const out: Record<string, unknown> = {};
+  for (const [name, pdef] of Object.entries(def.params)) {
+    const err = checkParam(name, pdef, input[name]);
+    if (err) return { ok: false, error: err };
+    if (input[name] !== undefined) out[name] = input[name];
+  }
+  return { ok: true, params: out };
+}
+
+/* ------------------------------------------------------ aksiyon tanımı --- */
+
+const LIMITS = { title: 300, body: 20000 };
+
+export const ACTIONS: Record<string, ActionDef> = {
+  'record.get': {
+    id: 'record.get',
+    version: 1,
+    title: 'Kaydı oku',
+    policy: 'none',
+    sideEffect: 'none',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+    },
+    async execute(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) return { ok: false, reason: 'not_found' };
+      return {
+        ok: true,
+        recordId: rec.id,
+        newVersion: rec.version,
+        detail: `${rec.title || '(başlıksız)'} · v${rec.version}`,
+      };
+    },
+  },
+
+  'record.create': {
+    id: 'record.create',
+    version: 1,
+    title: 'Kayıt oluştur',
+    policy: 'required',
+    sideEffect: 'write',
+    params: {
+      type: { type: 'string', required: true, maxLength: 20 },
+      title: { type: 'string', maxLength: LIMITS.title },
+      body: { type: 'string', maxLength: LIMITS.body },
+    },
+    async preview(p) {
+      return {
+        summary: `Yeni ${p.type} kaydı: "${p.title ?? '(başlıksız)'}"`,
+        recordId: '',
+        expectedVersion: 0,
+        exists: false,
+      };
+    },
+    async execute(p, ctx) {
+      // GERÇEK yazma: kayıt + ilk sürümü TEK transaction içinde.
+      const rec = await createRecord(ctx.db, {
+        type: p.type,
+        title: p.title ?? '',
+        body: p.body ?? '',
+      });
+      return {
+        ok: true,
+        recordId: rec.id,
+        newVersion: rec.version,
+        detail: `${rec.title || '(başlıksız)'} · v${rec.version}`,
+      };
+    },
+    async verify(p, ctx, out) {
+      if (!out.recordId) return { ok: false, detail: 'kayıt kimliği yok' };
+      const rec = await getRecord(ctx.db, out.recordId);
+      if (!rec) return { ok: false, detail: 'kayıt bulunamadı' };
+      if (rec.deletedAt) return { ok: false, detail: 'kayıt silinmiş' };
+      if (rec.type !== p.type) return { ok: false, detail: 'tür uyuşmuyor' };
+      if ((rec.title ?? '') !== (p.title ?? '')) return { ok: false, detail: 'başlık yazılmadı' };
+      if ((rec.body ?? '') !== (p.body ?? '')) return { ok: false, detail: 'gövde yazılmadı' };
+      if (rec.version !== 1) return { ok: false, detail: `beklenmeyen sürüm: ${rec.version}` };
+      // Sürüm izi de gerçekten yazılmış olmalı.
+      const versions = await listVersions(ctx.db, out.recordId);
+      if (!versions.length) return { ok: false, detail: 'sürüm kaydı yok' };
+      return { ok: true, detail: `v1 doğrulandı · ${rec.id.slice(0, 8)}` };
+    },
+  },
+
+  'record.previewUpdate': {
+    id: 'record.previewUpdate',
+    version: 1,
+    title: 'Değişikliği önizle',
+    policy: 'none',
+    sideEffect: 'none',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+      title: { type: 'string', maxLength: LIMITS.title },
+      body: { type: 'string', maxLength: LIMITS.body },
+      expectedVersion: { type: 'number' },
+    },
+    async preview(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) {
+        return { summary: 'Kayıt bulunamadı', recordId: p.recordId, expectedVersion: 0, exists: false };
+      }
+      const patch: RecordPatch = {};
+      if (p.title !== undefined) patch.title = p.title;
+      if (p.body !== undefined) patch.body = p.body;
+      const changes = diffRecord(rec, patch);
+      return {
+        summary: describeChanges(changes) ?? 'Değişiklik yok',
+        changes,
+        recordId: rec.id,
+        expectedVersion: rec.version,
+        exists: true,
+      };
+    },
+    async execute(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      return rec ? { ok: true, recordId: rec.id, newVersion: rec.version } : { ok: false, reason: 'not_found' };
+    },
+  },
+
+  'record.applyUpdate': {
+    id: 'record.applyUpdate',
+    version: 1,
+    title: 'Değişikliği uygula',
+    policy: 'required',
+    sideEffect: 'write',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+      expectedVersion: { type: 'number', required: true },
+      title: { type: 'string', maxLength: LIMITS.title },
+      body: { type: 'string', maxLength: LIMITS.body },
+    },
+    async precheck(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) return 'kayıt bulunamadı';
+      if (rec.deletedAt != null) return 'kayıt silinmiş';
+      if (rec.version !== p.expectedVersion) {
+        return `kayıt değişmiş (beklenen v${p.expectedVersion}, güncel v${rec.version})`;
+      }
+      return null;
+    },
+    async preview(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) {
+        return { summary: 'Kayıt bulunamadı', recordId: p.recordId, expectedVersion: p.expectedVersion, exists: false };
+      }
+      const patch: RecordPatch = {};
+      if (p.title !== undefined) patch.title = p.title;
+      if (p.body !== undefined) patch.body = p.body;
+      const changes = diffRecord(rec, patch);
+      return {
+        summary: describeChanges(changes) ?? 'Değişiklik yok',
+        changes,
+        recordId: rec.id,
+        expectedVersion: rec.version,
+        exists: true,
+      };
+    },
+    async execute(p, ctx) {
+      const patch: RecordPatch = {};
+      if (p.title !== undefined) patch.title = p.title;
+      if (p.body !== undefined) patch.body = p.body;
+      const res = await updateRecord(ctx.db, p.recordId, patch, p.expectedVersion, ctx.source, ctx.now);
+      if (!res.ok) {
+        return {
+          ok: false,
+          reason: res.reason === 'conflict' ? 'conflict: kayıt siz çalışırken değişti' : String(res.reason),
+          recordId: p.recordId,
+        };
+      }
+      return {
+        ok: true,
+        recordId: p.recordId,
+        previousVersion: p.expectedVersion,
+        newVersion: res.record?.version,
+        detail: describeChanges(diffRecord({ ...(res.record as YankiRecord) }, {})) ?? 'uygulandı',
+      };
+    },
+    /** Doğrulama: kayıt gerçekten yeni sürümde ve patch uygulanmış mı? */
+    async verify(p, ctx, out) {
+      if (!out.ok) return { ok: false, detail: 'uygulama başarısız' };
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) return { ok: false, detail: 'kayıt kayboldu' };
+      if (out.newVersion != null && rec.version !== out.newVersion) {
+        return { ok: false, detail: `sürüm beklendiği gibi değil (v${rec.version} ≠ v${out.newVersion})` };
+      }
+      if (p.title !== undefined && rec.title !== p.title) {
+        return { ok: false, detail: 'başlık uygulanmamış' };
+      }
+      if (p.body !== undefined && rec.body !== p.body) {
+        return { ok: false, detail: 'gövde uygulanmamış' };
+      }
+      return { ok: true, detail: `doğrulandı · v${rec.version}` };
+    },
+  },
+
+  'record.restore': {
+    id: 'record.restore',
+    version: 1,
+    title: 'Sürüme geri dön',
+    policy: 'required',
+    sideEffect: 'write',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+      targetVersion: { type: 'number', required: true },
+      expectedVersion: { type: 'number', required: true },
+    },
+    async precheck(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) return 'kayıt bulunamadı';
+      if (rec.version !== p.expectedVersion) {
+        return `kayıt değişmiş (beklenen v${p.expectedVersion}, güncel v${rec.version})`;
+      }
+      return null;
+    },
+    async execute(p, ctx) {
+      const res = await restoreVersion(
+        ctx.db,
+        p.recordId,
+        p.targetVersion,
+        p.expectedVersion,
+        ctx.now
+      );
+      if (!res.ok) {
+        const reason =
+          res.reason === 'conflict'
+            ? 'conflict: kayıt siz çalışırken değişti'
+            : res.reason === 'version_not_found'
+            ? 'sürüm bulunamadı'
+            : String(res.reason);
+        return { ok: false, reason, recordId: p.recordId };
+      }
+      return {
+        ok: true,
+        recordId: p.recordId,
+        previousVersion: p.expectedVersion,
+        newVersion: res.record?.version,
+        detail: `v${p.targetVersion} → yeni sürüm v${res.record?.version}`,
+      };
+    },
+    async verify(p, ctx, out) {
+      if (!out.ok) return { ok: false, detail: 'geri alma başarısız' };
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec) return { ok: false, detail: 'kayıt kayboldu' };
+      const row = await ctx.db.one<{ snapshot: string }>(
+        'SELECT snapshot FROM record_versions WHERE recordId = ? AND version = ?',
+        [p.recordId, p.targetVersion]
+      );
+      if (!row) return { ok: false, detail: 'hedef sürüm yok' };
+      let snap: any;
+      try {
+        snap = JSON.parse(String(row.snapshot));
+      } catch {
+        return { ok: false, detail: 'sürüm okunamadı' };
+      }
+      if (rec.body !== String(snap.body ?? '')) {
+        return { ok: false, detail: 'gövde hedef sürümle eşleşmiyor' };
+      }
+      return { ok: true, detail: `doğrulandı · v${rec.version} (v${p.targetVersion} içeriği)` };
+    },
+  },
+};
+
+export function getAction(id: string): ActionDef | null {
+  return ACTIONS[id] ?? null;
+}
+
+/** Kayıt defterine erişim (test ve ileride dinamik kayıt için). */
+export function getActions(): Record<string, ActionDef> {
+  return ACTIONS;
+}
+
+/* ------------------------------------------------------------ yürütücü --- */
+
+export interface RunActionInput {
+  actionId: string;
+  params: unknown;
+  source: JobSource;
+  /** Çağıranın istediği onay politikası. ZORUNLU: yazma aksiyonlarında
+   *  'none' verilse bile aksiyonun kendi policy'si geçerlidir. */
+  requestedApproval?: ApprovalPolicy;
+  /** Onaylanmış iş kimliği — onay gerekiyorsa ZORUNLU */
+  approvedJobId?: string;
+  now?: number;
+}
+
+export interface RunActionResult {
+  ok: boolean;
+  reason?: string;
+  job?: Job;
+  preview?: PreviewResult;
+  verify?: VerifyResult;
+  /** Onay gerekiyorsa: kullanıcıya gösterilecek iş */
+  needsApproval?: boolean;
+  outcome?: ActionOutcome;
+}
+
+/**
+ * Aksiyonu çalıştırır. Onay mantığı BURADA zorlanır:
+ *
+ *  - Aksiyon `write` ise ve önceden verilmiş grant yoksa → `awaiting_approval`
+ *    durumunda iş oluşturulur ve HİÇBİR yazma yapılmaz.
+ *  - `source` ne olursa olsun (`ai`, `routine`, `system`) bu kural değişmez.
+ *  - `requestedApproval:'none'` gönderilmesi kuralı ATLATMAZ.
+ */
+export async function runAction(
+  ctx: ActionContext,
+  input: RunActionInput
+): Promise<RunActionResult> {
+  const def = getAction(input.actionId);
+  if (!def) return { ok: false, reason: `bilinmeyen aksiyon: ${input.actionId}` };
+
+  const v = validateParams(def, input.params);
+  if (!v.ok) return { ok: false, reason: v.error };
+  const params = v.params;
+  const now = input.now ?? Date.now();
+
+  // Ön koşul
+  if (def.precheck) {
+    const pre = await def.precheck(params, ctx);
+    if (pre) return { ok: false, reason: pre };
+  }
+
+  const needsWrite = def.sideEffect === 'write';
+  // Zaman tutarlılığı: grant değerlendirmesi de aynı `now` ile yapılır,
+  // aksi halde testte/gecikmeli akışta süre hesabı kayar.
+  const grant = needsWrite ? await ctx.hasGrant(def.id, now) : false;
+  const approvalRequired = def.policy === 'required' && !grant;
+
+  /* --- Onay gerekiyorsa: hiçbir yazma yapılmadan iş oluştur --- */
+  if (approvalRequired && !input.approvedJobId) {
+    let preview: PreviewResult | undefined;
+    if (def.preview) {
+      preview = await def.preview(params, ctx);
+    }
+    const job = await createJob(ctx.db, {
+      kind: def.id,
+      source: input.source,
+      approval: 'required',
+      params,
+      preview: preview?.summary ?? null,
+      now,
+    });
+    if (preview) {
+      await addJobItem(ctx.db, {
+        jobId: job.id,
+        idx: 0,
+        recordId: preview.recordId || null,
+        expectedVersion: preview.expectedVersion ?? null,
+        state: 'pending',
+        snapshotRef: null,
+        error: null,
+      });
+    }
+    return { ok: false, needsApproval: true, job, preview, reason: 'onay gerekiyor' };
+  }
+
+  /* --- Onaylanmış iş: durumu ve sürümü yeniden doğrula --- */
+  let job: Job | null = null;
+  if (input.approvedJobId) {
+    job = await getJob(ctx.db, input.approvedJobId);
+    if (!job) return { ok: false, reason: 'iş bulunamadı' };
+    if (job.state !== 'awaiting_approval') {
+      return { ok: false, reason: `iş onay beklemiyor (durum: ${job.state})` };
+    }
+    // İşin parametreleri ile çağrı parametreleri AYNI olmalı — onaylanan
+    // şeyin dışında bir şey çalıştırılamaz.
+    if (job.params && JSON.stringify(params) !== job.params) {
+      return { ok: false, reason: 'onaylanan parametrelerle uyuşmuyor' };
+    }
+  }
+
+  /* --- Yürütme --- */
+  let activeJob = job;
+  if (!activeJob) {
+    activeJob = await createJob(ctx.db, {
+      kind: def.id,
+      source: input.source,
+      approval: 'none',
+      params,
+      now,
+    });
+  }
+  const started = await transitionJob(ctx.db, activeJob.id, 'running', { bumpAttempts: true }, now);
+  if (!started.ok) return { ok: false, reason: started.reason, job: activeJob };
+
+  let outcome: ActionOutcome;
+  try {
+    outcome = await def.execute(params, ctx);
+  } catch (e: any) {
+    await transitionJob(ctx.db, activeJob.id, 'failed', { error: String(e?.message || e) }, now);
+    return { ok: false, reason: String(e?.message || e), job: await getJob(ctx.db, activeJob.id) ?? undefined };
+  }
+
+  if (!outcome.ok) {
+    await transitionJob(ctx.db, activeJob.id, 'failed', { error: outcome.reason ?? 'hata' }, now);
+    return { ok: false, reason: outcome.reason, outcome, job: await getJob(ctx.db, activeJob.id) ?? undefined };
+  }
+
+  await transitionJob(ctx.db, activeJob.id, 'verifying', {}, now);
+
+  /* --- Doğrulama --- */
+  let verify: VerifyResult = { ok: true, detail: 'doğrulama tanımlı değil' };
+  if (def.verify) {
+    try {
+      verify = await def.verify(params, ctx, outcome);
+    } catch (e: any) {
+      verify = { ok: false, detail: String(e?.message || e) };
+    }
+  }
+
+  if (!verify.ok) {
+    await transitionJob(ctx.db, activeJob.id, 'failed', { error: verify.detail }, now);
+    return { ok: false, reason: `doğrulama başarısız: ${verify.detail}`, outcome, verify, job: await getJob(ctx.db, activeJob.id) ?? undefined };
+  }
+
+  await setJobItemState(ctx.db, activeJob.id, 0, 'applied');
+  await transitionJob(
+    ctx.db,
+    activeJob.id,
+    'done',
+    { result: outcome.detail ?? 'tamam', error: verify.detail },
+    now
+  );
+
+  return {
+    ok: true,
+    outcome,
+    verify,
+    job: await getJob(ctx.db, activeJob.id) ?? undefined,
+  };
+}
+
+/** Onay bekleyen işi iptal eder (kullanıcı vazgeçti). */
+export async function cancelJob(
+  db: SqlDriver,
+  jobId: string,
+  now = Date.now()
+): Promise<{ ok: boolean; reason?: string }> {
+  const res = await transitionJob(db, jobId, 'cancelled', {}, now);
+  return res.ok ? { ok: true } : { ok: false, reason: res.reason };
+}

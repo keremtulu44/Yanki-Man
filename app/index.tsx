@@ -22,6 +22,7 @@ import { ChatScreen } from '../components/screens/ChatScreen';
 import { ObserverScreen } from '../components/screens/ObserverScreen';
 import { RemindersScreen } from '../components/screens/RemindersScreen';
 import { ResearchScreen } from '../components/screens/ResearchScreen';
+import { RecordsScreen } from '../components/screens/RecordsScreen';
 import { ExtrasScreen, ExtrasSection } from '../components/screens/ExtrasScreen';
 import { ModelSheet } from '../components/sheets/ModelSheet';
 import { QuickActionsSheet, QuickAction } from '../components/sheets/QuickActionsSheet';
@@ -125,7 +126,7 @@ import { getTodayUsage, subscribeUsage, UsageSummary } from '../lib/metrics';
 import { setHapticsEnabled, success as hapticSuccess, tap as hapticTap, press as hapticPress } from '../lib/haptics';
 import { toSpeech, uid } from '../lib/text';
 
-type Screen = 'chat' | 'observer' | 'reminders' | 'research' | 'extras';
+type Screen = 'chat' | 'records' | 'observer' | 'reminders' | 'research' | 'extras';
 
 const MODEL_LABEL: Record<string, string> = {
   auto: 'Otomatik',
@@ -183,6 +184,26 @@ export default function Home() {
   const modeRef = useRef<AppMode>('idle');
   const partialRef = useRef('');
   const busyRef = useRef(false);
+  /**
+   * MEŞGULİYET KUYRUĞU
+   *
+   * Önceki davranış: iş sürerken gönderilen mesaj `if (busyRef.current) return`
+   * ile SESSİZCE düşüyordu. Kullanıcı yazdığını sanıp kaybediyordu.
+   * Artık kuyruğa girer, arayüzde görünür, sırayla işlenir.
+   *
+   * Sayaç ref'te tutuluyor çünkü `send` bir useCallback; state'e bağımlı
+   * olsaydı her kuyruklama callback'i yeniden yaratırdı.
+   */
+  const queueRef = useRef<string[]>([]);
+  const [queued, setQueued] = useState<string[]>([]);
+  /** Kuyruktaki işlerin işlenmesini sağlayan tetik (state → effect) */
+  const [drainTick, setDrainTick] = useState(0);
+  /**
+   * Aynı anda iki boşaltma çalışmasın. Bu olmadan (ör. React StrictMode'da
+   * effect iki kez kurulursa) iki boşaltıcı paralel açılır, biri diğerini
+   * "meşgul" görüp mesajı YENİDEN kuyruğa atar → döngü.
+   */
+  const drainingRef = useRef(false);
   const lastRouteModelRef = useRef<string | undefined>(undefined);
   const lastResultRef = useRef<{ text: string; at: number } | null>(null);
   const speechTokenRef = useRef(0);
@@ -385,7 +406,17 @@ export default function Home() {
   const send = useCallback(
     async (raw?: string) => {
       const text = (raw ?? input).trim();
-      if (!text || busyRef.current) return;
+      if (!text) return;
+
+      // Meşgulse SESSİZCE DÜŞÜRME: kuyruğa al ve görünür kıl.
+      if (busyRef.current) {
+        queueRef.current.push(text);
+        setQueued([...queueRef.current]);
+        setInput('');
+        toast('Sıraya alındı — bu iş bitince gönderilecek', 'info');
+        return;
+      }
+
       if (!online) {
         toast('Çevrimdışısın — API bağlantısı yok. Ayarlar’dan kontrol et.', 'error');
         return;
@@ -544,10 +575,63 @@ export default function Home() {
         toast(msg, 'error');
       } finally {
         busyRef.current = false;
+        // Kuyrukta bekleyen varsa işlemeyi tetikle (aşağıdaki effect işler).
+        if (queueRef.current.length) setDrainTick((t) => t + 1);
       }
     },
     [input, online, prefs?.model, prefs?.tts, telegramOk, loadReminders, loadMemory, pushMessage, replaceMessage, speakReply, toast]
   );
+
+  /* ------------------------------------------------------------ kuyruk --- */
+  /**
+   * send'i ref üzerinden çağırıyoruz: kuyruk işleyicisi `send`'in kimliğine
+   * bağlı kalmasın (her yeniden tanımlamada effect yeniden kurulmasın).
+   * Ref deklarasyonu, `send`'den SONRA ve `drainQueue`'dan ÖNCE olmalı.
+   */
+  const sendRef = useRef<((t?: string) => Promise<void>) | null>(null);
+  useEffect(() => {
+    sendRef.current = send as unknown as (t?: string) => Promise<void>;
+  }, [send]);
+
+  /**
+   * Kuyruğu sırayla işler. Aynı anda tek istek — `busyRef` kapısı korunuyor.
+   * Başarısız olsa bile kuyruktaki sonraki öğe denenir (takılma yok).
+   */
+  const drainQueue = useCallback(async () => {
+    if (drainingRef.current || busyRef.current) return;
+    const next = queueRef.current.shift();
+    if (!next) return;
+    drainingRef.current = true;
+    setQueued([...queueRef.current]);
+    try {
+      await sendRef.current?.(next);
+    } finally {
+      drainingRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (drainTick === 0) return;
+    let cancelled = false;
+    (async () => {
+      // send() bitene kadar bekleyip bir sonrakine geç.
+      await drainQueue();
+      if (cancelled) return;
+      if (queueRef.current.length) setDrainTick((t) => t + 1);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [drainTick, drainQueue]);
+
+  /** Kuyruğu temizle ("dur/vazgeç" davranışı). */
+  const clearQueue = useCallback(() => {
+    if (!queueRef.current.length) return;
+    const n = queueRef.current.length;
+    queueRef.current = [];
+    setQueued([]);
+    toast(`${n} bekleyen istek iptal edildi`, 'info');
+  }, [toast]);
 
   const setPartialRef = (v: string) => {
     partialRef.current = v;
@@ -968,7 +1052,7 @@ export default function Home() {
     [alerts.length, pendingReminders, runningResearch, unread]
   );
 
-  const title = screen === 'extras' ? extrasSection === 'memory' ? 'Hafıza' : extrasSection === 'inbox' ? 'Bildirimler' : 'Telegram' : undefined;
+  const title = screen === 'records' ? 'Kayıtlar' : screen === 'extras' ? extrasSection === 'memory' ? 'Hafıza' : extrasSection === 'inbox' ? 'Bildirimler' : 'Telegram' : undefined;
   const modelLabel = MODEL_LABEL[prefs?.model ?? 'auto'] ?? 'Otomatik';
   const version = Constants.expoConfig?.version ?? '1.1.0';
 
@@ -1033,6 +1117,14 @@ export default function Home() {
             onExpand={expand}
             onQuickActions={() => setQuickSheet(true)}
             onSuggestion={(t) => send(t)}
+            queued={queued}
+            onClearQueue={clearQueue}
+          />
+        ) : screen === 'records' ? (
+          <RecordsScreen
+            online={online}
+            onOpenSettings={() => setSettingsSheet(true)}
+            onBack={() => setScreen('chat')}
           />
         ) : screen === 'observer' ? (
           <ObserverScreen

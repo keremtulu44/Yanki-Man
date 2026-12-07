@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from '../lib/theme';
 
-export type NavKey = 'chat' | 'observer' | 'reminders' | 'research' | 'menu';
+export type NavKey = 'chat' | 'records' | 'observer' | 'reminders' | 'research' | 'menu';
 
 type Item = {
   key: NavKey;
@@ -28,6 +28,7 @@ export function BottomNav({
   const insets = useSafeAreaInsets();
   const items: Item[] = [
     { key: 'chat', label: 'Sohbet', icon: 'chatbubble-ellipses-outline', activeIcon: 'chatbubble-ellipses' },
+    { key: 'records', label: 'Kayıtlar', icon: 'layers-outline', activeIcon: 'layers' },
     { key: 'observer', label: 'Gözlemci', icon: 'scan-outline', activeIcon: 'scan' },
     { key: 'reminders', label: 'Hatırlat', icon: 'alarm-outline', activeIcon: 'alarm' },
     { key: 'research', label: 'Araştır', icon: 'compass-outline', activeIcon: 'compass' },

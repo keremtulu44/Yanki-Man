@@ -14,6 +14,8 @@ export function Composer({
   onQuickActions,
   mode,
   disabled,
+  queued,
+  onClearQueue,
 }: {
   value: string;
   onChangeText: (t: string) => void;
@@ -23,6 +25,9 @@ export function Composer({
   onQuickActions: () => void;
   mode: AppMode;
   disabled?: boolean;
+  /** İş sürerken sıraya alınmış mesajlar — GÖRÜNÜR olmalı */
+  queued?: string[];
+  onClearQueue?: () => void;
 }) {
   const listening = mode === 'listening';
   const thinking = mode === 'thinking';
@@ -31,6 +36,17 @@ export function Composer({
 
   return (
     <View style={styles.wrap}>
+      {queued && queued.length > 0 ? (
+        <View style={styles.queueRow}>
+          <Ionicons name="time-outline" size={12} color={theme.colors.accent} />
+          <Text style={styles.queueText} numberOfLines={1}>
+            {queued.length} istek sırada: {queued[0]}
+          </Text>
+          <Pressable onPress={onClearQueue} hitSlop={8} accessibilityLabel="Kuyruğu temizle">
+            <Text style={styles.queueClear}>temizle</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <View style={styles.row}>
         <Pressable
           onPress={onQuickActions}
@@ -101,6 +117,15 @@ export function Composer({
 }
 
 const styles = StyleSheet.create({
+  queueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+  },
+  queueText: { flex: 1, fontSize: 11.5, color: theme.colors.accent, fontFamily: 'Manrope_500Medium' },
+  queueClear: { fontSize: 11.5, color: theme.colors.textDim, fontFamily: 'Manrope_600SemiBold' },
   wrap: {
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,

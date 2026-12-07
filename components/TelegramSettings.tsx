@@ -28,7 +28,20 @@ export function TelegramSettings({ onConnected }: { onConnected?: () => void }) 
     }
     setLoading(true);
     try {
-      await saveTelegramConfig({ botToken: token.trim(), chatId: chatId.trim(), enabled });
+      const saved = await saveTelegramConfig({
+        botToken: token.trim(),
+        chatId: chatId.trim(),
+        enabled,
+      });
+      if (!saved) {
+        // SecureStore yazamadıysa "kaydedildi" demek yalan olur:
+        // token bir sonraki açılışta yok olurdu.
+        Alert.alert(
+          'Kaydedilemedi',
+          'Güvenli depoya yazılamadı. Cihaz kilidi (PIN/parmak izi) açık mı? Tekrar dene.'
+        );
+        return;
+      }
       Alert.alert('Kaydedildi', 'Telegram entegrasyonu güncellendi.');
       onConnected?.();
     } catch (e: any) {

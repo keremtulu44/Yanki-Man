@@ -1,0 +1,294 @@
+/**
+ * Yankı — veritabanı entegrasyon testleri
+ *
+ * GERÇEK SQLite üzerinde çalışır (node:sqlite). Test edilenler:
+ *  - migrasyon 0→2, idempotentlik, user_version
+ *  - kayıt oluştur/oku/listele/ara
+ *  - koşullu güncelleme ve ÇAKIŞMA (bayat sürüm ezmez)
+ *  - snapshot + geri alma (yeni sürüm olarak)
+ *  - geri almanın geri alınması (redo)
+ *  - transaction rollback (hata → hiçbir iz kalmaz)
+ *  - yumuşak silme
+ *
+ * Çalıştır:  npx tsx scripts/db.test.ts
+ */
+import { createNodeDriver } from './support/node-sqlite-driver';
+import { migrate, readSchemaVersion, schemaCompatible } from '../lib/db/migrate';
+import { SCHEMA_VERSION, pendingMigrations } from '../lib/db/schema';
+import {
+  createRecord,
+  getRecord,
+  listRecords,
+  searchRecords,
+  updateRecord,
+  restoreVersion,
+  listVersions,
+  softDeleteRecord,
+  diffRecord,
+  describeChanges,
+  isRecordType,
+} from '../lib/records';
+
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+
+function ok(cond: unknown, name: string, detail = '') {
+  if (cond) {
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failed++;
+    failures.push(name + (detail ? ` — ${detail}` : ''));
+    console.log(`  ✗ ${name}${detail ? ' — ' + detail : ''}`);
+  }
+}
+
+function eq(a: unknown, b: unknown, name: string) {
+  ok(JSON.stringify(a) === JSON.stringify(b), name, `beklenen: ${JSON.stringify(b)} gelen: ${JSON.stringify(a)}`);
+}
+
+async function main() {
+  /* -------------------------------------------------------- migrasyon --- */
+  console.log('\n[migrasyon]');
+  {
+    const d = createNodeDriver();
+    eq(await readSchemaVersion(d), 0, 'yeni DB user_version = 0');
+
+    const r1 = await migrate(d);
+    eq(r1.from, 0, 'migrasyon başlangıç sürümü 0');
+    eq(r1.to, SCHEMA_VERSION, `migrasyon sonrası v${SCHEMA_VERSION}`);
+    eq(r1.applied, [1, 2], 'uygulanan migrasyonlar [1,2]');
+
+    const r2 = await migrate(d);
+    eq(r2.applied, [], 'ikinci migrasyon idempotent (0 uygulama)');
+    eq(r2.to, SCHEMA_VERSION, 'ikinci sonrası sürüm aynı');
+
+    // Tablolar gerçekten var mı — gerçek sorgu
+    const tables = await d.all<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+    );
+    const names = tables.map((t) => t.name);
+    for (const t of ['records', 'record_versions', 'jobs', 'job_items', 'kv', 'chats', 'reminders', 'usage']) {
+      ok(names.includes(t), `tablo var: ${t}`);
+    }
+    d.close();
+  }
+
+  /* ------------------------------------------------- pendingMigrations --- */
+  console.log('\n[pendingMigrations]');
+  eq(pendingMigrations(0).map((m) => m.version), [1, 2], 'v0 → [1,2]');
+  eq(pendingMigrations(1).map((m) => m.version), [2], 'v1 → [2]');
+  eq(pendingMigrations(2).map((m) => m.version), [], 'v2 → []');
+  eq(pendingMigrations(9).map((m) => m.version), [], 'v9 → [] (ileri sürüm)');
+  ok(!schemaCompatible(SCHEMA_VERSION + 1).ok, 'ileri DB sürümü uyumsuz sayılır');
+  ok(schemaCompatible(SCHEMA_VERSION).ok, 'aynı sürüm uyumlu');
+  ok(schemaCompatible(1).ok, 'eski sürüm uyumlu (migrasyon bekler)');
+
+  /* ------------------------------------------------------------ kayıt --- */
+  console.log('\n[kayıt oluştur / oku / listele]');
+  {
+    const d = createNodeDriver();
+    await migrate(d);
+
+    const rec = await createRecord(d, { type: 'note', title: 'İlk not', body: 'içerik', now: 1000 });
+    eq(rec.version, 1, 'yeni kayıt v1');
+    eq(rec.archived, false, 'yeni kayıt arşivsiz');
+
+    const got = await getRecord(d, rec.id);
+    eq(got?.title, 'İlk not', 'okunan başlık');
+    eq(got?.body, 'içerik', 'okunan gövde');
+
+    // ATOMİKLİK: kayıt ile v1 sürüm izi aynı tx'te yazılır. İz olmadan
+    // kayıt kalırsa kayıt sonradan geri alınamaz — bu yüzden iz ZORUNLU.
+    const v1 = await listVersions(d, rec.id);
+    eq(v1.length, 1, 'createRecord: v1 sürüm izi yazıldı');
+    eq(v1[0].version, 1, 'iz v1');
+    const snap = JSON.parse(String((v1[0] as any).snapshot));
+    eq(snap.title, 'İlk not', 'v1 anlık görüntüsü başlığı taşıyor');
+    eq(snap.body, 'içerik', 'v1 anlık görüntüsü gövdeyi taşıyor');
+
+    await createRecord(d, { type: 'task', title: 'Görev', now: 2000 });
+    await createRecord(d, { type: 'note', title: 'İkinci not', now: 3000 });
+
+    eq((await listRecords(d)).length, 3, 'tüm kayıtlar: 3');
+    eq((await listRecords(d, { type: 'note' })).length, 2, 'note filtresi: 2');
+    eq((await listRecords(d, { type: 'task' })).length, 1, 'task filtresi: 1');
+    eq((await listRecords(d, { type: 'note' }))[0].title, 'İkinci not', 'en yeni önce sıralı');
+
+    eq((await searchRecords(d, 'ilk')).length, 1, 'LIKE arama: "ilk" 1 sonuç');
+    eq((await searchRecords(d, 'İLK')).length, 1, 'LIKE büyük/küçük harf');
+    eq((await searchRecords(d, '')).length, 0, 'boş arama 0 döner');
+
+    // geçersiz tür reddedilir
+    let threw = false;
+    try {
+      await createRecord(d, { type: 'hacker' as any, title: 'x' });
+    } catch {
+      threw = true;
+    }
+    ok(threw, 'geçersiz kayıt türü reddedilir');
+    ok(isRecordType('note') && !isRecordType('x'), 'isRecordType doğru');
+
+    d.close();
+  }
+
+  /* ----------------------------------------------- koşullu güncelleme --- */
+  console.log('\n[güncelleme + çakışma]');
+  {
+    const d = createNodeDriver();
+    await migrate(d);
+    const rec = await createRecord(d, { type: 'note', title: 'A', body: 'eski', now: 1000 });
+
+    // doğru sürümle güncelle
+    const u1 = await updateRecord(d, rec.id, { body: 'yeni' }, 1, 'test', 2000);
+    ok(u1.ok, 'v1 ile güncelleme başarılı');
+    eq(u1.record?.version, 2, 'güncelleme sonrası v2');
+    eq(u1.record?.body, 'yeni', 'gövde değişti');
+
+    // BAYAT sürümle güncelleme → çakışma, veri EZİLMEZ
+    const u2 = await updateRecord(d, rec.id, { body: 'ezici' }, 1, 'test', 3000);
+    ok(!u2.ok, 'bayat v1 ile güncelleme reddedilir');
+    eq(u2.reason, 'conflict', 'sebep: conflict');
+    const after = await getRecord(d, rec.id);
+    eq(after?.body, 'yeni', 'çakışmada gövde EZİLMEDİ');
+
+    // expectedVersion null → serbest güncelleme
+    const u3 = await updateRecord(d, rec.id, { body: 'serbest' }, null, 'test', 4000);
+    ok(u3.ok, 'null sürüm ile güncelleme serbest');
+    eq(u3.record?.version, 3, 'v3');
+
+    // değişiklik yoksa sürüm ARTMAMALI
+    const u4 = await updateRecord(d, rec.id, { body: 'serbest' }, 3, 'test', 5000);
+    ok(u4.ok, 'aynı içerik güncellemesi ok');
+    eq(u4.record?.version, 3, 'değişiklik yoksa sürüm artmaz');
+
+    // olmayan kayıt
+    const u5 = await updateRecord(d, 'yok', { body: 'x' }, 1, 'test', 6000);
+    eq(u5.reason, 'not_found', 'olmayan kayıt: not_found');
+
+    d.close();
+  }
+
+  /* ---------------------------------------------- snapshot + restore --- */
+  console.log('\n[snapshot / geri alma]');
+  {
+    const d = createNodeDriver();
+    await migrate(d);
+    const rec = await createRecord(d, { type: 'note', title: 'Sürüm', body: 'v1-gövde', now: 1000 });
+
+    await updateRecord(d, rec.id, { body: 'v2-gövde' }, 1, 'test', 2000);
+    await updateRecord(d, rec.id, { body: 'v3-gövde' }, 2, 'test', 3000);
+
+    const versions = await listVersions(d, rec.id);
+    eq(versions.length, 2, 'iki snapshot var (v1, v2)');
+    eq(versions.map((v) => v.version).sort(), [1, 2], 'snapshot sürümleri 1 ve 2');
+    eq(versions.find((v) => v.version === 1)?.source, 'test', 'snapshot kaynağı kaydedildi');
+
+    // v1'e geri dön → YENİ sürüm 4 olmalı, geçmiş bozulmamalı
+    const r1 = await restoreVersion(d, rec.id, 1, 3, 4000);
+    ok(r1.ok, 'v1 restore başarılı');
+    eq(r1.record?.version, 4, 'geri alma YENİ sürüm 4 olarak yazıldı');
+    eq(r1.record?.body, 'v1-gövde', 'gövde v1 içeriği');
+
+    // geçmiş hâlâ duruyor mu
+    eq((await listVersions(d, rec.id)).length, 3, 'geçmiş 3 snapshot (silinmedi)');
+
+    // geri almanın geri alınması → v3 içeriğine dönüş mümkün
+    const r2 = await restoreVersion(d, rec.id, 3, 4, 5000);
+    ok(r2.ok, 'geri almanın geri alınması (redo) çalışır');
+    eq(r2.record?.body, 'v3-gövde', 'v3 içeriğine döndü');
+    eq(r2.record?.version, 5, 'yeni sürüm 5');
+
+    // bayat sürümle restore → çakışma
+    const r3 = await restoreVersion(d, rec.id, 1, 4, 6000);
+    ok(!r3.ok, 'bayat sürümle restore reddedilir');
+    eq(r3.reason, 'conflict', 'restore çakışması');
+
+    // olmayan sürüm
+    const r4 = await restoreVersion(d, rec.id, 99, null, 7000);
+    eq(r4.reason, 'version_not_found', 'olmayan sürüm');
+
+    d.close();
+  }
+
+  /* ----------------------------------------------- transaction rollback */
+  console.log('\n[transaction rollback]');
+  {
+    const d = createNodeDriver();
+    await migrate(d);
+    const rec = await createRecord(d, { type: 'note', title: 'T', body: 'orijinal', now: 1000 });
+
+    // tx içinde hata → ne snapshot ne güncelleme kalmalı
+    let threw = false;
+    try {
+      await d.tx(async (t) => {
+        await t.run(
+          `INSERT INTO record_versions (recordId, version, snapshot, at, source) VALUES (?,?,?,?,?)`,
+          [rec.id, 1, '{"body":"sahte"}', 2000, 'rollback-test']
+        );
+        await t.run(`UPDATE records SET body = 'bozuk' WHERE id = ?`, [rec.id]);
+        throw new Error('test hatası');
+      });
+    } catch {
+      threw = true;
+    }
+    ok(threw, 'tx hata fırlattı');
+    const after = await getRecord(d, rec.id);
+    eq(after?.body, 'orijinal', 'rollback: gövde korunuyor');
+    eq(after?.version, 1, 'rollback: sürüm korunuyor');
+    // createRecord artık v1 izini de yazar (atomik). Rollback sonrası
+    // geriye YALNIZ o meşru v1 kalmalı; testin yazdığı sahte iz kalmamalı.
+    const versAfter = await listVersions(d, rec.id);
+    eq(versAfter.length, 1, 'rollback: yalnız v1 izi kalıyor');
+    ok(
+      !versAfter.some((v) => String((v as any).snapshot ?? '').includes('sahte')),
+      'rollback: sahte snapshot yazılmadı'
+    );
+
+    d.close();
+  }
+
+  /* ---------------------------------------------- yumuşak silme / diff */
+  console.log('\n[silme ve diff]');
+  {
+    const d = createNodeDriver();
+    await migrate(d);
+    const rec = await createRecord(d, { type: 'note', title: 'Sil', body: 'x', now: 1000 });
+
+    const del = await softDeleteRecord(d, rec.id, 1, 2000);
+    ok(del.ok, 'yumuşak silme ok');
+    const gone = await getRecord(d, rec.id);
+    ok(gone?.deletedAt != null, 'deletedAt işaretlendi');
+    ok(gone != null, 'kayıt DB\'den silinmedi (geri alınabilir)');
+    eq((await listRecords(d)).length, 0, 'liste silinmişi göstermez');
+    eq((await listRecords(d, { includeDeleted: true })).length, 1, 'includeDeleted ile görünür');
+
+    // silinmiş kaydı güncelleme reddedilir
+    const u = await updateRecord(d, rec.id, { body: 'yeni' }, null, 'test', 3000);
+    eq(u.reason, 'deleted', 'silinmiş kayıt güncellenemez');
+
+    // diff
+    const base = { ...rec, version: 1, deletedAt: null };
+    const changes = diffRecord(base as any, { title: 'Yeni', body: 'x' });
+    eq(changes.length, 1, 'diff: 1 değişiklik');
+    eq(changes[0].field, 'title', 'diff alanı: title');
+    ok(describeChanges(changes)?.includes('Yeni'), 'describeChanges okunur metin');
+    eq(describeChanges([]), null, 'değişiklik yoksa null');
+
+    d.close();
+  }
+
+  /* ------------------------------------------------- özet */
+  console.log(`\n${passed} geçti, ${failed} başarısız`);
+  if (failed > 0) {
+    console.log('\nBaşarısızlar:');
+    failures.forEach((f) => console.log(' - ' + f));
+    process.exit(1);
+  }
+}
+
+main().catch((e) => {
+  console.error('Test çöktü:', e);
+  process.exit(1);
+});

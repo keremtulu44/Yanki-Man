@@ -47,6 +47,8 @@ export function ChatScreen({
   onExpand,
   onQuickActions,
   onSuggestion,
+  queued,
+  onClearQueue,
 }: {
   messages: Message[];
   mode: AppMode;
@@ -62,6 +64,9 @@ export function ChatScreen({
   onExpand: (m: Message) => void;
   onQuickActions: () => void;
   onSuggestion: (text: string) => void;
+  /** İş sürerken sıraya alınmış mesajlar — görünür kalmalı */
+  queued?: string[];
+  onClearQueue?: () => void;
 }) {
   const listRef = useRef<FlatList<Message>>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -213,6 +218,8 @@ export function ChatScreen({
         onStop={onStop}
         onQuickActions={onQuickActions}
         mode={mode}
+        queued={queued}
+        onClearQueue={onClearQueue}
       />
     </View>
   );

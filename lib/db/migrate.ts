@@ -10,7 +10,7 @@
  * PRAGMA user_version transaction içinde çalışır (SQLite bunu destekler).
  */
 import { SqlDriver } from './driver';
-import { SCHEMA_VERSION, pendingMigrations } from './schema';
+import { SCHEMA_VERSION, pendingMigrations, MIGRATIONS } from './schema';
 
 export interface MigrationResult {
   from: number;
@@ -53,6 +53,44 @@ export async function migrate(
 
   const to = await readSchemaVersion(d);
   return { from, to, applied };
+}
+
+/**
+ * Şema onarımı: `user_version` güncel olsa bile eksik tabloları tamamlar.
+ *
+ * Neden gerekli: cihazda eski bir kurulumda sürüm numarası yüksek ama bir
+ * tablo bloğu hiç uygulanmamış olabilir (ör. `kv`/`jobs` yok). Böyle bir
+ * durumda ilk `prepareAsync` "no such table" ile reddedilir ve tüm yazma
+ * yolları sessizce düşer (kullanıcı: "Oluştur çalışmıyor").
+ *
+ * Güvenli: bütün DDL `IF NOT EXISTS` (idempotent); eksik tablo yoksa
+ * hiçbir şey yapmaz. Tablo adları DDL'den türetilir — yeni migrasyon
+ * eklenince liste güncelleme gerekmez.
+ */
+export async function ensureSchema(
+  d: SqlDriver,
+  onRepair?: (missing: string[]) => void
+): Promise<string[]> {
+  const required = new Set<string>();
+  for (const m of MIGRATIONS) {
+    for (const match of m.sql.matchAll(/CREATE TABLE IF NOT EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi)) {
+      required.add(match[1]);
+    }
+  }
+  const missing: string[] = [];
+  for (const name of required) {
+    const row = await d.one<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name = ?",
+      [name]
+    );
+    if (!row) missing.push(name);
+  }
+  if (!missing.length) return [];
+  await d.tx(async (t) => {
+    for (const m of MIGRATIONS) await t.exec(m.sql);
+  });
+  onRepair?.(missing);
+  return missing;
 }
 
 /**

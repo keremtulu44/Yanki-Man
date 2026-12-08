@@ -40,6 +40,26 @@ function uiContext(d: any): ActionContext {
 }
 
 /**
+ * Hatanın özünü öne çıkar. expo-sqlite hataları iki satırlı gelir:
+ *   "Call to function 'NativeDatabase.prepareAsync' has been rejected.\n→ Caused by: [Error: no such table: kv]"
+ * Toast3 satırda klibiğini için asıl SQLite sebebini ilk satıra alıyoruz.
+ */
+function dbErrDetail(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e ?? 'bilinmeyen hata');
+  const idx = msg.indexOf('Caused by');
+  if (idx >= 0) {
+    const tail = msg
+      .slice(idx)
+      .replace(/^.*Caused by:\s*/i, '')
+      .replace(/^\[Error:\s*/i, '')
+      .replace(/\]$/, '')
+      .trim();
+    if (tail) return tail;
+  }
+  return msg.split('\n')[0];
+}
+
+/**
  * Kayıtlar ekranı — ilk paketin GÖRÜNÜR yüzü.
  *
  * Neler yapılabilir:
@@ -101,7 +121,9 @@ export function RecordsScreen({
       const j = await listJobs(d, { limit: 12 });
       setJobs(j);
     } catch (e: any) {
-      toast(String(e?.message || 'Kayıtlar okunamadı'), 'error');
+      const detail = dbErrDetail(e);
+      console.log('[DBERR] load:', detail);
+      toast(detail || 'Kayıtlar okunamadı', 'error');
       setRecords([]);
     } finally {
       setBusy(false);
@@ -345,7 +367,8 @@ export function RecordsScreen({
       toast('Kayıt oluşturuldu · v1', 'success');
       await load();
     } catch (e: any) {
-      const detail = e?.message || String(e || 'bilinmeyen hata');
+      const detail = dbErrDetail(e);
+      console.log('[DBERR] create:', detail);
       toast(`Kayıt oluşturulamadı: ${detail}`, 'error');
     } finally {
       setBusy(false);

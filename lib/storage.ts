@@ -6,7 +6,7 @@ import * as SQLite from 'expo-sqlite';
 import * as SecureStore from 'expo-secure-store';
 import { Message, Reminder, WatchItem, Routine, ObservationLog } from './types';
 import { createExpoDriver } from './db/expo-driver';
-import { migrate, schemaCompatible } from './db/migrate';
+import { migrate, schemaCompatible, ensureSchema } from './db/migrate';
 import { createReadOnlyDatabaseFacade, createReadOnlyDriver } from './db/read-only';
 import type { SqlDriver } from './db/driver';
 
@@ -114,6 +114,9 @@ async function initializeDB():Promise<SQLite.SQLiteDatabase|null>{
     await opened.execAsync(LEGACY_SCHEMA);
     const writableDriver=createExpoDriver(opened);
     const result=await migrate(writableDriver,(v)=>console.log(`[db] migrasyon v${v} uygulandı`));
+    // user_version güncel olsa bile eksik tablo varsa tamamla (eski kurulum onarımı).
+    const repaired=await ensureSchema(writableDriver);
+    if(repaired.length) console.warn('[db] ONARIM: eksik tablolar tamamlandı →',repaired.join(', '));
     const migratedVersion=userVersionFrom(await opened.getFirstAsync<{ user_version:number }>('PRAGMA user_version'));
     const migratedCompatibility=schemaCompatible(migratedVersion);
     dbState.version=migratedVersion;
@@ -192,7 +195,7 @@ export async function getDriverReadOnly():Promise<SqlDriver|null>{
 
 // --- Chats ---
 export interface ChatRecord { id:string; role:'user'|'assistant'; content:string; model?:string; createdAt:number; }
-export async function saveChatMessage(msg:ChatRecord){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO chats (id, role, content, model, createdAt) VALUES (?,?,?,?,?)',[msg.id,msg.role,msg.content,msg.model||null,msg.createdAt]); }catch{} }
+export async function saveChatMessage(msg:ChatRecord){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO chats (id, role, content, model, createdAt) VALUES (?,?,?,?,?)',[msg.id,msg.role,msg.content,msg.model||null,msg.createdAt]); }catch(e){ console.warn('[DBERR] saveChatMessage:', e instanceof Error?e.message:e); } }
 /**
  * En son N mesaj (eskiden yeniye).
  * ÖNEMLİ: eski sürüm ORDER BY createdAt ASC LIMIT n kullanıyordu; 200 mesajdan sonra
@@ -339,7 +342,7 @@ export async function saveUsageRow(row:UsageRow){
     if (Math.random() < 0.05) {
       await d.runAsync('DELETE FROM usage WHERE at < ?', [Date.now() - 30*24*60*60*1000]);
     }
-  }catch{}
+  }catch(e){ console.warn('[DBERR] saveUsageRow:', e instanceof Error?e.message:e); }
 }
 export async function getUsageSince(since:number):Promise<UsageRow[]>{
   const d=await getDB(); if(!d) return [];

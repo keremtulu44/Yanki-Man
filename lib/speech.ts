@@ -58,6 +58,15 @@ function dbg(...args: unknown[]) {
 
 let bound = false;
 let sessionActive = false;
+/**
+ * "no-speech" yeniden başlatma sayacı: hızlı vazgeçiş (bazı servisler
+ * ~1 sn'de no-speech döndürüyor) paneli öldürmesin diye en fazla 2 kez
+ * aynı seçimiyle yeniden başlar. `swallowEnds`, yeniden başlatmanın
+ * hemen ardından gelen ESKİ oturumun `end` olayını yutmak içindir.
+ */
+let noSpeechRetries = 0;
+let swallowEnds = 0;
+let lastStartOptions: Record<string, unknown> | null = null;
 const startGate = createSpeechStartGate();
 let currentCallbacks: SpeechCallbacks | null = null;
 const subscriptions: { remove: () => void }[] = [];
@@ -157,8 +166,35 @@ function bind() {
       const code = String(event.error || '');
       dbg('olay: error', code, event.message ?? '');
       if (!cb) return;
-      if (code === 'aborted' || code === 'no-speech' || code === 'speech-timeout') {
-        // Kullanıcı iptal etti / ses yok: sessizce bitir
+      if (code === 'aborted') {
+        // Kullanıcı iptal etti: sessizce bitir
+        finishSession('cancel');
+        cb.onEnd?.();
+        return;
+      }
+      // Hızlı "no-speech" vazgeçişini yeniden başlatma ile yumuşat (en fazla 2):
+      // panel yaşar, kullanıcı konuşmaya devam edebilir. Bu cihazda servis
+      // ~1,1 sn'de no-speech döndürüyordu (log ile kanıtlandı).
+      if (
+        (code === 'no-speech' || code === 'speech-timeout') &&
+        sessionActive &&
+        lastStartOptions &&
+        noSpeechRetries < 2
+      ) {
+        noSpeechRetries += 1;
+        swallowEnds += 1;
+        dbg('no-speech → yeniden başlat', noSpeechRetries);
+        try {
+          SR.start(lastStartOptions as any);
+        } catch {
+          swallowEnds = Math.max(0, swallowEnds - 1);
+          finishSession('cancel');
+          cb.onEnd?.();
+        }
+        return;
+      }
+      if (code === 'no-speech' || code === 'speech-timeout') {
+        // Ses yok (denemeler bitti): sessizce bitir
         finishSession('cancel');
         cb.onEnd?.();
         return;
@@ -169,6 +205,13 @@ function bind() {
 
   subscriptions.push(
     SR.addListener('end', () => {
+      // Yeniden başlatmanın ardından gelen ESKİ oturumun `end` olayı
+      // paneli kapatmasın (yeni oturum zaten başladı).
+      if (swallowEnds > 0) {
+        swallowEnds -= 1;
+        dbg('olay: end (yeniden başlatma için yoksayıldı)');
+        return;
+      }
       dbg('olay: end (tanıyıcı kapandı)');
       finishSession('end');
     })
@@ -289,8 +332,10 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
   try {
     if (!startGate.isCurrent(generation)) return;
     sessionActive = true;
+    noSpeechRetries = 0;
+    swallowEnds = 0;
     dbg('SR.start çağrılıyor…');
-    await SR.start({
+    const startOptions = {
       lang: locale,
       interimResults: true,
       continuous: false,
@@ -303,12 +348,18 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
       androidIntentOptions: {
         EXTRA_LANGUAGE_MODEL: 'free_form',
         EXTRA_PARTIAL_RESULTS: true,
-        // Konuşma bitince otomatik dur
-        EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 1800,
-        EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 900,
-        EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 1800,
+        // EXTRA_SPEECH_INPUT_* süreleri BİLEREK KALDIRILDI (v1.2.3):
+        // 900 ms'lik MINIMUM_LENGTH bu cihazda (Android 17/Samsung) iki
+        // hataya yol açıyordu — log ile kanıtlandı:
+        //  • konuşulmadığında ~1,1 sn'de "no-speech" (panel anında kapanıyordu)
+        //  • ~900 ms altı konuşmalarda partial DOLU ama onResults() FİNAL
+        //    BOŞ → otomatik gönderim hiç tetiklenmiyordu.
+        // Servis varsayılanları geniş dinleme penceresi verir; oturum
+        // sınırı JS bekçilerimizde (20 sn sert / 2,6 sn sessizlik).
       },
-    } as any);
+    };
+    lastStartOptions = startOptions;
+    await SR.start(startOptions as any);
     dbg('SR.start döndü (native olaylar bekleniyor)');
   } catch (e: any) {
     dbg('SR.start HATASI:', e?.message ?? e);

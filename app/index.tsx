@@ -1470,12 +1470,18 @@ export default function Home() {
             },
             onEnd: () => {
               if (modeRef.current !== 'listening') return;
-              // Final gelmediyse kısmi metni düzenleme için overlay'de tut.
+              const partial = partialRef.current.trim();
               setMode('idle');
               modeRef.current = 'idle';
-              const hasPartial = !!partialRef.current.trim();
-              setVoiceOpen(hasPartial);
-              if (!hasPartial) {
+              setVoiceOpen(false);
+              if (partial) {
+                // Servis FİNAL sonucu boş döndüğünde (Android 17 log'u ile
+                // kanıtlandı: partial dolu, onResults []) konuşma kaybolmasın —
+                // kısmi metni doğrudan gönder.
+                void send(partial, true).catch((e: any) => {
+                  toast(e?.message || 'Sesli istek gönderilemedi', 'error');
+                });
+              } else {
                 const active = voiceSessionRef.current;
                 if (active && active.getState().phase !== 'ended') active.cancel();
               }

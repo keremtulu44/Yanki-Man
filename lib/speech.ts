@@ -13,13 +13,21 @@
  *    tanıyıcıyı çökertiyor) — çağıran taraf `stopSpeaking()` çağırır, burada
  *    da son bir güvence olarak `abort` edilir.
  *  • Tanıma servisi yok / dil paketi yok → Türkçe, eyleme dönük mesaj.
+ *
+ * KRİTİK (release SIGSEGV düzeltmesi — "mikrofon tuşuna basınca anında çökme"):
+ *  Paketin `addSpeechRecognitionListener` export'u `addListener` metodunu
+ *  `this` BAĞLAMINDAN ÇIKARIP bare olarak sunuyor:
+ *      export const addSpeechRecognitionListener = Module.addListener;
+ *  Bare çağrída `this = undefined` olur. EventEmitter'ın C++ `addListenerHost`
+ *  fonksiyonu `thisValue.getObject(runtime)` çağırır; jsi.h'de bu yöntem
+ *  yalnız `assert(isObject())` ile korunur — release (NDEBUG) derlemesinde
+ *  assert silinir, `cloneObject(nullptr)` → Hermes'te null+0xa8 okuma →
+ *  **SIGSEGV (mqt_js), uygulama anında kapanır**. (tombstone_31/00 ile
+ *  doğrulandı: DecoratedHostFunction → libexpo-modules-core → libhermes.)
+ *  Bu yüzden burada HER ŞEY `SR.` üzerinden metod çağrısı yapılır;
+ *  paketin bare export'ları (addListener / isRecognitionAvailable) KULLANILMAZ.
  */
-import {
-  ExpoSpeechRecognitionModule as SR,
-  addSpeechRecognitionListener,
-  isRecognitionAvailable,
-  getSupportedLocales,
-} from 'expo-speech-recognition';
+import { ExpoSpeechRecognitionModule as SR, getSupportedLocales } from 'expo-speech-recognition';
 import { createSpeechStartGate } from './speech-start-gate';
 
 export type SpeechState = 'idle' | 'listening' | 'processing';
@@ -85,7 +93,7 @@ function bind() {
   bound = true;
 
   subscriptions.push(
-    addSpeechRecognitionListener('start', () => {
+    SR.addListener('start', () => {
       live()?.onStart?.();
       if (hardTimer) clearTimeout(hardTimer);
       hardTimer = setTimeout(() => {
@@ -99,13 +107,13 @@ function bind() {
   );
 
   subscriptions.push(
-    addSpeechRecognitionListener('speechstart', () => {
+    SR.addListener('speechstart', () => {
       armSilenceTimer();
     })
   );
 
   subscriptions.push(
-    addSpeechRecognitionListener('result', (event) => {
+    SR.addListener('result', (event) => {
       const cb = live();
       if (!cb) return;
       const transcript = event.results?.[0]?.transcript?.trim();
@@ -123,13 +131,13 @@ function bind() {
   );
 
   subscriptions.push(
-    addSpeechRecognitionListener('nomatch', () => {
+    SR.addListener('nomatch', () => {
       // Sessizlik / anlaşılamayan ses: hata saymayız, oturum sonu gelir.
     })
   );
 
   subscriptions.push(
-    addSpeechRecognitionListener('error', (event) => {
+    SR.addListener('error', (event) => {
       const cb = live();
       if (!cb) return;
       const code = String(event.error || '');
@@ -144,13 +152,13 @@ function bind() {
   );
 
   subscriptions.push(
-    addSpeechRecognitionListener('end', () => {
+    SR.addListener('end', () => {
       finishSession('end');
     })
   );
 
   subscriptions.push(
-    addSpeechRecognitionListener('volumechange', (event) => {
+    SR.addListener('volumechange', (event) => {
       const v = typeof event?.value === 'number' ? event.value : 0;
       // SDK belgesi: -2..10 → 0..1 (konuşma anında 0'a yakın olabilir)
       live()?.onVolume?.(Math.max(0, Math.min(1, (v + 2) / 12)));
@@ -200,7 +208,7 @@ export async function ensureMicPermission(): Promise<boolean> {
 /** Tanıma bu cihazda gerçekten kullanılabilir mi? (servis + dil paketi) */
 export async function isSpeechAvailable(): Promise<boolean> {
   try {
-    return !!isRecognitionAvailable();
+    return !!SR.isRecognitionAvailable();
   } catch {
     return false;
   }
@@ -237,7 +245,7 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
   bind();
   currentCallbacks = callbacks;
 
-  if (!isRecognitionAvailable()) {
+  if (!SR.isRecognitionAvailable()) {
     const message = 'Bu cihazda konuşma tanıma yok. Google uygulamasını güncelle.';
     if (startGate.isCurrent(generation) && currentCallbacks === callbacks) {
       currentCallbacks = null;

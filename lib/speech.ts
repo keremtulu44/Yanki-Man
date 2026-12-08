@@ -46,6 +46,16 @@ const LISTEN_TIMEOUT = 20_000;
 /** Son kısmi sonuçtan sonra sessizlik: otomatik bitir (ms) */
 const SILENCE_TIMEOUT = 2_600;
 
+/**
+ * Teşhis logu — release APK'da logcat `ReactNativeJS` etiketiyle okunur:
+ *   adb logcat -d -s ReactNativeJS
+ * "Panel 1 sn'de sessizce kapanıyor" gibi belirsiz arızaları olay-bazlı
+ * izlemek için. `volumechange` LOG LANMAZ (120 ms'de bir gelir, logu boğar).
+ */
+function dbg(...args: unknown[]) {
+  console.log('[SES]', ...args);
+}
+
 let bound = false;
 let sessionActive = false;
 const startGate = createSpeechStartGate();
@@ -71,6 +81,7 @@ function finishSession(reason: 'end' | 'error' | 'cancel', errorMessage?: string
   const wasActive = sessionActive;
   sessionActive = false;
   clearTimers();
+  dbg('finishSession:', reason, errorMessage ?? '');
   if (!wasActive || !cb) return;
   if (reason === 'end') cb.onEnd?.();
   if (reason === 'error' && errorMessage) cb.onError?.(errorMessage);
@@ -94,6 +105,7 @@ function bind() {
 
   subscriptions.push(
     SR.addListener('start', () => {
+      dbg('olay: start (tanıyıcı hazır)');
       live()?.onStart?.();
       if (hardTimer) clearTimeout(hardTimer);
       hardTimer = setTimeout(() => {
@@ -108,6 +120,7 @@ function bind() {
 
   subscriptions.push(
     SR.addListener('speechstart', () => {
+      dbg('olay: speechstart (ses algılandı)');
       armSilenceTimer();
     })
   );
@@ -115,8 +128,9 @@ function bind() {
   subscriptions.push(
     SR.addListener('result', (event) => {
       const cb = live();
-      if (!cb) return;
       const transcript = event.results?.[0]?.transcript?.trim();
+      dbg('olay: result final=', event.isFinal, 'metin=', (transcript || '').slice(0, 60));
+      if (!cb) return;
       if (!transcript) return;
       if (event.isFinal) {
         // Tek final sonuç: çift gönderimi engelle
@@ -133,14 +147,16 @@ function bind() {
   subscriptions.push(
     SR.addListener('nomatch', () => {
       // Sessizlik / anlaşılamayan ses: hata saymayız, oturum sonu gelir.
+      dbg('olay: nomatch (ses anlaşılmadı)');
     })
   );
 
   subscriptions.push(
     SR.addListener('error', (event) => {
       const cb = live();
-      if (!cb) return;
       const code = String(event.error || '');
+      dbg('olay: error', code, event.message ?? '');
+      if (!cb) return;
       if (code === 'aborted' || code === 'no-speech' || code === 'speech-timeout') {
         // Kullanıcı iptal etti / ses yok: sessizce bitir
         finishSession('cancel');
@@ -153,6 +169,7 @@ function bind() {
 
   subscriptions.push(
     SR.addListener('end', () => {
+      dbg('olay: end (tanıyıcı kapandı)');
       finishSession('end');
     })
   );
@@ -239,13 +256,16 @@ export function isListening(): boolean {
 }
 
 export async function startListening(callbacks: SpeechCallbacks, locale: string = 'tr-TR') {
+  dbg('startListening →', locale);
   // Önceki oturum takılı kaldıysa temizle; yeni istek eskisini geçersiz kılsın.
   if (sessionActive) await cancelListening();
   const generation = startGate.begin();
   bind();
   currentCallbacks = callbacks;
 
-  if (!SR.isRecognitionAvailable()) {
+  const available = SR.isRecognitionAvailable();
+  dbg('tanıma kullanılabilir:', available);
+  if (!available) {
     const message = 'Bu cihazda konuşma tanıma yok. Google uygulamasını güncelle.';
     if (startGate.isCurrent(generation) && currentCallbacks === callbacks) {
       currentCallbacks = null;
@@ -255,6 +275,7 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
   }
 
   const micOk = await ensureMicPermission();
+  dbg('mikrofon izni:', micOk, '· gate güncel:', startGate.isCurrent(generation));
   // Permission sheet may outlive the bounded follow-up window or user cancel.
   // Never start a native recognizer after that request has been invalidated.
   if (!startGate.isCurrent(generation)) return;
@@ -268,6 +289,7 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
   try {
     if (!startGate.isCurrent(generation)) return;
     sessionActive = true;
+    dbg('SR.start çağrılıyor…');
     await SR.start({
       lang: locale,
       interimResults: true,
@@ -287,7 +309,9 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
         EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 1800,
       },
     } as any);
+    dbg('SR.start döndü (native olaylar bekleniyor)');
   } catch (e: any) {
+    dbg('SR.start HATASI:', e?.message ?? e);
     // A cancelled/stale native start must not notify a later UI turn.
     if (!startGate.isCurrent(generation)) return;
     sessionActive = false;
@@ -308,6 +332,7 @@ export async function stopListening() {
 
 /** Sonucu beklemeden iptal eder (arayüz kapandığında). */
 export async function cancelListening() {
+  dbg('cancelListening (iptal edildi)');
   startGate.invalidate();
   sessionActive = false;
   currentCallbacks = null;

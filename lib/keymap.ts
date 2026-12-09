@@ -1,0 +1,117 @@
+/**
+ * Yankı — tuş atama köprüsü (JS ↔ native, dosya üzerinden; modül yok)
+ *
+ * ── NE YAPAR ────────────────────────────────────────────────────────────
+ *  • `keymap.json` (UI→native): tetik tuşu, basış sayısı, pencere, yakalama
+ *    modu. Native servis `FileObserver` ile yazar yazmaz yeniden okur.
+ *  • `media-keymap.json` (native→UI): gelen tuş olayları + tetik kaydı
+ *    (en yeni başta, native ~40 kayıtla sınırlar).
+ *  • `media-service.json` (native→UI): 30 sn kalp atışı — hangi yol aktif,
+ *    izinler, slot sondaylası, son hata.
+ *
+ * ── DOSYA KÖPRÜSÜ NEDEN ────────────────────────────────────────────────
+ *  `context.filesDir` == expo-file-system `documentDirectory` kökü;
+ *  native modül ret edilmişti. RN timer'ları arka planda durduğu için
+ *  tetik push'u native→JS `emitDeviceEvent` ile yapılır — dosyalar yalnız
+ *  durum + tetik yedeği (`js:false` kaydı) taşır.
+ *
+ * Ayrıştırıcılar saf JS olduğu için `lib/keymap-parse.ts`'te durur
+ * (Node testleri RN importu olmadan koşar — `lib/headphone-watch` deseni).
+ */
+import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+
+import {
+  Keymap,
+  KeymapEventRecord,
+  KeymapTrigger,
+  ServiceStatus,
+  keyNameOf,
+  parseKeymap,
+  parseKeymapEvents,
+  parseServiceStatus,
+} from './keymap-parse';
+import type { MediaCmd } from './media-cmd';
+
+export * from './keymap-parse';
+
+const KEYMAP_FILE = 'keymap.json';
+const EVENTS_FILE = 'media-keymap.json';
+const SERVICE_FILE = 'media-service.json';
+const MEDIA_CMD_FILE = 'media-cmd.json';
+
+function docDir(): string | null {
+  const d = (FileSystem as unknown as { documentDirectory?: string | null }).documentDirectory;
+  return d ?? null;
+}
+
+async function readRaw(file: string): Promise<{ raw: string | null; error?: string; fileFound: boolean }> {
+  if (Platform.OS !== 'android') return { raw: null, fileFound: false, error: 'yalnız Android' };
+  const dir = docDir();
+  if (!dir) return { raw: null, fileFound: false, error: 'dizin erişilemedi' };
+  try {
+    const info = await FileSystem.getInfoAsync(dir + file);
+    if (!info.exists) return { raw: null, fileFound: false };
+    const raw = await FileSystem.readAsStringAsync(dir + file);
+    return { raw, fileFound: true };
+  } catch (e) {
+    return { raw: null, fileFound: false, error: e instanceof Error ? e.message : 'okunamadı' };
+  }
+}
+
+/** Güncel yapılandırma (yok/bozuk → varsayılanlar). */
+export async function readKeymap(): Promise<{ keymap: Keymap; fileFound: boolean; error?: string }> {
+  const { raw, fileFound, error } = await readRaw(KEYMAP_FILE);
+  return { keymap: parseKeymap(raw), fileFound, error };
+}
+
+/**
+ * Yapılandırmayı yazar → native `FileObserver` anında yeniden okur.
+ *
+ * Doğrudan hedef dosyaya yazılır: native CLOSE_WRITE olayını dinler;
+ * tmp+rename olayı tetiklemezdi. Yazma ortada kesilirse dosya bozuk olur,
+ * iki taraf da varsayılanlara düşer; bir sonraki kayıt düzeltir.
+ */
+export async function writeKeymap(
+  patch: Partial<Omit<Keymap, 'trigger'>> & { trigger?: Partial<KeymapTrigger> },
+): Promise<void> {
+  const dir = docDir();
+  if (!dir) throw new Error('dizin erişilemedi');
+  const { keymap } = await readKeymap();
+  const next: Keymap = {
+    ...keymap,
+    ...patch,
+    trigger: { ...keymap.trigger, ...(patch.trigger ?? {}) },
+    updatedAt: Date.now(),
+  };
+  // ad, keyCode'dan türetilmiş olsun ki UI ile native aynı adı görsün
+  next.trigger.name = keyNameOf(next.trigger.keyCode);
+  next.trigger.pattern = next.trigger.holdMs > 0 ? 'hold' : 'triple';
+  await FileSystem.writeAsStringAsync(dir + KEYMAP_FILE, JSON.stringify(next, null, 2));
+}
+
+/**
+ * Medya komutu → native servis (dosya köprüsü, modül yok).
+ * `YankiMediaService` `media-cmd.json`'ı `FileObserver` ile izler; yazılır
+ * yazılmaz komut uygulanır (oynat/durdur/ileri/geri/ses). Yalnız Android.
+ */
+export async function sendMediaCommand(cmd: MediaCmd): Promise<void> {
+  const dir = docDir();
+  if (!dir) throw new Error('dizin erişilemedi');
+  await FileSystem.writeAsStringAsync(
+    dir + MEDIA_CMD_FILE,
+    JSON.stringify({ ...cmd, at: Date.now() }),
+  );
+}
+
+/** Tuş olayları + tetik kayıtları (en yeni başta). */
+export async function readKeymapEvents(): Promise<{ events: KeymapEventRecord[]; fileFound: boolean; error?: string }> {
+  const { raw, fileFound, error } = await readRaw(EVENTS_FILE);
+  return { events: parseKeymapEvents(raw), fileFound, error };
+}
+
+/** Servis kalp atışı; dosya yoksa null (servis hiç başlamamış olabilir). */
+export async function readServiceStatus(): Promise<{ status: ServiceStatus | null; fileFound: boolean; error?: string }> {
+  const { raw, fileFound, error } = await readRaw(SERVICE_FILE);
+  return { status: parseServiceStatus(raw), fileFound, error };
+}

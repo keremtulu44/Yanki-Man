@@ -26,6 +26,10 @@ import java.util.Locale
  *  • ACTION_MEDIA_BUTTON broadcast'i manifest üzerinden dinlenir.
  *  • Kim geldi, ne zaman geldi, kaç kez geldi kaydedilir.
  *
+ * GÜNCELLEME (v1.3): tuş YAKALAMA artık `YankiMediaService` içinde —
+ * kullanıcı onayıyla — iki yolla var (setOnMediaKeyListener / MediaSession).
+ * Bu alıcı yine yalnız GÖZLEM yapar (teşhis); yakalama görevi yoktur.
+ *
  * ÖNEMLİ TEKNİK GERÇEK:
  *  Android 5.0'dan beri ACTION_MEDIA_BUTTON sıralı (ordered) broadcast
  *  olarak öncelikli MediaSession'a gider; manifest alıcısı ÇOĞU ZAMAN
@@ -166,6 +170,9 @@ class MediaKeyDiagReceiver : BroadcastReceiver() {
         android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> "NEXT"
         android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "PREVIOUS"
         android.view.KeyEvent.KEYCODE_MEDIA_STOP -> "STOP"
+        android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> "REWIND"
+        android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "FAST_FORWARD"
+        android.view.KeyEvent.KEYCODE_MEDIA_RECORD -> "RECORD"
         android.view.KeyEvent.KEYCODE_VOICE_ASSIST -> "VOICE_ASSIST"
         android.view.KeyEvent.KEYCODE_ASSIST -> "ASSIST"
         else -> "KEYCODE_$code"

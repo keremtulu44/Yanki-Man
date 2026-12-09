@@ -173,6 +173,40 @@ export async function openTtsInstallScreen(): Promise<boolean> {
   }
 }
 
+/**
+ * Android "Notification access" sayfası — `YankiNotificationListener`'ın
+ * etkinleşmesi kullanıcı onayı ister (temel yakalama yolunun tuş iletimi
+ * için gerekli). Sistem sayfası açılır; Yankı bildirimleri OKUMAZ.
+ */
+export async function openNotificationListenerSettings(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    await Linking.sendIntent('android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS');
+    return true;
+  } catch {
+    return openAppSettings();
+  }
+}
+
+/**
+ * Samsung (One UI) "Asla uyutulmayacak" uygulama listesi — arka plan
+ * pil muafiyeti. Araştırma (2026-12): deeplink
+ * `com.samsung.android.sm.ACTION_OPEN_CHECKABLE_LISTACTIVITY` +
+ * `activity_type=2` doğrudan o listeyi açar; bulunamazsa uygulama
+ * ayarları sayfasına düşer (pil bölümü oradadır).
+ */
+export async function openSamsungBatterySettings(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    await Linking.sendIntent('com.samsung.android.sm.ACTION_OPEN_CHECKABLE_LISTACTIVITY', [
+      { key: 'activity_type', value: '2' },
+    ]);
+    return true;
+  } catch {
+    return openAppSettings();
+  }
+}
+
 /* --------------------------------------------------------------- özet --- */
 
 export async function snapshot(): Promise<PermissionSnapshot> {

@@ -175,8 +175,11 @@ Bu değişiklik **sunucu tarafı** gerektirdiği için v1.2 kapsamına alınmad�
 
 - **"Hey Yankı" uyandırma** yok (Porcupine/foreground servis gerekir; Play
   politikası ve pil etkisi). Şu an dokun-konuş.
-- **Bildirim dinleyici** servisi yok; bildirim kutusu demo verisiyle çalışıyor.
-  Manifest izni kaldırıldı ki yanıltmasın.
+- **Bildirim dinleyici** (v1.3): `YankiNotificationListener` **var** — ama
+  yalnız `getActiveSessions` yetkisi taşır (tuş iletimi için); bildirimler
+  okunmaz/işlenmez. Kullanıcı Ayarlar → Bildirim erişimi'nden açar.
+  `BIND_NOTIFICATION_LISTENER_SERVICE` yine `uses-permission` olarak
+  İSTENMEZ (yalnız `<service android:permission>` niteliği).
 - **Exact alarm** izni kullanıcı vermezse hatırlatıcı ±birkaç dakika kayabilir.
 - Uygulama kapalıyken gözlemci taraması **yok** (WorkManager/foreground servis
   gerekir). Açıkken 30 dk aralıkla çalışır.
@@ -193,3 +196,79 @@ Bu değişiklik **sunucu tarafı** gerektirdiği için v1.2 kapsamına alınmad�
 - [ ] Hatırlatıcı kur → bildirim geliyor (izinliyse)
 - [ ] Ayarlar → Sistem izinleri: her satır doğru sayfayı açıyor
 - [ ] Uygulamadan çık → geri gir → ses hâlâ okuyor (ölü motor yok)
+
+---
+
+## 9. Kulaklık üçlü basış (v1.3) — mimari, köprü, cihaz testi
+
+### Ne yapılır
+`YankiMediaService` (her zaman açık FGS, mikrofon tipi) kulaklık medya
+tuşunu **iki yolla** yakalar; eşleşince JS'e `yankiMediaKey` push'u gider ve
+`app/index.tsx` `micPress()` ile dinlemeye başlar. **Ekran açılmaz, kilit
+kalkmaz**; kilitli onay Normal onay akışıyla aynıdır.
+
+### Yol B — gelişmiş (öncelikli)
+- `MediaSessionManager.setOnMediaKeyListener` (reflection, `@SystemApi`):
+  sistem her tuşu **her session'dan önce** dinleyiciye sorar.
+  `true` = tüket (müziğe gitmez), `false` = ilet; cevap yoksa sistem
+  **1000 ms** içinde kendisi iletir (güvenlik ağı — pencere bunun altında).
+- İzin: `android.permission.SET_MEDIA_KEY_LISTENER` =
+  `signature|privileged|development` → **yalnız**:
+  ```
+  adb shell pm grant com.yanki.app android.permission.SET_MEDIA_KEY_LISTENER
+  ```
+  (Tasker'ın resmi komutu ile aynı. Güncellemelerde kalıcıdır.)
+- **Tek slot:** başka uygulama (Tasker vb.) tutuyorsa kayıt sessizce yutulur.
+  Tespit: kayıt sonrası etiketli `RECORD` DOWN+UP çifti gönderip geri
+  dönüp dönmediğine bakılır (`slotOwned`); değilse 30 sn'de bir yeniden
+  denenir. Durum `slot başkasında` pill'i ile gösterilir.
+- Yansıma gelecek Android/OEM'de kalkabilir → `lastError` alanı yazar,
+  çökme olmaz; varsa temel yola düşülür.
+
+### Yol A — temel (bildirim erişimi)
+- Medya tuşları yalnız **media button session**'a gider ve bu session ses
+  **çalan UID**'den seçilir (AOSP `MediaSessionStack`). TextToSpeech motorun
+  UID'inde çaldığı için tuşu tutmak adına servis **100 ms sessiz AudioTrack**
+  (zero-Data, USAGE_MEDIA) çalar; müzik tekrar çalmaya başlayınca tuş ona
+  geçer, müzik **durunca** `AudioPlaybackCallback` chirp'i tekrar tetikler.
+- Eşleşmeyen tuşlar: `getActiveSessions` (bildirim erişimi) +
+  `MediaController.dispatchMediaButtonEvent` ile yabancı session'a iletilir.
+  **Bildirim erişimi yoksa yol A kurulmaz** — tuşu tutup iletememek müzik
+  tuşlarını bozar.
+- **Sınır:** müzik **aktif çalarken** tuşlar müzik uygulamasına gider →
+  üçlü basış o an yakalanmaz (sistem kuralı; `config.isActive()` şartı).
+
+### Durum makinesi (ortak)
+- Tetik varsayılanı: `PLAY_PAUSE` ×3, **700 ms** pencere (basışlar arası).
+- Aday basışlar tüketilir; pencere dolup eşleşme yoksa **geç iletilir**
+  (session varsa doğrudan; yoksa yeniden gönderim + `pendingResend` koruması).
+  Tek/çift basış **kaybolmaz**, yalnız gecikir (≤ pencere).
+- AVRCP tuşları `downTime=0` gelir → eşleştirme `eventTime` ile yapılır.
+- Eşleşme → `emitDeviceEvent('yankiMediaKey', {matched, keyCode, keyName, at})`;
+  JS yoksa `media-keymap.json`'a `js:false` tetik kaydı düşer.
+
+### Dosya köprüsü
+| Dosya | Yön | İçerik |
+|---|---|---|
+| `keymap.json` | UI→native | enabled, capture, trigger (keyCode/taps/windowMs); `FileObserver` anında okur |
+| `media-keymap.json` | native→UI | tuş olayları + tetik (en yeni başta, ~40 kayıt) |
+| `media-service.json` | native→UI | 30 sn kalp atışı: path, granted, notificationAccess, slotOwned, error |
+
+Varsayılanlar JS (`lib/keymap-parse.ts`) ile senkron: keyCode 85, taps 3,
+windowMs 700, enabled true, capture false. `context.filesDir` ==
+expo-file-system `documentDirectory`.
+
+### Cihaz test kontrol listesi
+- [ ] `adb shell pm grant com.yanki.app android.permission.SET_MEDIA_KEY_LISTENER`
+      → Ayarlar → Tuş Atama durum pill'i **"aktif · gelişmiş"**
+- [ ] Pil optimizasyonu yoksa: bildirim erişimi aç → **"aktif · temel"**
+- [ ] Yakalama modunu aç → Havit H655BT triple-press'i **ne gönderiyor**?
+      (`PLAY_PAUSE` ×3 mi, firmware `NEXT` mi — kayıtlardan görülür)
+- [ ] Tek basış: müzik **geç** de olsa tepki veriyor mu (iletim)?
+- [ ] Üçlü basış: ekran AÇILMADAN "Yankı" dinlemeye başlıyor mu? (10 tur)
+- [ ] Kilitli ekranda aynı test (S24 FE: kod 11 riski — 10 tur kesintisiz)
+- [ ] `logcat -s MediaSessionService YankiMediaService` →
+      "Sending KeyEvent …" / "üçlü basış eşleşti" satırları
+- [ ] `adb shell dumpsys media_session` → Yankı session'ı görünüyor mu (yol A)
+- [ ] Samsung: Ayarlar → Batarya → Asla uyutulmayacak listesinde Yankı var mı
+- [ ] Servis öldürüldü (uygulama kapat/aç) → durum pill'i yeniden "aktif"

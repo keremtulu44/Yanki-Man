@@ -1,8 +1,9 @@
 import React from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../lib/theme';
 import { ResearchJob } from '../lib/types';
+import { shortenUrls } from '../lib/text';
 import { RichText } from './RichText';
 import { Card, Pill } from './ui/kit';
 
@@ -69,11 +70,18 @@ export function ResearchCard({
       {job.webResults && !working ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>🌐 Web bulguları</Text>
-          <Text style={styles.webText} numberOfLines={5}>{job.webResults}</Text>
+          <Text style={styles.webText} numberOfLines={5}>{shortenUrls(job.webResults)}</Text>
           {job.sources && job.sources.length > 0 ? (
             <View style={styles.sources}>
               {job.sources.slice(0, 4).map((s, i) => (
-                <Text key={`${s}-${i}`} style={styles.source} numberOfLines={1}>• {s.replace(/^https?:\/\//, '')}</Text>
+                <Pressable
+                  key={`${s}-${i}`}
+                  onPress={() => Linking.openURL(s).catch(() => {})}
+                  accessibilityRole="link"
+                  accessibilityLabel={`Kaynağı aç: ${s}`}
+                >
+                  <Text style={styles.source} numberOfLines={1}>• {s.replace(/^https?:\/\//, '')}</Text>
+                </Pressable>
               ))}
             </View>
           ) : null}

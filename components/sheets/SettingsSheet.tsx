@@ -8,9 +8,23 @@ import { Card, Pill, SectionTitle, Segmented, Toggle } from '../ui/kit';
 import { Prefs } from '../../lib/settings';
 import { getApiConfig, setApiConfig, probeApiCapabilities, ApiCapabilities } from '../../lib/apiwrapper';
 import { UsageSummary, DAILY_BUDGET_TOKENS } from '../../lib/metrics';
-import { openAppSettings, openExactAlarmSettings, openTtsInstallScreen, requestNotifications } from '../../lib/permissions';
+import { openAppSettings, openExactAlarmSettings, openTtsInstallScreen, requestNotifications, openNotificationListenerSettings, openSamsungBatterySettings } from '../../lib/permissions';
 import { FOLLOWUP_MAX_MS, FOLLOWUP_MIN_MS } from '../../lib/voice-session';
 import { buildDiagnosticReport } from '../../lib/media-diag';
+import * as Device from 'expo-device';
+import * as Clipboard from 'expo-clipboard';
+import {
+  DEFAULT_KEYMAP,
+  Keymap,
+  KeymapEventRecord,
+  ServiceStatus,
+  isMiddleKey,
+  isStatusFresh,
+  readKeymap,
+  readKeymapEvents,
+  readServiceStatus,
+  writeKeymap,
+} from '../../lib/keymap';
 
 export function SettingsSheet({
   visible,
@@ -47,6 +61,64 @@ export function SettingsSheet({
   const [diag, setDiag] = useState<string | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
 
+  /* --- tuş atama (dosya köprüsü) --- */
+  const [keymap, setKeymap] = useState<Keymap>(DEFAULT_KEYMAP);
+  const [svc, setSvc] = useState<ServiceStatus | null>(null);
+  const [keyEvents, setKeyEvents] = useState<KeymapEventRecord[]>([]);
+  const [keymapMsg, setKeymapMsg] = useState<string | null>(null);
+  const [adbCopied, setAdbCopied] = useState(false);
+
+  const refreshKeymap = async () => {
+    try {
+      const [{ keymap: km }, { status }] = await Promise.all([readKeymap(), readServiceStatus()]);
+      setKeymap(km);
+      setSvc(status);
+    } catch {
+      /* okuma hatası sessiz; durum satırı bayatlıkla gösterir */
+    }
+  };
+
+  const saveKeymap = async (patch: Parameters<typeof writeKeymap>[0], okMsg = 'kaydedildi ✓') => {
+    try {
+      await writeKeymap(patch);
+      await refreshKeymap();
+      setKeymapMsg(okMsg);
+      setTimeout(() => setKeymapMsg(null), 2500);
+    } catch (e) {
+      setKeymapMsg(`kayıt hatası: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
+    }
+  };
+
+  const svcFresh = isStatusFresh(svc, Date.now());
+
+  const adbCommand = 'adb shell pm grant com.yanki.app android.permission.SET_MEDIA_KEY_LISTENER';
+
+  const copyAdbCommand = async () => {
+    try {
+      await Clipboard.setStringAsync(adbCommand);
+      setAdbCopied(true);
+      setTimeout(() => setAdbCopied(false), 2500);
+    } catch {
+      setKeymapMsg('kopyalanamadı — komutu elle seç');
+      setTimeout(() => setKeymapMsg(null), 2500);
+    }
+  };
+
+  /** Yakalama listesindeki EN YENİ tuş olayını tetik olarak yazar. */
+  const saveTriggerFromCapture = async () => {
+    const last = keyEvents.find((e) => e.type === 'key' && typeof e.keyCode === 'number');
+    if (!last || typeof last.keyCode !== 'number') {
+      setKeymapMsg('önce kulaklık tuşuna bas');
+      setTimeout(() => setKeymapMsg(null), 2500);
+      return;
+    }
+    setKeyEvents([]);
+    await saveKeymap(
+      { trigger: { keyCode: last.keyCode }, capture: false },
+      `${last.keyName ?? last.keyCode} tetik olarak kaydedildi ✓`,
+    );
+  };
+
   const runDiag = async () => {
     setDiagBusy(true);
     try {
@@ -66,6 +138,24 @@ export function SettingsSheet({
       onRefreshUsage();
     }
   }, [visible]);
+
+  /* Tuş atama: görünürken servis kalp atışını tazele (2 sn). */
+  useEffect(() => {
+    if (!visible) return;
+    void refreshKeymap();
+    const id = setInterval(() => void refreshKeymap(), 2000);
+    return () => clearInterval(id);
+  }, [visible]);
+
+  /* Yakalama modu açıkken olayları canlı çek (800 ms — yalnız önde). */
+  useEffect(() => {
+    if (!visible || !keymap.capture) return;
+    const pull = () =>
+      void readKeymapEvents().then(({ events }) => setKeyEvents(events.slice(0, 8)));
+    pull();
+    const id = setInterval(pull, 800);
+    return () => clearInterval(id);
+  }, [visible, keymap.capture]);
 
   const saveApi = async () => {
     setSaving(true);
@@ -324,6 +414,176 @@ export function SettingsSheet({
             Yönlendirme yerel çalışır: her mesaj için tek API isteği. “Otomatik” mod seçiliyken modeli Yankı seçer.
           </Text>
         </View>
+      </Card>
+
+      {/* Tuş Atama */}
+      <Card style={{ gap: 10 }}>
+        <SectionTitle title="Tuş Atama" icon="key-outline" />
+        <View style={styles.row}>
+          <Pill
+            size="sm"
+            tone={svcFresh && svc && svc.path !== 'none' ? 'teal' : 'danger'}
+            label={
+              !svcFresh
+                ? 'servis kapalı'
+                : svc?.path === 'listener'
+                  ? 'aktif · gelişmiş'
+                  : svc?.path === 'session'
+                    ? 'aktif · temel'
+                    : 'kapalı'
+            }
+          />
+          {svcFresh && svc?.slotOwned === false ? (
+            <Pill size="sm" tone="amber" label="slot başkasında" />
+          ) : null}
+        </View>
+        <Text style={styles.hint}>
+          Kulaklık üçlü basışı → Yankı dinlemeye başlar. Ekran açılmaz, kilit kalkmaz; kilitli
+          onay Normal onay akışıyla aynıdır.
+        </Text>
+
+        {!svcFresh ? (
+          <Text style={styles.hint}>
+            Servis çalışmıyor (kalp atışı yok ya da bayat). Uygulamayı aç — açılışta
+            kendiliğinden başlar.
+          </Text>
+        ) : svc?.path === 'none' ? (
+          <>
+            {!svc.granted ? (
+              <Pressable onPress={copyAdbCommand} style={styles.permRow} accessibilityRole="button">
+                <Ionicons name="terminal-outline" size={16} color={theme.colors.primary} />
+                <View style={{ flex: 1, gap: 1 }}>
+                  <Text style={styles.value}>Gelişmiş yakalama izni</Text>
+                  <Text style={styles.mono} selectable>
+                    {adbCommand}
+                  </Text>
+                </View>
+                <Text style={styles.permAction}>{adbCopied ? 'kopyalandı' : 'Kopyala'}</Text>
+              </Pressable>
+            ) : null}
+            {!svc.notificationAccess ? (
+              <Pressable
+                onPress={() => openNotificationListenerSettings()}
+                style={styles.permRow}
+                accessibilityRole="button"
+              >
+                <Ionicons name="notifications-outline" size={16} color={theme.colors.primary} />
+                <View style={{ flex: 1, gap: 1 }}>
+                  <Text style={styles.value}>Bildirim erişimi</Text>
+                  <Text style={styles.hint}>
+                    Temel yakalama yolu + eşleşmeyen tuşun müziğe iletilmesi için. Yankı
+                    bildirimleri okumaz.
+                  </Text>
+                </View>
+                <Text style={styles.permAction}>Aç</Text>
+              </Pressable>
+            ) : null}
+            {svc.slotOwned === false ? (
+              <Text style={styles.hint}>
+                Başka bir uygulama medya tuşu dinleyicisini tutuyor (Tasker vb.) — 30 sn'de bir
+                yeniden denenir.
+              </Text>
+            ) : null}
+            {svc.error ? <Text style={styles.hint}>Son hata: {svc.error}</Text> : null}
+          </>
+        ) : svc?.error ? (
+          <Text style={styles.hint}>Not: {svc.error}</Text>
+        ) : null}
+
+        <Toggle
+          value={keymap.enabled}
+          onChange={(v) => void saveKeymap({ enabled: v })}
+          label="Üçlü basış etkin"
+          hint="Kapalıyken tuşlar normal akışta iletilir; servis bildirimi kalır."
+        />
+        <Toggle
+          value={keymap.capture}
+          onChange={(v) => void saveKeymap({ capture: v })}
+          label="Yakalama modu"
+          hint="Gelen tuşları kaydeder. Tuş atamak için aç → tuşa bas → kaydet."
+        />
+        {keymap.capture ? (
+          <View style={styles.diagBox}>
+            {keyEvents.length === 0 ? (
+              <Text style={styles.diagText}>kulaklık tuşuna bas — kayıtlar burada belirir…</Text>
+            ) : (
+              keyEvents.map((e) => (
+                <Text
+                  key={`${e.at}-${e.eventTime ?? 0}-${e.action ?? ''}`}
+                  style={styles.diagText}
+                >
+                  {e.clock ?? ''} {e.keyName ?? e.keyCode ?? '?'} {e.action ?? ''}
+                  {e.state ? ` · ${e.state}` : ''}
+                </Text>
+              ))
+            )}
+          </View>
+        ) : null}
+        <Pressable
+          onPress={saveTriggerFromCapture}
+          style={styles.diagBtn}
+          accessibilityRole="button"
+          disabled={!keymap.capture}
+        >
+          <Text style={styles.diagBtnText}>Son gelen tuşu tetik olarak kaydet</Text>
+        </Pressable>
+
+        {/* Jest seçimi (oyun kurulumu gibi): tuş + basış biçimi */}
+        <Text style={styles.label}>Jest</Text>
+        <Segmented
+          options={[
+            { id: '1', label: 'Tek' },
+            { id: '2', label: 'Çift' },
+            { id: '3', label: 'Üçlü' },
+            { id: 'hold', label: 'Basılı tut' },
+          ]}
+          value={
+            keymap.trigger.holdMs > 0
+              ? 'hold'
+              : keymap.trigger.taps === 1
+                ? '1'
+                : keymap.trigger.taps === 2
+                  ? '2'
+                  : '3'
+          }
+          onChange={(v) => {
+            if (v === 'hold') {
+              void saveKeymap({ trigger: { holdMs: 650 } }, 'jest: basılı tut (650 ms)');
+            } else {
+              void saveKeymap({ trigger: { taps: Number(v), holdMs: 0 } }, `jest: ${v} basış`);
+            }
+          }}
+        />
+
+        <View style={styles.infoRow}>
+          <Ionicons name="key-outline" size={14} color={theme.colors.primary} />
+          <Text style={styles.infoText}>
+            Tetik: {keymap.trigger.name}{' '}
+            {keymap.trigger.holdMs > 0
+              ? `· basılı tut ${keymap.trigger.holdMs} ms`
+              : `×${keymap.trigger.taps} · ${keymap.trigger.windowMs} ms pencere`}
+            {isMiddleKey(keymap.trigger.keyCode) ? ' · orta tuş ailesi' : ''}
+            {keymapMsg ? ` · ${keymapMsg}` : ''}
+          </Text>
+        </View>
+
+        {Device.brand === 'Samsung' ? (
+          <Pressable
+            onPress={() => openSamsungBatterySettings()}
+            style={styles.permRow}
+            accessibilityRole="button"
+          >
+            <Ionicons name="battery-charging-outline" size={16} color={theme.colors.primary} />
+            <View style={{ flex: 1, gap: 1 }}>
+              <Text style={styles.value}>Arka plan pil muafiyeti</Text>
+              <Text style={styles.hint}>
+                Samsung: “Asla uyutulmayacak” listesine eklenmezse servis arka planda
+                uykuya alınır
+              </Text>
+            </View>
+            <Text style={styles.permAction}>Aç</Text>
+          </Pressable>
+        ) : null}
       </Card>
 
       {/* Cihaz teşhisi */}

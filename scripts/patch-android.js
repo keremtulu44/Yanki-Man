@@ -9,6 +9,10 @@
  * 6) Cleartext traffic ayarı (kullanıcı kendi http sunucusunu girebilir)
  * 7) "queries" bloğunun TTS + konuşma tanıma için var olduğunu doğrula
  * 8) Yeni mimari (RN 0.76) + Hermes derleme ipuçları
+ * 1c) Medya tuşu teşhis alıcısı (MediaKeyDiagReceiver)
+ * 1d) Yakalama servisi (YankiMediaService) + bildirim erişimi anahtarı
+ *     (YankiNotificationListener) — manifest kaydı + kaynak kopya
+ * 1e) MainActivity: YankiMediaService.startIfReady (onCreate + onResume)
  *
  * Her adım sonunda `✓` / `!` loglanır. Hata: exit 1.
  */
@@ -169,6 +173,14 @@ const required = [
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.SCHEDULE_EXACT_ALARM',
   'android.permission.RECEIVE_BOOT_COMPLETED',
+  'android.permission.FOREGROUND_SERVICE',
+  'android.permission.MODIFY_AUDIO_SETTINGS',
+  'android.permission.WAKE_LOCK',
+  'android.permission.VIBRATE',
+  // API 34+: mikrofon FGS tipi bu izni manifestte ister (app.json'dan gelir)
+  'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+  // Gelişmiş yakalama yolu: pm grant manifest bildirimi olmadan çalışmaz
+  'android.permission.SET_MEDIA_KEY_LISTENER',
 ];
 for (const p of required) check(`izin: ${p}`, finalManifest.includes(p));
 
@@ -199,22 +211,28 @@ for (const p of forbidden) {
   check(`yasak izin etkisiz: ${p}`, removed, viaManifest);
 }
 
-/* 4b — yasak izinleri kaynaktan da temizle ------------------------------
- * `blockedPermissions` manifeste `tools:node="remove"` satırı bırakır; merge
- * doğru sonucu verir ama kaynak temiz kalsın. Hem talimat satırını hem de
- * gerçek bir izin satırı varsa ikisini de kaldırıyoruz. Böylece aapt dump
- * çıktısında da bu izinler asla görünmez.
+/* 4b — yasak izinlerin GERÇEK satırlarını kaynaktan temizle ---------------
+ * `blockedPermissions` manifeste `tools:node="remove"` talimat satırı yazar.
+ * BU SATIRLAR KORUNUR: kütüphane (AAR) manifestleri READ/WRITE_EXTERNAL_STORAGE
+ * gibi izinler bildirir; talimat merge sırasında onları da kaldırır. Talimatı
+ * silmek APK'ya izin sızdırır (CI aapt denetimi yakaladı). Yalnız gerçek
+ * (talimatsız) izin satırları silinir.
  */
 {
   let cleaned = m;
   for (const p of forbidden) {
-    cleaned = cleaned
-      .replace(new RegExp(`\\s*<uses-permission[^>]*${p.replace(/\./g, '\\.')}[^>]*/>`, 'g'), '');
+    cleaned = cleaned.replace(
+      new RegExp(
+        `\\s*<uses-permission(?![^>]*tools:node\\s*=\\s*"remove")[^>]*${p.replace(/\./g, '\\.')}[^>]*/>`,
+        'g',
+      ),
+      '',
+    );
   }
   if (cleaned !== m) {
     m = cleaned;
     fs.writeFileSync(manifestPath, m);
-    console.log('✓ yasak izin satırları manifestten tamamen silindi');
+    console.log('✓ yasak izin gerçek satırları silindi (tools:node talimatları korundu)');
   }
 }
 
@@ -271,6 +289,132 @@ for (const p of forbidden) {
   } else {
     // Kaynak yoksa derlemeyi kırmayalım ama SESSİZ de geçmeyelim.
     console.warn('⚠ android-native/MediaKeyDiagReceiver.kt bulunamadı — teşhis alıcısı eklenmedi');
+  }
+}
+
+/* 1d — yakalama servisi + bildirim erişimi anahtarı ------------------------
+ *
+ * YankiMediaService: her zaman açık FGS (mikrofon tipi) + iki medya tuşu
+ * yolu (setOnMediaKeyListener / MediaSession). YankiNotificationListener:
+ * yalnız `getActiveSessions` yetkisi — eşleşmeyen tuşun müziğe iletilmesi
+ * için bildirim erişimi gerekir (Ayarlar → Bildirim erişimi).
+ *
+ * DİKKAT: `BIND_NOTIFICATION_LISTENER_SERVICE` yalnız <service
+ * android:permission="..."> NİTELİĞİ olarak kullanılır; <uses-permission>
+ * olarak İSTENMEZ (yasak izin listesiyle çakışmaz — o liste yalnız
+ * uses-permission satırlarını temizler).
+ */
+{
+  const pkg = 'com.yanki.app';
+  const pkgPath = pkg.split('.').join(path.sep);
+  const destDir = path.join('android', 'app', 'src', 'main', 'java', pkgPath);
+
+  const entries = [
+    {
+      file: 'YankiMediaService.kt',
+      marker: '.YankiMediaService',
+      xml: `    <service
+        android:name=".YankiMediaService"
+        android:exported="false"
+        android:foregroundServiceType="microphone" />`,
+    },
+    {
+      file: 'YankiNotificationListener.kt',
+      marker: '.YankiNotificationListener',
+      xml: `    <service
+        android:name=".YankiNotificationListener"
+        android:exported="true"
+        android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService" />
+      </intent-filter>
+    </service>`,
+    },
+  ];
+
+  for (const e of entries) {
+    const src = path.join('android-native', e.file);
+    const dest = path.join(destDir, e.file);
+    if (fs.existsSync(src)) {
+      fs.mkdirSync(destDir, { recursive: true });
+      fs.copyFileSync(src, dest);
+      check(`${e.file} kaynağa kopyalandı`, fs.existsSync(dest));
+    } else {
+      console.warn(`⚠ android-native/${e.file} bulunamadı — kopyalanmadı`);
+    }
+    if (!m.includes(e.marker)) {
+      m = m.replace(/\s*<\/application>/, `\n${e.xml}\n  </application>`);
+      fs.writeFileSync(manifestPath, m);
+      console.log(`✓ ${e.marker} manifeste eklendi`);
+    }
+    check(`${e.marker} manifestte`, m.includes(e.marker));
+  }
+
+  // Servis tipi denetimi: API 34+ startForeground(microphone) ile eşleşmeli
+  check(
+    'YankiMediaService foregroundServiceType=microphone',
+    /<service[^>]*\.YankiMediaService[^>]*foregroundServiceType="microphone"/.test(m.replace(/\n/g, ' ')),
+  );
+}
+
+/* 1e — MainActivity: servisi açılıştan başlat ------------------------------
+ *
+ * onCreate (super.onCreate(null) sonrası) + onResume (izin sonradan
+ * verildiğinde diyalog dönüşünde de başlasın). startIfReady idempotent'tir
+ * ve RECORD_AUDIO yoksa başlatmaz (API 34+ crash döngüsü önlenir).
+ */
+{
+  const pkgPath = 'com.yanki.app'.split('.').join(path.sep);
+  const mainPath = path.join('android', 'app', 'src', 'main', 'java', pkgPath, 'MainActivity.kt');
+  if (fs.existsSync(mainPath)) {
+    let src = fs.readFileSync(mainPath, 'utf8');
+    const before = src;
+
+    if (!src.includes('YankiMediaService.startIfReady')) {
+      // 1) onCreate: super.onCreate(null) hemen sonrası
+      if (src.includes('super.onCreate(null)')) {
+        src = src.replace(
+          'super.onCreate(null)',
+          'super.onCreate(null)\n    YankiMediaService.startIfReady(this)',
+        );
+      } else {
+        console.warn('! MainActivity: super.onCreate(null) çapası bulunamadı');
+      }
+
+      // 2) onResume: yoksa ekle, varsa çağrıyı içine al
+      if (/override fun onResume\(/.test(src)) {
+        src = src.replace(
+          /override fun onResume\(\) \{\n(\s*)super\.onResume\(\)/,
+          (m0, ind) => `override fun onResume() {\n${ind}super.onResume()\n${ind}YankiMediaService.startIfReady(this)`,
+        );
+      } else {
+        const anchor = '  /**\n   * Returns the name of the main component';
+        const method = [
+          '  override fun onResume() {',
+          '    super.onResume()',
+          '    YankiMediaService.startIfReady(this)',
+          '  }',
+          '',
+          '',
+        ].join('\n');
+        if (src.includes(anchor)) {
+          src = src.replace(anchor, method + anchor);
+        } else {
+          // son çare: sınıfın kapanışından önce ekle
+          src = src.replace(/\n}\s*$/, `\n${method}}\n`);
+        }
+      }
+
+      if (src !== before) {
+        fs.writeFileSync(mainPath, src);
+        console.log('✓ MainActivity: YankiMediaService.startIfReady eklendi');
+      }
+    }
+    check('MainActivity servis başlatıyor', src.includes('YankiMediaService.startIfReady'));
+    check('MainActivity onResume çağırıyor', /override fun onResume[\s\S]{0,200}YankiMediaService\.startIfReady/.test(src));
+  } else {
+    console.warn('⚠ MainActivity.kt bulunamadı — servis başlatma enjeksiyonu atlandı');
+    check('MainActivity servis başlatıyor', false, 'dosya yok');
   }
 }
 

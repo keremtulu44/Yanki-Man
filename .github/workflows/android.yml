@@ -162,11 +162,33 @@ jobs:
       - name: Gradle assembleRelease
         run: |
           set -o pipefail
+          echo "::notice title=gradle adımı::cwd=$(pwd) java=$JAVA_HOME"
           cd android
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log
-          echo "## Gradle" >> $GITHUB_STEP_SUMMARY
-          tail -40 ../gradle-build.log >> $GITHUB_STEP_SUMMARY
+          if ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log; then
+            echo "## Gradle" >> $GITHUB_STEP_SUMMARY
+            tail -40 ../gradle-build.log >> $GITHUB_STEP_SUMMARY
+          else
+            # Log indirme sandbox'ta engelli: annotation'lar tek okuma yolu.
+            # Kalıp eşleşmezse HAM ilk/son satırlar annotation'a yazılır.
+            LOG=../gradle-build.log
+            {
+              echo "## Gradle hatası"
+              echo "- cwd: $(pwd) · log: $(wc -c < $LOG 2>/dev/null || echo YOK) bayt"
+              echo "### İlk 30"
+              head -30 $LOG 2>/dev/null || true
+              echo "### Son 60"
+              tail -60 $LOG 2>/dev/null || true
+            } >> $GITHUB_STEP_SUMMARY
+            MATCHED=$(grep -iE "^e: |what went wrong|execution failed|caused by:|exception in thread|failure:" $LOG 2>/dev/null | head -6)
+            if [ -n "$MATCHED" ]; then
+              while IFS= read -r l; do echo "::error title=Gradle::${l}"; done <<< "$MATCHED"
+            else
+              i=0; while IFS= read -r l && [ "$i" -lt 5 ]; do echo "::error title=gradle-log-ilk::${l}"; i=$((i+1)); done < <(head -5 $LOG 2>/dev/null)
+              i=0; while IFS= read -r l && [ "$i" -lt 5 ]; do echo "::error title=gradle-log-son::${l}"; i=$((i+1)); done < <(tail -5 $LOG 2>/dev/null)
+            fi
+            exit 1
+          fi
 
       - name: APK'yı hazırla
         id: apk
@@ -269,8 +291,17 @@ jobs:
           need_perm "POST_NOTIFICATIONS"
           need_perm "SCHEDULE_EXACT_ALARM"
           need_perm "INTERNET"
+          need_perm "FOREGROUND_SERVICE"
+          need_perm "MODIFY_AUDIO_SETTINGS"
+          need_perm "WAKE_LOCK"
+          need_perm "VIBRATE"
+          need_perm "FOREGROUND_SERVICE_MICROPHONE"
+          need_perm "SET_MEDIA_KEY_LISTENER"
           forbid_perm "USE_EXACT_ALARM"
           forbid_perm "BIND_NOTIFICATION_LISTENER_SERVICE"
+          forbid_perm "SYSTEM_ALERT_WINDOW"
+          forbid_perm "READ_EXTERNAL_STORAGE"
+          forbid_perm "WRITE_EXTERNAL_STORAGE"
           forbid_perm "SYSTEM_ALERT_WINDOW"
 
           need_file "assets/fonts/ionicons.ttf"

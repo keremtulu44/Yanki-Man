@@ -1,5 +1,95 @@
 # Değişiklikler
 
+## v1.3.0 — 2026-12 (kulaklık üçlü basış)
+
+### Yeni: üçlü basış → Yankı dinlemeye başlar (başsız)
+- **İki yakalama yolu (ikisi birden):**
+  - **Gelişmiş** — `MediaSessionManager.setOnMediaKeyListener` (reflection):
+    sistem her medya tuşunu session'lardan önce Yankı'ya sorar; eşleşen tuş
+    tüketilir (müziğe gitmez), diğerleri iletilir, cevap gelmezse **1000 ms**
+    içinde sistem kendisi iletir. İzin yalnız
+    `adb shell pm grant com.yanki.app android.permission.SET_MEDIA_KEY_LISTENER`
+    ile verilir (Tasker'ın da kullandığı yol). Sistem çapında **tek slot**:
+    başkası tutuyorsa `RECORD` tuşu sondajıyla anlaşılır, 30 sn'de bir
+    yeniden denenir.
+  - **Temel** — aktif MediaSession + **sessiz ses (chirp)**: medya tuşları
+    ses çalan UID'den seçim aldığı için 100 ms zero-Data AudioTrack ile tuş
+    tutulur; eşleşmeyen tuşlar **bildirim erişimi**yle
+    `MediaController.dispatchMediaButtonEvent` ile müziğe iletilir. Bildirim
+    erişimi yoksa bu yol **kurulmaz** (tuşu tutup iletememek müziği bozar).
+- **Pencere durum makinesi:** varsayılan 700 ms içinde üç basış → native
+  `emitDeviceEvent('yankiMediaKey', …)` push'u (RN timer'ları arka planda
+  dursa da bridge eventleri çalışır; dosya yalnız `js:false` yedeği taşır).
+  Eşleşme yoksa tutulan basışlar **geç iletilir** — tek/çift basış kaybolmaz.
+- **Servis:** `YankiMediaService` her zaman açık FGS (`microphone` tipi;
+  `RECORD_AUDIO` yoksa başlamaz — API 34+ crash döngüsü koruması), 30 sn
+  kalp atışı (`media-service.json`), `yanki-service` düşük önemli kanal.
+- **Dosya köprüsü (native modül yok):** `keymap.json` UI→native
+  (FileObserver ile anında), `media-keymap.json` tuş olayları + tetik kaydı,
+  `media-service.json` durum.
+- **Ayarlar → Tuş Atama kartı:** durum pill'i (gelişmiş/temel/kapalı),
+  eksik adım satırları (adb komutu kopyala, bildirim erişimi sayfası),
+  etkin/yakalama toggle'ları, canlı olay listesi + "son gelen tuşu tetik
+  olarak kaydet", tetik özeti, **Samsung** "Asla uyutulmayacak" kısayolu.
+- **`app/index.tsx`:** `DeviceEventEmitter` listener → `micPressRef` köprüsü;
+  dinlerken/düşünürken yok sayar (submit kullanıcı işi), TTS'teyken kesip
+  başlatır, 1.5 sn zincir koruması. **Ekran/kilit açma yok** — kilitli
+  onay Normal onay akışıyla aynı (`lib/approval` değişmedi).
+
+### Sınırlar (cihazda doğrulanacak — dürüst kayıt)
+- Temel yolda müzik **aktif çalarken** tuşlar müzik uygulamasına gider →
+  üçlü basış o an yakalanmaz (sistem kuralı); müzik durunca chirp geri alır.
+- Yansıma (reflection) gelecek Android/OEM sürümünde kalkabilir → durum
+  alanı `unavailable` der, **çökme olmaz**.
+- Servis yalnız **uygulama açılışından** itibaren çalışır (boot receiver
+  yok); süreç ölünce `START_STICKY` ile döner, uygulama açılınca yeniden kurulur.
+- Havit H655BT firmware'inin üçlü basışı `NEXT`'e çevirmesi ihtimali →
+  Ayarlar → Tuş Atama → Yakalama modu ile cihazda ölçülür.
+
+### v1.3.0 eklentileri — kişisel kullanım turu
+- **Sesli medya komutları (yerel, çevrimdışı, LLM yok):** sohbete/sese
+  "müziği başlat · durdur · sonraki/önceki şarkı · ileri/geri sar ·
+  sesi artır/kıs · sesi %20 artır · sesi yüzde 50 yap · sesi tam aç ·
+  sesi kapat" → `lib/media-cmd.ts` (token ayrıştırıcı, ASCII-Türkçe uyumlu;
+  müzik öznesi şart — "şunu durdur" LLM'e gider) → `media-cmd.json` dosya
+  köprüsü → servis `dispatchMediaKeyEvent` / `setStreamVolume(STREAM_MUSIC)`
+  uygular. Sıra: online kontrolünden ve meşguliyet kuyruğundan ÖNCE.
+- **Jest seçimi (Tuş Atama):** yakalanan tuşa karşı **Tek / Çift / Üçlü /
+  Basılı tut (650 ms)** seçimi — oyun kurulumu gibi. Native durum makinesine
+  hold modu eklendi: eşik dolunca tetik, kısa basış normal akışa bırakılır
+  (müzik tuşu kaybolmaz); `taps` sınırı 1..5'e açıldı.
+- **Orta tuş ailesi eşleşmesi (saha teşhisiyle):** Bluetooth orta tuşu
+  Android 12+'da `PLAY_PAUSE` (85) değil, duruma göre `PLAY` (126) /
+  `PAUSE` (127) gönderir (MediaSessionService AVRCP'yi çevirir); bazı
+  kulaklıklar/kablolar `HEADSETHOOK` (79) kullanır — tetik tek koda
+  bağlıyken hiçbir basış eşleşmiyordu ("3× bas, sonuç yok"). Artık tetik
+  aileden biriyse (79/85/126/127) **tüm aile sayılır**; uygulamanın kendi
+  medya komut yankıları `pendingResend` ile sayımdan düşer (yanlış
+  tetikleme imkânsız); üçlü sayım yabancı tuşla kesilirse tutulan
+  basışlar anında çalara iletilir. Teşhis kayıtlarına `REWIND` /
+  `FAST_FORWARD` adları eklendi, Ayarlar'da tetik "orta tuş ailesi"
+  olarak işaretlenir. **Not:** bazı kulaklık firmware'leri çift/üçlü basışı
+  kendi başına NEXT/PREVIOUS'a çevirip telefona tek olay yollar — bu
+  durumda üçlü basış ham olarak görünmez (kulaklık uygulamasından
+  kapatılabilir).
+- **Araştırma URL temizliği:** "Web bulguları" önizlemesinde çıplak URL'ler
+  alan adına indirgenir (duvar kırılır); kaynak listesi **dokununca açılır**.
+- **İzin matrisi tamamlandı:** `SET_MEDIA_KEY_LISTENER` manifest'te yoktu →
+  `pm grant` etkisizdi; eklendi (app.json + patch required + CI need_perm).
+  CI artık **11 izni** şart koşar, **5 yasak izni** (USE_EXACT_ALARM,
+  BIND_NOTIFICATION_LISTENER_SERVICE, SYSTEM_ALERT_WINDOW, READ/WRITE_
+  EXTERNAL_STORAGE) aapt çıktısında yasaklar. `tools:node="remove"`
+  talimatları korunur (kütüphane izni sızıntısını engeller).
+
+### Altyapı
+- `FOREGROUND_SERVICE_MICROPHONE`: `app.json` + `patch-android.js` kontrolü +
+  CI `aapt2` denetimi. İki Kotlin sınıfı prebuild sonrası projeye kopyalanır,
+  `MainActivity` `onCreate` + `onResume` enjeksiyonu (izin dialogu dönüşü de
+  yakalanır).
+- `lib/keymap.ts` + saf `lib/keymap-parse.ts` + `scripts/keymap.test.ts`
+  (50 test); `test:all` zincirine eklendi. `lib/permissions.ts`: bildirim
+  erişimi + Samsung pil sayfası yardımcıları.
+
 ## v1.2.0 — 2026-12 (görsel + ses + izin)
 
 ### Kritik düzeltmeler

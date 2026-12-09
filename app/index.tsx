@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   AppState,
+  DeviceEventEmitter,
   KeyboardAvoidingView,
   Text,
   Platform,
@@ -63,6 +64,9 @@ import { runAssistantTurnLive } from '../lib/agent';
 import { listJobs, isActiveState, reconcileInterruptedJobs } from '../lib/jobs';
 import { stateLabel } from '../lib/agent-core';
 import { watchHeadphoneUnplug } from '../lib/media-diag';
+import { MEDIA_KEY_EVENT, parseTriggerPayload } from '../lib/keymap-parse';
+import { sendMediaCommand } from '../lib/keymap';
+import { parseMediaCommand, describeMediaCommand } from '../lib/media-cmd';
 import { beginVoiceTurn, completeVoiceReply, createVoiceSession, clampFollowUp } from '../lib/voice-session';
 import { ActionContext, runAction, cancelJob } from '../lib/actions';
 import { createGrantStore } from '../lib/grants';
@@ -635,6 +639,37 @@ export default function Home() {
             activeSession.cancel();
             setVoiceOpen(false);
           }
+        }
+
+        /* --- MEDYA KOMUTLARI: yerel, çevrimdışı, LLM yok (0 istek) ---
+         * "Müziği başlat" / "sesi %20 artır" → dosya köprüsü → servis
+         * uygular. Sıra: online kontrolünden ÖNCE (uçak modunda da çalışsın),
+         * meşguliyet kuyruğundan ÖNCE (uzaktan kumanda gecikmesiz).
+         */
+        const mediaCmd = parseMediaCommand(text);
+        if (mediaCmd) {
+          setInput('');
+          if (voiceSession && beginVoiceTurn(voiceSession)) {
+            voiceTurn = true;
+            setMode('thinking');
+            modeRef.current = 'thinking';
+          }
+          try {
+            await sendMediaCommand(mediaCmd);
+            hapticSuccess();
+            const label = describeMediaCommand(mediaCmd);
+            pushMessage({
+              id: uid('m-'),
+              role: 'assistant',
+              content: label,
+              timestamp: Date.now(),
+              routeLabel: 'Yerel · medya',
+            });
+            speakForTurn(label).catch(() => {});
+          } catch {
+            toast('Medya komutu gönderilemedi', 'error');
+          }
+          return;
         }
 
         if (!online) {
@@ -1557,6 +1592,18 @@ export default function Home() {
   }, [online, send, toast, listenOnce]);
 
   /**
+   * KULAKLIK ÜÇLÜ BAŞIŞ köprüsü — `yankiMediaKey` olayı her zaman güncel
+   * `micPress` closure'ını çağırsın diye (aynı desen: `listenOnceRef`).
+   */
+  const micPressRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => {
+    micPressRef.current = micPress;
+  }, [micPress]);
+
+  /** Aynı basış zincirinin ikinci kez tetiklemesini engeller (async başlangıç boşluğu). */
+  const mediaTriggerAtRef = useRef(0);
+
+  /**
    * Sesli oturumu hazırlar. `startVoice` içinde çağrılır.
    * Takip penceresi dolunca mikrofonu KAPATIR ve oturumu bitirir —
    * sürekli dinleme yok.
@@ -1676,6 +1723,44 @@ export default function Home() {
     });
     return stop;
   }, [stopSpeakingNow, toast]);
+
+  /**
+   * KULAKLIK ÜÇLÜ BAŞIŞ → dinleme (BAŞSIZ: ekran açılmaz, kilit kalkmaz).
+   *
+   * Native `YankiMediaService` eşleşmeyi görünürde yakalar ve
+   * `emitDeviceEvent('yankiMediaKey', …)` ile bu listener'a gönderir;
+   * RN timer'ları arka planda dursa da bridge eventleri çalışır —
+   *tetik yolu dosya polling'ine DEĞİL push'a dayanır (dosya yalnız
+   * `js:false` yedeği tutar).
+   *
+   * Durum dalları:
+   *  • `listening`/`thinking` → sessizce yok say (zaten meşgul; gönderme
+   *    KULLANICI işi — bu olay submit etmez).
+   *  • `speaking` → TTS'i kes, hemen ardından dinlemeye başla.
+   *  • `idle` → `micPress` ile normal akış (izin/bağlantı kontrolleri dâhil).
+   *
+   * Ekran davranışı: bu handler hiçbir zaman activity/ekran açmaz —
+   * kilitli oturum onayı normal akışla aynıdır (`lib/approval` değişmedi).
+   */
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener(MEDIA_KEY_EVENT, (payload: unknown) => {
+      const trigger = parseTriggerPayload(payload);
+      if (!trigger) return;
+      const now = Date.now();
+      if (now - mediaTriggerAtRef.current < 1500) return; // zincir tekrarı / çift emit
+      const mode = modeRef.current;
+      if (mode === 'listening' || mode === 'thinking') return;
+      mediaTriggerAtRef.current = now;
+      const run = async () => {
+        if (modeRef.current === 'speaking') {
+          await micPressRef.current?.(); // TTS'i kes (speaking dalı)
+        }
+        await micPressRef.current?.(); // dinlemeye başla
+      };
+      void run().catch(() => {});
+    });
+    return () => sub.remove();
+  }, []);
 
   /* ------------------------------------------------------------- gözlemci --- */
   const createWatchFromText = useCallback(

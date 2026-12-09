@@ -19,6 +19,7 @@ Sürüm: v1.2.0 (gömülü fontlar · izin rehberi · yenilenen ses · yeni mark
 - **Derin araştırma:** web → deep sentez, kaynaklı yanıt
 - **Gözlemci:** “doları takip et” → anlamlı değişimde müziği kesip bildirir
 - **Hatırlatıcı:** doğal dil (“yarın 09:00 toplantı”) → cihazda zamanlanır
+- **Kulaklık üçlü basış:** Play/Pause'a üç kez bas → Yankı dinlemeye başlar (ekran açılmaz; Ayarlar → Tuş Atama). Orta tuş ailesi sayılır: PLAY/PAUSE/PLAY_PAUSE/HEADSETHOOK (79/85/126/127) — kulaklığın hangisini gönderdiği önemli değil
 - **Hafıza:** seninle ilgili notlar + dönem özetleri
 - **Rutinler:** belirli saatte özet / bildirim / sesli okuma
 - **Bildirim kutusu:** gelen bildirimleri tek dokunuşta özetler

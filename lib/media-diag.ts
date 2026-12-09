@@ -13,8 +13,10 @@
  *  • `ACTION_MEDIA_BUTTON` Android 5+ sıralı broadcast'tir; öncelikli
  *    MediaSession'a gider. Manifest alıcımız ÇOĞU ZAMAN çağrılmaz.
  *    → Dosyanın boş olması "tuş gelmiyor" KANITI DEĞİLDİR.
- *  • Bu modül MediaSession AÇMAZ. MediaSession sahibi olmak Gemini'nin
- *    çift basışını etkileyebilir — kullanıcı onayı olmadan yapılmaz.
+ *  • Bu modül MediaSession AÇMAZ (v1.3'ten beri yakalama `YankiMediaService`
+ *    içinde, kullanıcı onayıyla iki yolla yapılıyor); bu modül yalnız dosya
+ *    okur ve gözlem gösterir. Gemini çift basışı için ayrıca not: eşleşmeyen
+ *    tuşlar normal akışa iletilir — asistan kısayolları default'ta kalır.
  *  • AudioRecord rotası SpeechRecognizer rotasını kanıtlamaz; giriş
  *    yönlendirmesi bu katmanda ölçülmez.
  *  • Bluetooth (AVRCP) tuşları Bluetooth sürecinde sentezlenir; JS'ten

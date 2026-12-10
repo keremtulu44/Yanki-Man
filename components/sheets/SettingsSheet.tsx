@@ -23,6 +23,7 @@ import {
   readKeymap,
   readKeymapEvents,
   readServiceStatus,
+  simulateMediaTrigger,
   writeKeymap,
 } from '../../lib/keymap';
 
@@ -117,6 +118,17 @@ export function SettingsSheet({
       { trigger: { keyCode: last.keyCode }, capture: false },
       `${last.keyName ?? last.keyCode} tetik olarak kaydedildi ✓`,
     );
+  };
+
+  /**
+   * JS yolunu ayırma testi — kulaklık/native gerekmez. Dinleme
+   * başlarsa bridge+izin+tanıyıcı tamam (sorun native/firmware'de);
+   * başlamazsa sorun JS tarafında (çevrimdışı, tanıyıcı yok, mod meşgul).
+   */
+  const testJsTrigger = () => {
+    simulateMediaTrigger();
+    setKeymapMsg('simüle olay gönderildi — dinleme başlamalı');
+    setTimeout(() => setKeymapMsg(null), 4000);
   };
 
   const runDiag = async () => {
@@ -503,21 +515,27 @@ export function SettingsSheet({
           hint="Gelen tuşları kaydeder. Tuş atamak için aç → tuşa bas → kaydet."
         />
         {keymap.capture ? (
-          <View style={styles.diagBox}>
-            {keyEvents.length === 0 ? (
-              <Text style={styles.diagText}>kulaklık tuşuna bas — kayıtlar burada belirir…</Text>
-            ) : (
-              keyEvents.map((e) => (
-                <Text
-                  key={`${e.at}-${e.eventTime ?? 0}-${e.action ?? ''}`}
-                  style={styles.diagText}
-                >
-                  {e.clock ?? ''} {e.keyName ?? e.keyCode ?? '?'} {e.action ?? ''}
-                  {e.state ? ` · ${e.state}` : ''}
-                </Text>
-              ))
-            )}
-          </View>
+          <>
+            <Text style={styles.hint}>
+              Yakalama modunda üçlü basış TETİKLENMEZ — yalnız kaydedilir ve sayılır
+              (capture 1/3 → 2/3 → capture match 3/3). Tetik testi için bu modu kapat.
+            </Text>
+            <View style={styles.diagBox}>
+              {keyEvents.length === 0 ? (
+                <Text style={styles.diagText}>kulaklık tuşuna bas — kayıtlar burada belirir…</Text>
+              ) : (
+                keyEvents.map((e) => (
+                  <Text
+                    key={`${e.at}-${e.eventTime ?? 0}-${e.action ?? ''}`}
+                    style={styles.diagText}
+                  >
+                    {e.clock ?? ''} {e.keyName ?? e.keyCode ?? '?'} {e.action ?? ''}
+                    {e.state ? ` · ${e.state}` : ''}
+                  </Text>
+                ))
+              )}
+            </View>
+          </>
         ) : null}
         <Pressable
           onPress={saveTriggerFromCapture}
@@ -526,6 +544,15 @@ export function SettingsSheet({
           disabled={!keymap.capture}
         >
           <Text style={styles.diagBtnText}>Son gelen tuşu tetik olarak kaydet</Text>
+        </Pressable>
+        <Pressable
+          onPress={testJsTrigger}
+          style={styles.diagBtn}
+          accessibilityRole="button"
+        >
+          <Text style={styles.diagBtnText}>
+            JS yolunu test et (kulaklık gerekmez — dinleme başlamalı)
+          </Text>
         </Pressable>
 
         {/* Jest seçimi (oyun kurulumu gibi): tuş + basış biçimi */}

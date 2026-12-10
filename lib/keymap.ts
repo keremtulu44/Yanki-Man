@@ -18,13 +18,14 @@
  * Ayrıştırıcılar saf JS olduğu için `lib/keymap-parse.ts`'te durur
  * (Node testleri RN importu olmadan koşar — `lib/headphone-watch` deseni).
  */
-import { Platform } from 'react-native';
+import { DeviceEventEmitter, Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 
 import {
   Keymap,
   KeymapEventRecord,
   KeymapTrigger,
+  MEDIA_KEY_EVENT,
   ServiceStatus,
   keyNameOf,
   parseKeymap,
@@ -108,6 +109,25 @@ export async function sendMediaCommand(cmd: MediaCmd): Promise<void> {
 export async function readKeymapEvents(): Promise<{ events: KeymapEventRecord[]; fileFound: boolean; error?: string }> {
   const { raw, fileFound, error } = await readRaw(EVENTS_FILE);
   return { events: parseKeymapEvents(raw), fileFound, error };
+}
+
+/**
+ * Yerel tetik simülasyonu — `yankiMediaKey` olayını uygulama içinde
+ * kendimiz yayarız (kulaklık/native gerekmez). Amaç AYIRMA: dinleme
+ * başlarsa JS yolu (bridge + dinleyici + tanıyıcı) tamamdır, gerçek
+ * üçlü basıştaki sorun native veya kulaklık firmware tarafında demektir;
+ * başlamazsa sorun JS/izin/tanıyıcı taraftadır.
+ *
+ * Not: `app/index.tsx` dinleyicisi 1.5 sn zincir koruması taşır — çok
+ * hızlı art arda basılırsa ikinci olay sayılır.
+ */
+export function simulateMediaTrigger(keyCode = 85): void {
+  DeviceEventEmitter.emit(MEDIA_KEY_EVENT, {
+    matched: true,
+    keyCode,
+    keyName: keyNameOf(keyCode),
+    at: Date.now(),
+  });
 }
 
 /** Servis kalp atışı; dosya yoksa null (servis hiç başlamamış olabilir). */

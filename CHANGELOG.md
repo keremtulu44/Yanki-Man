@@ -90,6 +90,28 @@
   (50 test); `test:all` zincirine eklendi. `lib/permissions.ts`: bildirim
   erişimi + Samsung pil sayfası yardımcıları.
 
+### Kalibrasyon teşhisi (v1.3.0 tur 2 — cihaz ölçümü altyapısı)
+- **Yakalama modunda canlı sayaç:** gerçek makinenin ne sayacağını
+  logcat/UI gösterir — `capture 1/3 → 2/3 → capture match 3/3`
+  (hold jesti: `capture hold <ms> ms [match]`). Geçiş (pass) değişmez;
+  sayaç yalnız teşhisi. Tetik-dışı tuş sayımı aynen keser (gerçek
+  makine gibi). Kalibrasyon protokolü (1/2/3/uzun basış → logcat) bu
+  satırlarla doğrudan okunur: kaç ham olay geldiği, pencereye sığıp
+  sığmadığı ve firmware'in üçlü basışı çevirip çevirmediği tek bakışta.
+- **Tap modu durum adları ayrıştı:** ara basışlar artık `hold` değil
+  `count 1/3` (hold jesti `hold`'u korur); eşleşen UP/tekrar `match`
+  yazar — logcat'te "bekleme" ile "eşleşme" karışmaz.
+- **Dürüst tetik kaydı:** `fireMatch` logu JS teslimatını söyler —
+  eşleşme olup `js:false` kaldığında logcat `GÖNDERİLEMEDİ` der.
+- **JS yolunu ayırma testi:** Tuş Atama → "JS yolunu test et"
+  (`simulateMediaTrigger`) — kulaklık/native gerekmeden `yankiMediaKey`
+  olayı yerden yayılır: dinleme başlarsa JS+bridge+tanıyıcı tamamdır.
+- **Teşhis raporu zengin:** "Teşhis çalıştır" artık `keymap.json`
+  (etkin/yakalama/tetik/jest), `media-service.json` (yol/izin/slot/hata)
+  ve son 12 tuş olayunu da içerir — tek kopyalanabilir blok, adb gerekmez.
+- **`pendingResend` birikimi kapatıldı:** session kopyası hiç gelmeyen
+  yankı anahtarları 10 sn sonra atılır (64+ kayıtta tarama).
+
 ## v1.2.0 — 2026-12 (görsel + ses + izin)
 
 ### Kritik düzeltmeler

@@ -27,6 +27,13 @@ import * as FileSystem from 'expo-file-system';
 
 import { getOutputRoute, routeDiagnostic } from './audio-route';
 import { DEFAULT_HEADPHONE_POLL_MS, watchNoisyEvents } from './headphone-watch';
+import {
+  isMiddleKey,
+  isStatusFresh,
+  readKeymap,
+  readKeymapEvents,
+  readServiceStatus,
+} from './keymap';
 
 /** Native alıcının yazdığı dosya — `context.filesDir` kökü. */
 const DIAG_FILE = 'media-diag.json';
@@ -127,6 +134,67 @@ export async function buildDiagnosticReport(): Promise<string> {
   const { events, error, fileFound } = await readMediaDiag();
 
   const lines: string[] = ['— Yankı cihaz teşhisi —'];
+
+  /* Tuş atama yapılandırması + servis durumu + tuş olayları — tek
+   * kopyalanabilir blok: kalibrasyon doğrulaması için adb gerekmeden
+   * "Teşhis çalıştır" çıktısı yeterli olsun. */
+  try {
+    const { keymap, fileFound: kmFound } = await readKeymap();
+    const t = keymap.trigger;
+    lines.push('', '— tuş atama (keymap.json) —');
+    lines.push(`dosya: ${kmFound ? 'var' : 'yok → varsayılanlar'}`);
+    lines.push(`etkin: ${keymap.enabled ? 'açık' : 'KAPALI'} · yakalama: ${keymap.capture ? 'AÇIK' : 'kapalı'}`);
+    lines.push(
+      `tetik: ${t.name}(${t.keyCode}) · ` +
+        (t.holdMs > 0
+          ? `basılı tut ${t.holdMs} ms`
+          : `${t.taps} basış / ${t.windowMs} ms pencere`) +
+        (isMiddleKey(t.keyCode) ? ' · orta tuş ailesi' : ''),
+    );
+  } catch (e) {
+    lines.push(`tuş atama okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
+  }
+
+  try {
+    const { status } = await readServiceStatus();
+    lines.push('', '— servis (media-service.json) —');
+    if (!status) {
+      lines.push('kalp atışı yok — servis hiç başlamadı ya da öldü (uygulamayı aç)');
+    } else {
+      const fresh = isStatusFresh(status, Date.now());
+      lines.push(
+        `${fresh ? 'taze' : 'BAYAT (>90 sn)'} · yol=${status.path} · izin=${status.granted ? 'evet' : 'HAYIR'} · ` +
+          `bildirim=${status.notificationAccess ? 'evet' : 'hayır'} · ` +
+          `slot=${status.slotOwned == null ? '?' : status.slotOwned ? 'bizde' : 'başkasında'}`,
+      );
+      if (status.error) lines.push(`son hata: ${status.error}`);
+      lines.push(
+        `son tuş: ${status.lastKeyAt ? new Date(status.lastKeyAt).toLocaleTimeString() : 'yok'} · ` +
+          `son tetik: ${status.lastTriggerAt ? new Date(status.lastTriggerAt).toLocaleTimeString() : 'yok'}`,
+      );
+    }
+  } catch (e) {
+    lines.push(`servis durumu okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
+  }
+
+  try {
+    const { events: keyEvents } = await readKeymapEvents();
+    lines.push('', `— tuş olayları (en yeni önce, ${keyEvents.length} kayıt) —`);
+    if (keyEvents.length === 0) {
+      lines.push('kayıt yok — kulaklık tuşuna bas');
+    }
+    for (const e of keyEvents.slice(0, 12)) {
+      const head = `${e.clock ?? ''} ${e.keyName ?? e.keyCode ?? '?'}`;
+      if (e.type === 'trigger') {
+        lines.push(`· ${head} TETİK (js: ${e.js === true ? 'evet' : 'hayır'})`);
+      } else {
+        lines.push(`· ${head} ${e.action ?? ''} [${e.state ?? '?'}] (${e.path ?? '?'})`);
+      }
+    }
+    if (keyEvents.length > 12) lines.push(`… ${keyEvents.length - 12} kayıt daha`);
+  } catch (e) {
+    lines.push(`tuş olayları okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
+  }
 
   lines.push(`medya olayı: ${events.length} kayıt`);
   if (events.length === 0) {

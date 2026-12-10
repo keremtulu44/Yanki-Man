@@ -183,6 +183,13 @@ class YankiMediaService : Service() {
     private var upAfter: Int = UP_NONE                   // UP_NONE / UP_CONSUME / UP_PASS
     private var holdFire: Runnable? = null               // basılı tutma zamanlayıcısı (worker)
 
+    /* --- yakalama teşhis sayacı (yalnız worker; pass'e dokunmaz) ---
+     * Yakalama modunda GERÇEK makinenin ne sayacağını log/UI gösterir:
+     * "capture 1/3 → 2/3 → capture match 3/3". Kalibrasyon protokolü
+     * (1/2/3/uzun basış → logcat) bu satırlarla doğrudan okunur. */
+    private var capCount = 0
+    private var capLastDownAt = 0L
+
     /* --- yol A: session + chirp --- */
     private var session: MediaSession? = null
     private var chirpedAt = 0L
@@ -642,7 +649,9 @@ class YankiMediaService : Service() {
 
         // 3) Kapalı / yakalama modu: olayı kaydet, akışa bırak
         if (!enabled || capture) {
-            if (primary) logEvent(ev, if (capture) "capture" else "disabled")
+            // captureState yalnız teşhis üretir; geçiş (pass) değişmez.
+            val state = captureState(ev)
+            if (primary) logEvent(ev, state)
             return pass(ev, path)
         }
 
@@ -664,13 +673,13 @@ class YankiMediaService : Service() {
                 if (ev.repeatCount > 0) {
                     // tetiklendi ama tuş hâlâ basılı: tekrarları tüket
                     if (upAfter == UP_CONSUME) {
-                        if (primary) logEvent(ev, "hold")
+                        if (primary) logEvent(ev, "match")
                         return true
                     }
                     // basılı tutma tekrarı: bu basış zaten tutuluyorsa tüket
                     if (pressCount > 0) {
                         buffered.add(ev)
-                        if (primary) logEvent(ev, "hold")
+                        if (primary) logEvent(ev, "count $pressCount/$taps")
                         return true
                     }
                     if (primary) logEvent(ev, "pass")
@@ -708,7 +717,7 @@ class YankiMediaService : Service() {
                     return true
                 }
                 armExpiry()
-                if (primary) logEvent(ev, "hold")
+                if (primary) logEvent(ev, "count $pressCount/$taps")
                 return true
             }
             KeyEvent.ACTION_UP -> {
@@ -718,7 +727,7 @@ class YankiMediaService : Service() {
                     if (upAfter == UP_CONSUME) {
                         // basılı tutma tetiklendi → UP tüketilir
                         upAfter = UP_NONE
-                        if (primary) logEvent(ev, "hold")
+                        if (primary) logEvent(ev, "match")
                         return true
                     }
                     if (pressCount > 0) {
@@ -734,7 +743,7 @@ class YankiMediaService : Service() {
                 when (upAfter) {
                     UP_CONSUME -> {
                         upAfter = UP_NONE
-                        if (primary) logEvent(ev, "hold")
+                        if (primary) logEvent(ev, "match")
                         return true
                     }
                     UP_PASS -> {
@@ -745,7 +754,7 @@ class YankiMediaService : Service() {
                 }
                 if (pressCount > 0) {
                     buffered.add(ev)
-                    if (primary) logEvent(ev, "hold")
+                    if (primary) logEvent(ev, "count $pressCount/$taps")
                     return true
                 }
                 // serbest UP (servis ortada başladı vs.) → akışa
@@ -777,6 +786,21 @@ class YankiMediaService : Service() {
     }
 
     /**
+     * `pendingResend` anahtarları ("keyCode:action:eventTime") yalnız
+     * yankı geri geldiğinde silinir; session kopyası hiç gelmezse (bildirim
+     * erişimi yok) birikirler. 10 sn'den eski anahtar artık hiçbir yankı
+     * getiremez — güvenle atılır (sınır: 64'e kadar bekletilir).
+     */
+    private fun purgePendingResend() {
+        if (pendingResend.size <= 64) return
+        val now = SystemClock.uptimeMillis()
+        pendingResend.removeAll { k ->
+            val et = k.substringAfterLast(':').toLongOrNull()
+            et == null || now - et > 10_000L
+        }
+    }
+
+    /**
      * Pencere doldu, eşleşme yok: tutulan basışlar gerçek çalara gitmeli.
      *  - Temel yol (session) varsa: doğrudan yabancı session'a ilet.
      *  - Yoksa: olayları yeniden gönder; sistem bize geri sorar, biz
@@ -803,6 +827,7 @@ class YankiMediaService : Service() {
         val lastWasDown = events.lastOrNull()?.action == KeyEvent.ACTION_DOWN
         upAfter = if (lastWasDown) UP_PASS else UP_NONE
 
+        purgePendingResend()
         val sessionForwarding = sessionActive
         for (e in events) {
             if (sessionForwarding) {
@@ -821,15 +846,23 @@ class YankiMediaService : Service() {
         // Yanıt bu mesajın içinde geri gider; emit ondan sonra çalışsın.
         worker.post {
             lastTriggerAt = System.currentTimeMillis()
+            var jsDelivered = false
             appendRecord(JSONObject().apply {
                 put("type", "trigger")
                 put("at", lastTriggerAt)
                 put("clock", timeFmt.format(Date(lastTriggerAt)))
                 put("keyCode", ev.keyCode)
                 put("keyName", keyName(ev.keyCode))
-                put("js", pushTrigger(ev.keyCode))
+                put("js", pushTrigger(ev.keyCode).also { jsDelivered = it })
             })
-            Log.i(TAG, "üçlü basış eşleşti → JS olayı gönderildi")
+            // Dürüst kalibrasyon kaydı: eşleşme oluştu ama bridge'e
+            // ulaşmadıysa (uygulama süreci ölü) logcat bunu da söylesin.
+            Log.i(
+                TAG,
+                "üçlü basış eşleşti → JS " +
+                    (if (jsDelivered) "gönderildi"
+                    else "GÖNDERİLEMEDİ (js:false — uygulama kapalı olabilir)"),
+            )
             writeHeartbeat()
         }
     }
@@ -897,6 +930,9 @@ class YankiMediaService : Service() {
             // yapılandırma yeniden yüklendi → bekleyen basılı tutma zamanlayıcısını iptal et
             holdFire?.let { worker.removeCallbacks(it) }
             holdFire = null
+            // yakalama teşhis sayacı da sıfırlansın (pencere yeni kuralla açılır)
+            capCount = 0
+            capLastDownAt = 0L
             Log.i(
                 TAG,
                 "keymap: enabled=$enabled capture=$capture key=$triggerKeyCode " +
@@ -975,6 +1011,7 @@ class YankiMediaService : Service() {
         val t = SystemClock.uptimeMillis()
         // Yankı koruması: sistem bu olayı bize geri gönderirse (dinleyici
         // ya da session) adım 1 yakalar, sayaç artmaz, çalara iletilir.
+        purgePendingResend()
         pendingResend.add("$code:${KeyEvent.ACTION_DOWN}:$t")
         pendingResend.add("$code:${KeyEvent.ACTION_UP}:${t + 1}")
         runCatching {
@@ -1032,6 +1069,47 @@ class YankiMediaService : Service() {
         }
     }
 
+    /**
+     * Yakalama modu teşhis sayacı — GERÇEK makinenin ne sayacağını
+     * gösterir (yalnız log/UI; hiçbir olay tüketilmez, `pass` değişmez).
+     * Kurallar `handleKey` ile ayna: pencere son DOWN'dan `windowMs`,
+     * pencere dışı DOWN sayımı 1'e düşürür, tetik-ailesi dışı tuş sayımı
+     * sıfırlar. `holdMs > 0` jestinde süre `downTime`'dan okunur.
+     */
+    private fun captureState(ev: KeyEvent): String {
+        if (!capture) return "disabled"
+        val family = matchesTrigger(ev.keyCode)
+        if (!family) {
+            // Ayna: gerçek makine tetik-dışı olayla sayımı keser (hold modunda dokunulmaz).
+            if (holdMs == 0L && capCount > 0) {
+                capCount = 0
+                capLastDownAt = 0L
+            }
+            return "capture"
+        }
+        if (holdMs > 0) {
+            if (ev.action == KeyEvent.ACTION_UP) {
+                val dur = (ev.eventTime - ev.downTime).coerceAtLeast(0L)
+                return if (dur >= holdMs) "capture hold ${dur}ms match"
+                else "capture hold ${dur}ms"
+            }
+            return "capture hold"
+        }
+        if (ev.action != KeyEvent.ACTION_DOWN || ev.repeatCount > 0) {
+            // UP/tekrar: sayımda kalınıyorsa gerçek makinenin göstereceği sayıyı yaz
+            return if (capCount > 0) "capture $capCount/$taps" else "capture"
+        }
+        val t = ev.eventTime
+        capCount = if (capLastDownAt != 0L && t - capLastDownAt <= windowMs) capCount + 1 else 1
+        capLastDownAt = t
+        if (capCount >= taps) {
+            capCount = 0
+            capLastDownAt = 0L
+            return "capture match $taps/$taps"
+        }
+        return "capture $capCount/$taps"
+    }
+
     private fun logEvent(ev: KeyEvent, state: String) {
         lastKeyAt = System.currentTimeMillis()
         val action = if (ev.action == KeyEvent.ACTION_DOWN) "down" else "up"
@@ -1048,7 +1126,7 @@ class YankiMediaService : Service() {
             put("repeat", ev.repeatCount)
             put("eventTime", ev.eventTime)
             put("path", path)
-            put("state", state)   // pass | hold | match | capture | disabled | forward
+            put("state", state)   // pass | count N/M | hold | match | capture… | disabled | forward
         })
     }
 

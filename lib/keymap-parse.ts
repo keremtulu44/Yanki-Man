@@ -51,7 +51,7 @@ export type KeymapEventRecord = {
   repeat?: number;
   eventTime?: number;
   path?: string;
-  /** pass | hold | match | capture | disabled | forward */
+  /** pass | count N/M | hold | match | capture 1/3… | capture hold… | disabled | forward */
   state?: string;
   /** tetik kaydında: JS olayı gerçekten gönderildi mi */
   js?: boolean;

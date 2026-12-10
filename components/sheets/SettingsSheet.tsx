@@ -512,8 +512,8 @@ export function SettingsSheet({
         <Toggle
           value={keymap.enabled}
           onChange={(v) => void saveKeymap({ enabled: v })}
-          label="Üçlü basış etkin"
-          hint="Kapalıyken tuşlar normal akışta iletilir; servis bildirimi kalır."
+          label="Tetik etkin (ana şalter)"
+          hint="Kapalıyken TÜM jestler (tek/çift/üçlü/basılı tut) tetiklenmez; tuşlar normal akışta iletilir. Yakalama modu bu şalterden bağımsızdır."
         />
         <Toggle
           value={keymap.capture}
@@ -600,6 +600,13 @@ export function SettingsSheet({
             }
           }}
         />
+        {keymap.trigger.holdMs > 0 ? (
+          <Text style={styles.hint}>
+            Not: Basılı tutma, tuşun DOWN→UP süresini ölçer. Kulaklık NEXT/PREVIOUS'u
+            anında çift olarak yolluyorsa (teşhiste “capture hold 0ms” görürsen) eşik
+            hiç dolmaz — Jest=Tek kullan.
+          </Text>
+        ) : null}
 
         <View style={styles.infoRow}>
           <Ionicons name="key-outline" size={14} color={theme.colors.primary} />

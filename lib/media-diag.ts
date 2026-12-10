@@ -155,7 +155,7 @@ export async function buildDiagnosticReport(): Promise<string> {
     // Rapordan çıkan iki yapılandırma tuzağı: kullanıcı "match" satırını
     // görünce tetik bekler ama aşağıdaki ikili tetiklemeyi kapatır.
     if (!keymap.enabled) {
-      lines.push('· ⚠ TETİK KAPALI — yakalama kapansa bile tetiklenmez; "Üçlü basış etkin" aç');
+        lines.push('· ⚠ TETİK KAPALI — yakalama kapansa bile tetiklenmez; "Tetik etkin (ana şalter)" aç');
     }
     if (keymap.capture) {
       lines.push('· ⚠ YAKALAMA AÇIK — bu modda tetik YOK (yalnız kayıt); teşhis bitince kapat');

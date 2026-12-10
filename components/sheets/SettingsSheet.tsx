@@ -610,10 +610,11 @@ export function SettingsSheet({
             <Ionicons name="battery-charging-outline" size={16} color={theme.colors.primary} />
             <View style={{ flex: 1, gap: 1 }}>
               <Text style={styles.value}>Arka plan pil muafiyeti</Text>
-              <Text style={styles.hint}>
-                Samsung: “Asla uyutulmayacak” listesine eklenmezse servis arka planda
-                uykuya alınır
-              </Text>
+                  <Text style={styles.hint}>
+                    Samsung (One UI): “Asla uyutulmayacak” listesine ekle; ayrıca Uygulama
+                    bilgisi → Pil → “Sınırsız” ve “Kullanılmayan uygulamaları uykuya al”
+                    kapalı olsun — Device Care arka planda servisi öldürebilir.
+                  </Text>
             </View>
             <Text style={styles.permAction}>Aç</Text>
           </Pressable>

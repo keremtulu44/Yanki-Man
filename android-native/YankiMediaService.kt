@@ -1034,13 +1034,17 @@ class YankiMediaService : Service() {
 
     private fun logEvent(ev: KeyEvent, state: String) {
         lastKeyAt = System.currentTimeMillis()
+        val action = if (ev.action == KeyEvent.ACTION_DOWN) "down" else "up"
+        // Logcat'e de düşür — kullanıcı `logcat -d -s YankiMediaService > dosya.txt`
+        // ile tuş kalibrasyon kaydını dışarı alabilsin (kalibrasyon protokolü).
+        Log.i(TAG, "tuş: ${keyName(ev.keyCode)} $action · $state · path=$path")
         appendRecord(JSONObject().apply {
             put("type", "key")
             put("at", lastKeyAt)
             put("clock", timeFmt.format(Date(lastKeyAt)))
             put("keyCode", ev.keyCode)
             put("keyName", keyName(ev.keyCode))
-            put("action", if (ev.action == KeyEvent.ACTION_DOWN) "down" else "up")
+            put("action", action)
             put("repeat", ev.repeatCount)
             put("eventTime", ev.eventTime)
             put("path", path)

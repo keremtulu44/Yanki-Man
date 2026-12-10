@@ -69,6 +69,8 @@ export type ServiceStatus = {
   capture: boolean;
   /** yol A sınırı: yabancı (bizim olmayan) bir paket şu anda çalıyor */
   foreignPlaying: boolean;
+  /** native kalp atışındaki ses çıkışı tahmini: bluetooth|wired|speaker|unknown */
+  audioRoute: string;
   lastKeyAt: number;
   lastTriggerAt: number;
   error: string | null;
@@ -220,6 +222,7 @@ export function parseServiceStatus(raw: unknown): ServiceStatus | null {
     enabled: o.enabled !== false,
     capture: o.capture === true,
     foreignPlaying: o.foreignPlaying === true,
+    audioRoute: typeof o.audioRoute === 'string' && o.audioRoute ? o.audioRoute : 'unknown',
     lastKeyAt: typeof o.lastKeyAt === 'number' ? o.lastKeyAt : 0,
     lastTriggerAt: typeof o.lastTriggerAt === 'number' ? o.lastTriggerAt : 0,
     error: typeof o.error === 'string' && o.error ? o.error : null,

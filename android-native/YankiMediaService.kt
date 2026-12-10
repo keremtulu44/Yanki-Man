@@ -1096,18 +1096,22 @@ class YankiMediaService : Service() {
             return "capture hold"
         }
         if (ev.action != KeyEvent.ACTION_DOWN || ev.repeatCount > 0) {
-            // UP/tekrar: sayımda kalınıyorsa gerçek makinenin göstereceği sayıyı yaz
+            // UP/tekrar: sayımda kalınıyorsa gerçek makinenin göstereceği sayayı yaz
             return if (capCount > 0) "capture $capCount/$taps" else "capture"
         }
         val t = ev.eventTime
-        capCount = if (capLastDownAt != 0L && t - capLastDownAt <= windowMs) capCount + 1 else 1
+        val prev = capLastDownAt
+        val inWindow = prev != 0L && t - prev <= windowMs
+        capCount = if (inWindow) capCount + 1 else 1
         capLastDownAt = t
         if (capCount >= taps) {
-            capCount = 0
-            capLastDownAt = 0L
+            capCount = 0   // capLastDownAt korunur: sonraki turun aralığı görünsün
             return "capture match $taps/$taps"
         }
-        return "capture $capCount/$taps"
+        // Pencere dışı basış: aralık görünür olsun — "2 sn aralıkla tek tek"
+        // ile "hızlı üçlü" anında ayrışır (kalibrasyon kararı buna bağlı).
+        val gap = if (!inWindow && prev != 0L) " (önceki +${t - prev}ms)" else ""
+        return "capture $capCount/$taps$gap"
     }
 
     private fun logEvent(ev: KeyEvent, state: String) {
@@ -1156,12 +1160,41 @@ class YankiMediaService : Service() {
                 // Yol A sınırı canlı görünsün: müzik çalarken tuşlar
                 // müzik uygulamasına gider (chirp geri alana kadar).
                 put("foreignPlaying", foreignPlaying)
+                put("audioRoute", outputRoute())
                 put("lastKeyAt", lastKeyAt)
                 put("lastTriggerAt", lastTriggerAt)
                 put("error", lastError ?: JSONObject.NULL)
             }.toString())
         } catch (e: Exception) {
             Log.w(TAG, "kalp atışı yazılamadı: ${e.message}")
+        }
+    }
+
+    /**
+     * Ses ÇIKIŞ rotası tahmini — kalp atışa yazılır (JS teşhisi okur).
+     * `GET_DEVICES_OUTPUTS` bağlı çıkışları listeler: Bluetooth varsa
+     * bluetooth (A2DP/BLE kulaklık bağlanınca medya sesi oraya gider),
+     * kablolu çıkış varsa wired, yoksa hoparlör. Bağlı ≠ etkin olabilir
+     * (ör. hoparlördeyken BT açık) — teşhis için iyi bir approximasyon.
+     */
+    private fun outputRoute(): String {
+        return try {
+            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            when {
+                devices.any {
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER
+                } -> "bluetooth"
+                devices.any {
+                    it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET
+                } -> "wired"
+                else -> "speaker"
+            }
+        } catch (e: Exception) {
+            "unknown"
         }
     }
 

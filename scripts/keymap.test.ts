@@ -131,6 +131,9 @@ async function main() {
   check(st !== null && st.foreignPlaying === false, 'foreignPlaying alanı yoksa false');
   const stPlay = parseServiceStatus(JSON.stringify({ at: 5000, path: 'session', foreignPlaying: true }));
   check(stPlay !== null && stPlay.foreignPlaying === true, 'foreignPlaying true okunur (müzik çalıyor)');
+  check(st !== null && st.audioRoute === 'unknown', 'audioRoute yoksa unknown');
+  const stRt = parseServiceStatus(JSON.stringify({ at: 5000, path: 'listener', audioRoute: 'bluetooth' }));
+  check(stRt !== null && stRt.audioRoute === 'bluetooth', 'audioRoute bluetooth okunur');
   const weird = parseServiceStatus(JSON.stringify({ at: 1, path: 'telepati' }));
   check(weird !== null && weird.path === 'none', 'bilinmeyen yol → none');
   check(isStatusFresh(st, 5000 + 89_000), '89 sn içinde taze');

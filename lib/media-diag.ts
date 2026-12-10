@@ -28,6 +28,7 @@ import * as FileSystem from 'expo-file-system';
 import { getOutputRoute, routeDiagnostic } from './audio-route';
 import { DEFAULT_HEADPHONE_POLL_MS, watchNoisyEvents } from './headphone-watch';
 import {
+  KeymapEventRecord,
   isMiddleKey,
   isStatusFresh,
   readKeymap,
@@ -166,7 +167,8 @@ export async function buildDiagnosticReport(): Promise<string> {
         `${fresh ? 'taze' : 'BAYAT (>90 sn)'} · yol=${status.path} · izin=${status.granted ? 'evet' : 'HAYIR'} · ` +
           `bildirim=${status.notificationAccess ? 'evet' : 'hayır'} · ` +
           `slot=${status.slotOwned == null ? '?' : status.slotOwned ? 'bizde' : 'başkasında'} · ` +
-          `müzik=${status.foreignPlaying ? 'ÇALIYOR' : 'duruyor'}`,
+          `müzik=${status.foreignPlaying ? 'ÇALIYOR' : 'duruyor'} · ` +
+          `çıkış=${status.audioRoute}`,
       );
       if (status.error) lines.push(`son hata: ${status.error}`);
       lines.push(
@@ -178,8 +180,10 @@ export async function buildDiagnosticReport(): Promise<string> {
     lines.push(`servis durumu okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
   }
 
+  let keyEvents: KeymapEventRecord[] = [];
   try {
-    const { events: keyEvents } = await readKeymapEvents();
+    const { events: ks } = await readKeymapEvents();
+    keyEvents = ks;
     lines.push('', `— tuş olayları (en yeni önce, ${keyEvents.length} kayıt) —`);
     if (keyEvents.length === 0) {
       lines.push('kayıt yok — kulaklık tuşuna bas');
@@ -195,6 +199,83 @@ export async function buildDiagnosticReport(): Promise<string> {
     if (keyEvents.length > 12) lines.push(`… ${keyEvents.length - 12} kayıt daha`);
   } catch (e) {
     lines.push(`tuş olayları okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
+  }
+
+  /* Kalıp analizi — kalibrasyon kararı tek satırda görünsün:
+   * basışlar pencereye sığıyor mu (ham üçlü var mı), aralıklar ne,
+   * NEXT/PREVIOUS çevirimi var mı, yakalama sayacı 3/3 gördü mü. */
+  try {
+    const { keymap: km } = await readKeymap();
+    const MIDDLE = [79, 85, 126, 127];
+    const fam = (c: number) =>
+      c === km.trigger.keyCode ||
+      (MIDDLE.includes(km.trigger.keyCode) && MIDDLE.includes(c));
+    const downs = keyEvents
+      .filter((e) => e.type === 'key' && e.action === 'down' && typeof e.keyCode === 'number' && fam(e.keyCode))
+      .map((e) => ({ at: e.at, clock: e.clock ?? '', keyName: e.keyName ?? String(e.keyCode) }))
+      .sort((a, b) => a.at - b.at);
+    lines.push('', '— kalıp analizi (tetik ailesi basışları, eskiden yeniye) —');
+    if (downs.length === 0) {
+      lines.push('aile basışı yok — yakalama açıkken kulaklık tuşuna bas');
+    } else {
+      const gaps: number[] = [];
+      let cluster = 1;
+      let maxCluster = 1;
+      let bestAt = downs[0].clock;
+      for (let i = 1; i < downs.length; i++) {
+        const g = downs[i].at - downs[i - 1].at;
+        gaps.push(g);
+        if (g <= km.trigger.windowMs) {
+          cluster++;
+          if (cluster > maxCluster) {
+            maxCluster = cluster;
+            bestAt = downs[i - cluster + 1].clock;
+          }
+        } else {
+          cluster = 1;
+        }
+      }
+      const lastGaps = gaps.slice(-6);
+      lines.push(
+        `· ${downs.length} basış · aralıklar: ${lastGaps.length ? lastGaps.join(', ') + ' ms' : '(tek basış)'} · ` +
+          `pencere ${km.trigger.windowMs} ms · en büyük küme ${maxCluster}/${km.trigger.taps}`,
+      );
+      if (maxCluster >= km.trigger.taps) {
+        lines.push(
+          `· ✓ ${km.trigger.taps}'lü kalıp VAR (${bestAt} civarı) — yakalama modunu KAPAT, jesti seçili bırak, tekrar dene`,
+        );
+      } else {
+        lines.push(
+          '· ✗ pencereye sığan kalıp YOK — iki olasılık: (a) basışlar yavaş, (b) firmware her denemede TEK olay yolluyor.',
+        );
+        lines.push(
+          '  Ayrım: yakalama AÇIKKEN tek seferde hızlı 3 bas → rapor3 satır mı tek satır mı?',
+        );
+      }
+      const converted = keyEvents.find(
+        (e) => e.type === 'key' && (e.keyName === 'NEXT' || e.keyName === 'PREVIOUS'),
+      );
+      if (converted) {
+        lines.push(
+          `· ${converted.keyName} kaydı var (${converted.clock ?? '?'}) — çift/üçlü çevirimi olabilir; ` +
+            `tek basışta NEXT gelmiyorsa tetik olarak atanabilir`,
+        );
+      }
+      const matchSeen = keyEvents.some((e) => e.state?.startsWith('capture match'));
+      lines.push(
+        matchSeen
+          ? '· yakalama sayacı 3/3 gördü — yakalama kapatılınca tetiklenmeli'
+          : '· yakalama sayacı hiçbir turda 3/3 görmedi',
+      );
+      const trigRec = keyEvents.find((e) => e.type === 'trigger');
+      if (trigRec) {
+        lines.push(
+          `· tetik kaydı var (${trigRec.clock ?? '?'}, js: ${trigRec.js === true ? 'evet' : 'hayır'})`,
+        );
+      }
+    }
+  } catch (e) {
+    lines.push(`kalıp analizi yapılamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
   }
 
   lines.push(`medya olayı: ${events.length} kayıt`);

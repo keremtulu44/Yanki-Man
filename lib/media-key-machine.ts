@@ -301,14 +301,16 @@ export class MediaKeyMachine {
       return this.capCount > 0 ? `capture ${this.capCount}/${this.cfg.taps}` : 'capture';
     }
     const t = ev.eventTime;
-    this.capCount = this.capLastDownAt !== 0 && t - this.capLastDownAt <= this.cfg.windowMs ? this.capCount + 1 : 1;
+    const prev = this.capLastDownAt;
+    const inWindow = prev !== 0 && t - prev <= this.cfg.windowMs;
+    this.capCount = inWindow ? this.capCount + 1 : 1;
     this.capLastDownAt = t;
     if (this.capCount >= this.cfg.taps) {
-      this.capCount = 0;
-      this.capLastDownAt = 0;
+      this.capCount = 0; // capLastDownAt korunur (aralık görünür kalsın)
       return `capture match ${this.cfg.taps}/${this.cfg.taps}`;
     }
-    return `capture ${this.capCount}/${this.cfg.taps}`;
+    const gap = !inWindow && prev !== 0 ? ` (önceki +${t - prev}ms)` : '';
+    return `capture ${this.capCount}/${this.cfg.taps}${gap}`;
   }
 
   private setTimer(kind: 'expiry' | 'hold', at: number): void {

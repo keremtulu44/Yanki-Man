@@ -260,6 +260,28 @@ function main() {
     check(m.fires.length === 0, 'yakalamada hold da tetiklemez');
   }
 
+  console.log('[senaryo 16 — yakalama: pencere dışı basış aralığı görünür]');
+  {
+    const m = new MediaKeyMachine({ ...BASE, capture: true });
+    const a = m.handleKey({ code: 126, action: 'down', eventTime: 1000 });
+    check(a.state === 'capture 1/3', `ilk basış düz — gelen: ${a.state}`);
+    m.handleKey({ code: 126, action: 'up', eventTime: 1040, downTime: 1000 });
+    const b = m.handleKey({ code: 126, action: 'down', eventTime: 4000 }); // 3 sn sonra
+    check(
+      b.state === 'capture 1/3 (önceki +3000ms)',
+      `pencere dışı aralık görünür — gelen: ${b.state}`,
+    );
+    const c = m.handleKey({ code: 126, action: 'down', eventTime: 4200 }); // pencere içi
+    check(c.state === 'capture 2/3', `pencere içi düz sayaç — gelen: ${c.state}`);
+    const d = m.handleKey({ code: 126, action: 'down', eventTime: 4400 });
+    check(d.state === 'capture match 3/3', `üçüncü basış match — gelen: ${d.state}`);
+    const e = m.handleKey({ code: 126, action: 'down', eventTime: 9000 });
+    check(
+      e.state === 'capture 1/3 (önceki +4600ms)',
+      `match sonrası aralık korunur — gelen: ${e.state}`,
+    );
+  }
+
   console.log(`\n${passed} geçti, ${failed} başarısız`);
   if (failed > 0) process.exit(1);
 }

@@ -120,6 +120,13 @@
   `foreignPlaying` eklendi; temel yol + müzik çalarken Ayarlar'da canlı
   uyarı ("üçlü basış o an yakalanmaz — müzik durunca chirp geri alır"),
   teşhis raporunda `müzik=ÇALIYOR` satırı.
+- **Cihaz teşhisi tur3 (ölçüm sonuçlarıyla):** yakalama sayacı pencere
+  dışı basışta aralık ipucu verir (`capture 1/3 (önceki +2412ms)`) —
+  "yavaş basış" ile "firmware tek olay yolluyor" anında ayrışır;
+  rapora **kalıp analizi** eklendi (aralıklar, en büyük küme/pencere,
+  NEXT/PREVIOUS çevirimi, sayaç 3/3 gördü mü, tetik kaydı);
+  heartbeat'e **native ses rotası** (`çıkış=bluetooth|wired|speaker`)
+  — `GET_DEVICES_OUTPUTS` ile, JS köprüsü gerekmeden.
 
 ## v1.2.0 — 2026-12 (görsel + ses + izin)
 

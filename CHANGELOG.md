@@ -111,6 +111,15 @@
   ve son 12 tuş olayunu da içerir — tek kopyalanabilir blok, adb gerekmez.
 - **`pendingResend` birikimi kapatıldı:** session kopyası hiç gelmeyen
   yankı anahtarları 10 sn sonra atılır (64+ kayıtta tarama).
+- **Senaryo testleri (cihazsız):** `lib/media-key-machine.ts` — native
+  `handleKey`/`captureState`/`flushBuffered` portu — üzerinde 15 senaryo
+  / 50 kontrol: pencere aşımı, yabancı tuş kesmesi, aile karışımı,
+  yankı koruması, hold eşiği, repeat, yakalama sayacı, **müzik çalarken
+  yol B eşleşir / yol A çalara iletir**, UP_PASS akışı. CI'ya eklendi.
+- **Müzik çalıyor dürüstlüğü:** `media-service.json` heartbeat'e
+  `foreignPlaying` eklendi; temel yol + müzik çalarken Ayarlar'da canlı
+  uyarı ("üçlü basış o an yakalanmaz — müzik durunca chirp geri alır"),
+  teşhis raporunda `müzik=ÇALIYOR` satırı.
 
 ## v1.2.0 — 2026-12 (görsel + ses + izin)
 

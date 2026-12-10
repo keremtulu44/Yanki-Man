@@ -449,6 +449,13 @@ export function SettingsSheet({
             <Pill size="sm" tone="amber" label="slot başkasında" />
           ) : null}
         </View>
+        {svcFresh && svc?.path === 'session' && svc.foreignPlaying ? (
+          <Text style={styles.hint}>
+            Müzik çalıyor — temel yolda tuşlar şu an müzik uygulamasına gider, üçlü basış o an
+            yakalanmaz. Müzik durunca servis sessiz chirp ile tuşu geri alır. Gelişmiş yol (izin)
+            müzik çalarken de yakalar.
+          </Text>
+        ) : null}
         <Text style={styles.hint}>
           Kulaklık üçlü basışı → Yankı dinlemeye başlar. Ekran açılmaz, kilit kalkmaz; kilitli
           onay Normal onay akışıyla aynıdır.

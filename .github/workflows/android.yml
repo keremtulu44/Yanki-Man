@@ -71,6 +71,10 @@ jobs:
       - name: Medya teşhis watcher'ı (saf JS; cihaz testi değildir)
         run: npm run test:media-diag
 
+      # Medya tuşu senaryo modeli (native handleKey portu: pencere, aile, yankı, hold, yakalama)
+      - name: Medya tuşu senaryoları (saf JS; cihaz testi değildir)
+        run: npm run test:media-key
+
       # Research kartı oturumluk gizlenir; persisted job silinmez/iptal edilmez.
       - name: Araştırma gizleme kalıcılık regresyonu
         run: npm run test:research-delete

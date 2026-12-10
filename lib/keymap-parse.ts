@@ -67,6 +67,8 @@ export type ServiceStatus = {
   slotOwned: boolean | null;
   enabled: boolean;
   capture: boolean;
+  /** yol A sınırı: yabancı (bizim olmayan) bir paket şu anda çalıyor */
+  foreignPlaying: boolean;
   lastKeyAt: number;
   lastTriggerAt: number;
   error: string | null;
@@ -217,6 +219,7 @@ export function parseServiceStatus(raw: unknown): ServiceStatus | null {
     slotOwned: typeof o.slotOwned === 'boolean' ? o.slotOwned : null,
     enabled: o.enabled !== false,
     capture: o.capture === true,
+    foreignPlaying: o.foreignPlaying === true,
     lastKeyAt: typeof o.lastKeyAt === 'number' ? o.lastKeyAt : 0,
     lastTriggerAt: typeof o.lastTriggerAt === 'number' ? o.lastTriggerAt : 0,
     error: typeof o.error === 'string' && o.error ? o.error : null,

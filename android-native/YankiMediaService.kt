@@ -1153,6 +1153,9 @@ class YankiMediaService : Service() {
                 put("slotOwned", slotOwned ?: JSONObject.NULL)
                 put("enabled", enabled)
                 put("capture", capture)
+                // Yol A sınırı canlı görünsün: müzik çalarken tuşlar
+                // müzik uygulamasına gider (chirp geri alana kadar).
+                put("foreignPlaying", foreignPlaying)
                 put("lastKeyAt", lastKeyAt)
                 put("lastTriggerAt", lastTriggerAt)
                 put("error", lastError ?: JSONObject.NULL)

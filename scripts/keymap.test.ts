@@ -128,6 +128,9 @@ async function main() {
   }));
   check(st !== null && st.path === 'listener' && st.granted === true && st.slotOwned === true, 'geçerli kalp atışı okunur');
   check(st !== null && st.error === null && st.notificationAccess === false, 'error null / bildirim erişimi false');
+  check(st !== null && st.foreignPlaying === false, 'foreignPlaying alanı yoksa false');
+  const stPlay = parseServiceStatus(JSON.stringify({ at: 5000, path: 'session', foreignPlaying: true }));
+  check(stPlay !== null && stPlay.foreignPlaying === true, 'foreignPlaying true okunur (müzik çalıyor)');
   const weird = parseServiceStatus(JSON.stringify({ at: 1, path: 'telepati' }));
   check(weird !== null && weird.path === 'none', 'bilinmeyen yol → none');
   check(isStatusFresh(st, 5000 + 89_000), '89 sn içinde taze');

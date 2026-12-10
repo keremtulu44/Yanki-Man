@@ -165,7 +165,8 @@ export async function buildDiagnosticReport(): Promise<string> {
       lines.push(
         `${fresh ? 'taze' : 'BAYAT (>90 sn)'} · yol=${status.path} · izin=${status.granted ? 'evet' : 'HAYIR'} · ` +
           `bildirim=${status.notificationAccess ? 'evet' : 'hayır'} · ` +
-          `slot=${status.slotOwned == null ? '?' : status.slotOwned ? 'bizde' : 'başkasında'}`,
+          `slot=${status.slotOwned == null ? '?' : status.slotOwned ? 'bizde' : 'başkasında'} · ` +
+          `müzik=${status.foreignPlaying ? 'ÇALIYOR' : 'duruyor'}`,
       );
       if (status.error) lines.push(`son hata: ${status.error}`);
       lines.push(

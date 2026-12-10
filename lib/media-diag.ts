@@ -152,6 +152,14 @@ export async function buildDiagnosticReport(): Promise<string> {
           : `${t.taps} basış / ${t.windowMs} ms pencere`) +
         (isMiddleKey(t.keyCode) ? ' · orta tuş ailesi' : ''),
     );
+    // Rapordan çıkan iki yapılandırma tuzağı: kullanıcı "match" satırını
+    // görünce tetik bekler ama aşağıdaki ikili tetiklemeyi kapatır.
+    if (!keymap.enabled) {
+      lines.push('· ⚠ TETİK KAPALI — yakalama kapansa bile tetiklenmez; "Üçlü basış etkin" aç');
+    }
+    if (keymap.capture) {
+      lines.push('· ⚠ YAKALAMA AÇIK — bu modda tetik YOK (yalnız kayıt); teşhis bitince kapat');
+    }
   } catch (e) {
     lines.push(`tuş atama okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
   }
@@ -240,7 +248,15 @@ export async function buildDiagnosticReport(): Promise<string> {
         `· ${downs.length} basış · aralıklar: ${lastGaps.length ? lastGaps.join(', ') + ' ms' : '(tek basış)'} · ` +
           `pencere ${km.trigger.windowMs} ms · en büyük küme ${maxCluster}/${km.trigger.taps}`,
       );
-      if (maxCluster >= km.trigger.taps) {
+      if (km.trigger.holdMs > 0) {
+        // Hold jestinde pencere/küme sayımı geçerli ölçü değil — belirleyici
+        // olan DOWN→UP süresi (aşağıda). "jesti seçili bırak" demek bu modda
+        // yanıltıcıydı: çoğu kulaklık NEXT'i anında yollar, eşik hiç dolmaz.
+        lines.push(
+          `· jest BASILI TUT (${km.trigger.holdMs} ms) — küme sayımı bu jestte bağlayıcı değil; ` +
+            'aşağıdaki UP süresi belirleyici',
+        );
+      } else if (maxCluster >= km.trigger.taps) {
         lines.push(
           `· ✓ ${km.trigger.taps}'lü kalıp VAR (${bestAt} civarı) — yakalama modunu KAPAT, jesti seçili bırak, tekrar dene`,
         );
@@ -261,16 +277,51 @@ export async function buildDiagnosticReport(): Promise<string> {
             `tek basışta NEXT gelmiyorsa tetik olarak atanabilir`,
         );
       }
-      const matchSeen = keyEvents.some((e) => e.state?.startsWith('capture match'));
+      // Capture-match satırını GERÇEK eşleşmeye bağla: herhangi bir "capture
+      // match" (ör. 1/1) "3/3 gördü" diye sunuluyordu — kullanıcı yanıltılıyordu.
+      // Hold modunda eşleşme "capture hold Xms match" olarak gelir.
+      const matchStates = keyEvents
+        .map((e) => e.state ?? '')
+        .filter((s) => /^capture match \d+\/\d+$/.test(s) || /^capture hold \d+ms match$/.test(s));
       lines.push(
-        matchSeen
-          ? '· yakalama sayacı 3/3 gördü — yakalama kapatılınca tetiklenmeli'
-          : '· yakalama sayacı hiçbir turda 3/3 görmedi',
+        matchStates.length > 0
+          ? `· yakalama sayacı eşleşme gördü (${[...new Set(matchStates)].join(', ')}) — ` +
+            'yakalama KAPAT + etkin AÇIK olunca tetiklenmeli'
+          : '· yakalama sayacı hiçbir turda eşleşme görmedi',
       );
+      // Basılı tutma jesti: UP, DOWN'dan eşikten önce geliyorsa jest DOLMAZ
+      // (ör. firmware NEXT'i anında çift olarak yolluyor) → Jest=Tek'e geç.
+      if (km.trigger.holdMs > 0) {
+        const holdUps = keyEvents.filter(
+          (e) => e.type === 'key' && e.action === 'up' && /^capture hold \d+ms$/.test(e.state ?? ''),
+        );
+        const durs = holdUps
+          .map((e) => Number(/^capture hold (\d+)ms$/.exec(e.state ?? '')?.[1]))
+          .filter((n) => Number.isFinite(n));
+        if (durs.length > 0) {
+          const maxDur = Math.max(...durs);
+          lines.push(
+            maxDur < km.trigger.holdMs
+              ? `· ✗ basılı tutma eşiği HİÇ DOLMADI (en uzun UP ${maxDur} ms < ${km.trigger.holdMs} ms) — ` +
+                'bu kulaklık NEXT/PREVIOUS olayını anında yolluyor; Jest=Tek seç'
+              : `· bazı UP'ler ${maxDur} ms — eşik dolabilir, yakalama kapatıp dene`,
+          );
+        } else {
+          lines.push(
+            `· basılı tutma jesti (${km.trigger.holdMs} ms) için UP süresi kaydı yok — ` +
+              'kulaklık tuşunu basılı tut, yakalama açıkken tekrar dene',
+          );
+        }
+      }
       const trigRec = keyEvents.find((e) => e.type === 'trigger');
       if (trigRec) {
         lines.push(
           `· tetik kaydı var (${trigRec.clock ?? '?'}, js: ${trigRec.js === true ? 'evet' : 'hayır'})`,
+        );
+      } else if (km.enabled && !km.capture) {
+        lines.push(
+          '· tetik kaydı YOK — etkin + yakalama kapalıyken bile hiç tetiklenmedi; ' +
+            'jest/anahtar eşleşmesini kontrol et',
         );
       }
     }

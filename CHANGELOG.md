@@ -1,5 +1,21 @@
 # Değişiklikler
 
+## v1.3.1 — 2026-12 (teşhis dürüstlüğü)
+
+### Teşhis raporu artık tuzağı söylüyor (media-diag)
+- **Yapılandırma uyarıları:** `etkin: KAPALI` veya `yakalama: AÇIK` görürsen rapor
+  doğrudan yazar — "yakalama kapansa bile tetiklenmez" / "bu modda tetik YOK".
+  Kullanıcı "match" satırını görüp tetik beklerken ikilinin biri açıksa anında görülür.
+- **"3/3 gördü" yalanı düzeltildi:** herhangi bir `capture match` (ör. 1/1)
+  "3/3 gördü" diye sunuluyordu; artık gerçek eşleşme durumu
+  (`capture match 1/1`, `capture hold 800ms match`) aynen yazılır.
+- **Basılı tutma jesti analizi:** UP, DOWN'dan eşikten önce geliyorsa
+  (`capture hold 0ms` vb.) rapor "eşik HİÇ DOLMADI — Jest=Tek seç" der.
+  Hold jestinde küme sayımı bağlayıcı olmadığı için "jesti seçili bırak"
+  tavsiyesi artık verilmiyor.
+- **Tetik kaydı denetimi:** etkin + yakalama kapalıyken hiç `trigger` kaydı
+  yoksa "hiç tetiklenmedi — jest/anahtar eşleşmesini kontrol et" satırı düşer.
+
 ## v1.3.0 — 2026-12 (kulaklık üçlü basış)
 
 ### Yeni: üçlü basış → Yankı dinlemeye başlar (başsız)

@@ -127,6 +127,12 @@
   NEXT/PREVIOUS çevirimi, sayaç 3/3 gördü mü, tetik kaydı);
   heartbeat'e **native ses rotası** (`çıkış=bluetooth|wired|speaker`)
   — `GET_DEVICES_OUTPUTS` ile, JS köprüsü gerekmeden.
+- **Cihaz bulgusu + kalibrasyon rehberi:** Havit H655BT kılavuzu — MFB'de
+  üçlü basış tanımsız, **çift basış = sesli asistan** (firmware çift basışı
+  telefon'a yollamaz → üçlü tetik bu kulaklıkta imkânsız); NEXT/PREVIOUS
+  **ses tuşunu1 sn basmak** (kısa basış = ses). Yakalama kutusuna
+  adım adım kalibrasyon rehberi eklendi (MFB tek/çift/üçlü + ses tuşu
+  uzun basış); önerilen tetik: **Jest=Tek + NEXT/PREVIOUS**.
 
 ## v1.2.0 — 2026-12 (görsel + ses + izin)
 

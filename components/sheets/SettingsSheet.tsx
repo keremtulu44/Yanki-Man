@@ -527,6 +527,18 @@ export function SettingsSheet({
               Yakalama modunda üçlü basış TETİKLENMEZ — yalnız kaydedilir ve sayılır
               (capture 1/3 → 2/3 → capture match 3/3). Tetik testi için bu modu kapat.
             </Text>
+            <Text style={styles.hint}>
+              Kalibrasyon (sırayla, aralarında ~2 sn, sonra Teşhis çalıştır):
+              {'\n'}1) Orta tuş (MFB) tek basış ×2 → PLAY/PAUSE gelmeli.
+              {'\n'}2) MFB çift basış ×2 → kılavuza göre SESLİ ASİSTAN; kayıt
+              gelmeyebilir (firmware çift basışı telefon'a yollamaz).
+              {'\n'}3) MFB üçlü ×2 → bu kulaklıkta tanımsız; kayıt gelmiyorsa
+              firmware çevirmiştir — üçlü tetik bu cihazda çalışmaz.
+              {'\n'}4) Ses + tuşunu1 sn bas → NEXT; Ses − tuşunu1 sn bas →
+              PREVIOUS — bu gesture'lar güvenle telefona ulaşır (tetik için
+              ideal: Jest=Tek + NEXT/PREVIOUS tetik).
+              {'\n'}Not: ses tuşu KISA basışları kayıtta görünmez (medya tuşu değil).
+            </Text>
             <View style={styles.diagBox}>
               {keyEvents.length === 0 ? (
                 <Text style={styles.diagText}>kulaklık tuşuna bas — kayıtlar burada belirir…</Text>

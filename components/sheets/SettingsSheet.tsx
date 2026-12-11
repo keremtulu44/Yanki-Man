@@ -608,6 +608,18 @@ export function SettingsSheet({
           </Text>
         ) : null}
 
+        <Toggle
+          value={keymap.trigger.comboMs > 0}
+          onChange={(v) =>
+            void saveKeymap(
+              { trigger: { comboMs: v ? 500 : 0 } },
+              v ? 'ses kombosu: açık ✓' : 'ses kombosu: kapalı',
+            )
+          }
+          label="Ses kombosu (yukarı→aşağı)"
+          hint="Kısa ses tuşuna hızlıca YUKARI, hemen ardından AŞAĞI bas (500 ms içinde) → tetikler. İzin gerekmez, medya tuşundan bağımsız çalışır; komboda ses net 0 basamak oynar. Kolla ikinci yukarı gelmez (tutma rampası korunur)."
+        />
+
         <View style={styles.infoRow}>
           <Ionicons name="key-outline" size={14} color={theme.colors.primary} />
           <Text style={styles.infoText}>
@@ -616,6 +628,7 @@ export function SettingsSheet({
               ? `· basılı tut ${keymap.trigger.holdMs} ms`
               : `×${keymap.trigger.taps} · ${keymap.trigger.windowMs} ms pencere`}
             {isMiddleKey(keymap.trigger.keyCode) ? ' · orta tuş ailesi' : ''}
+            {keymap.trigger.comboMs > 0 ? ' · kombosu açık' : ''}
             {keymapMsg ? ` · ${keymapMsg}` : ''}
           </Text>
         </View>

@@ -31,6 +31,8 @@ export type KeymapTrigger = {
   windowMs: number;
   /** >0 → jest "basılı tutma" (eşik dolduğunda tetik); 0 → basış sayısı modu. */
   holdMs: number;
+  /** >0 → ses basamağı "yukarı→aşağı" kombosu etkin (pencere ms); 0 → kapalı. */
+  comboMs: number;
 };
 
 export type Keymap = {
@@ -55,6 +57,8 @@ export type KeymapEventRecord = {
   state?: string;
   /** tetik kaydında: JS olayı gerçekten gönderildi mi */
   js?: boolean;
+  /** tetik kaydında kaynak: 'tuş' (medya tuşu) | 'combo' (ses yukarı-aşağı) */
+  via?: string;
 };
 
 export type ServiceStatus = {
@@ -73,6 +77,10 @@ export type ServiceStatus = {
   audioRoute: string;
   lastKeyAt: number;
   lastTriggerAt: number;
+  /** son ses kombosu tetiki (yoksa 0) */
+  lastComboAt?: number;
+  /** servis başlangıcından beri gelen STREAM_MUSIC ses yayını sayısı (teşhis) */
+  volEvents?: number;
   error: string | null;
 };
 
@@ -81,7 +89,7 @@ export const DEFAULT_KEYMAP: Keymap = {
   version: 1,
   enabled: true,
   capture: false,
-  trigger: { keyCode: 85, name: 'PLAY_PAUSE', pattern: 'triple', taps: 3, windowMs: 700, holdMs: 0 },
+  trigger: { keyCode: 85, name: 'PLAY_PAUSE', pattern: 'triple', taps: 3, windowMs: 700, holdMs: 0, comboMs: 0 },
   updatedAt: 0,
 };
 
@@ -154,6 +162,7 @@ export function parseKeymap(raw: unknown): Keymap {
     taps: intIn(t.taps, 1, 5, DEFAULT_KEYMAP.trigger.taps),
     windowMs: intIn(t.windowMs, 300, 3000, DEFAULT_KEYMAP.trigger.windowMs),
     holdMs,
+    comboMs: intIn(t.comboMs, 0, 3000, DEFAULT_KEYMAP.trigger.comboMs),
   };
   return {
     version: intIn(o.version, 1, 99, DEFAULT_KEYMAP.version),
@@ -191,6 +200,7 @@ export function parseKeymapEvents(raw: unknown): KeymapEventRecord[] {
       eventTime: typeof item.eventTime === 'number' ? item.eventTime : undefined,
       path: typeof item.path === 'string' ? item.path : undefined,
       state: typeof item.state === 'string' ? item.state : undefined,
+      via: typeof item.via === 'string' ? item.via : undefined,
       js: typeof item.js === 'boolean' ? item.js : undefined,
     });
   }
@@ -225,6 +235,8 @@ export function parseServiceStatus(raw: unknown): ServiceStatus | null {
     audioRoute: typeof o.audioRoute === 'string' && o.audioRoute ? o.audioRoute : 'unknown',
     lastKeyAt: typeof o.lastKeyAt === 'number' ? o.lastKeyAt : 0,
     lastTriggerAt: typeof o.lastTriggerAt === 'number' ? o.lastTriggerAt : 0,
+    lastComboAt: typeof o.lastComboAt === 'number' ? o.lastComboAt : 0,
+    volEvents: typeof o.volEvents === 'number' ? o.volEvents : 0,
     error: typeof o.error === 'string' && o.error ? o.error : null,
   };
 }

@@ -152,6 +152,11 @@ export async function buildDiagnosticReport(): Promise<string> {
           : `${t.taps} basış / ${t.windowMs} ms pencere`) +
         (isMiddleKey(t.keyCode) ? ' · orta tuş ailesi' : ''),
     );
+    lines.push(
+      t.comboMs > 0
+        ? `· ses kombosu: AÇIK (yukarı→aşağı · ${t.comboMs} ms pencere · 1 sn soğuma)`
+        : '· ses kombosu: kapalı (ayarlar → “Ses kombosu (yukarı→aşağı)”)',
+    );
     // Rapordan çıkan iki yapılandırma tuzağı: kullanıcı "match" satırını
     // görünce tetik bekler ama aşağıdaki ikili tetiklemeyi kapatır.
     if (!keymap.enabled) {
@@ -183,6 +188,14 @@ export async function buildDiagnosticReport(): Promise<string> {
         `son tuş: ${status.lastKeyAt ? new Date(status.lastKeyAt).toLocaleTimeString() : 'yok'} · ` +
           `son tetik: ${status.lastTriggerAt ? new Date(status.lastTriggerAt).toLocaleTimeString() : 'yok'}`,
       );
+      if ((status.volEvents ?? 0) > 0 || (status.lastComboAt ?? 0) > 0) {
+        // Ses yolu teşhisi: yayın hiç gelmiyorsa kombosu da çalışmaz —
+        // "olaylar geliyor mu" sorusunun tek satırlık cevabı.
+        lines.push(
+          `· ses yayını: ${status.volEvents ?? 0} (STREAM_MUSIC) · son kombosu: ` +
+            (status.lastComboAt ? new Date(status.lastComboAt).toLocaleTimeString() : 'yok'),
+        );
+      }
     }
   } catch (e) {
     lines.push(`servis durumu okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
@@ -316,7 +329,8 @@ export async function buildDiagnosticReport(): Promise<string> {
       const trigRec = keyEvents.find((e) => e.type === 'trigger');
       if (trigRec) {
         lines.push(
-          `· tetik kaydı var (${trigRec.clock ?? '?'}, js: ${trigRec.js === true ? 'evet' : 'hayır'})`,
+          `· tetik kaydı var (${trigRec.clock ?? '?'}, js: ${trigRec.js === true ? 'evet' : 'hayır'}` +
+            `${trigRec.via === 'combo' ? ', kaynak: ses kombosu' : ''})`,
         );
       } else if (km.enabled && !km.capture) {
         lines.push(

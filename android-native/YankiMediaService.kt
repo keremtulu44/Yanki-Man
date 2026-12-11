@@ -166,6 +166,15 @@ class YankiMediaService : Service() {
     @Volatile private var taps = 3
     @Volatile private var windowMs = 700L
     @Volatile private var holdMs = 0L // >0 → jest "basılı tutma" eşiği (ms)
+    @Volatile private var comboMs = 0L // >0 → ses kombosu (yukarı→aşağı) penceresi (ms)
+    @Volatile private var lastComboAt = 0L
+    @Volatile private var volEvents = 0 // servis başından beri gelen STREAM_MUSIC yayını (teşhis)
+    // Ses kombosu makine durumu — yalnız worker (lib/volume-combo.ts ile senkron)
+    private var comboArmedAt: Long? = null
+    private var comboCooldownUntil = 0L
+    private var comboLastOld = Int.MIN_VALUE
+    private var comboLastNew = Int.MIN_VALUE
+    private var comboLastAt = 0L
 
     /* --- yol durumu --- */
     private var path = PATH_NONE
@@ -213,6 +222,7 @@ class YankiMediaService : Service() {
         workerThread = HandlerThread("YankiMedia").apply { start() }
         worker = Handler(workerThread.looper)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        registerVolumeReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -248,6 +258,9 @@ class YankiMediaService : Service() {
 
     override fun onDestroy() {
         running = false
+        try {
+            unregisterReceiver(volumeReceiver)
+        } catch (_: Exception) { /* geç */ }
         // Önce dinleyiciyi geçirme moduna al, sonra bırak — eldeki tuşlar
         // bu sırada bile normal akışa düşsün.
         listenerPassOnly = true
@@ -842,7 +855,9 @@ class YankiMediaService : Service() {
         }
     }
 
-    private fun fireMatch(ev: KeyEvent) {
+    private fun fireMatch(ev: KeyEvent) = fireMatchCode(ev.keyCode, "tuş")
+
+    private fun fireMatchCode(keyCode: Int, via: String) {
         // Yanıt bu mesajın içinde geri gider; emit ondan sonra çalışsın.
         worker.post {
             lastTriggerAt = System.currentTimeMillis()
@@ -851,20 +866,105 @@ class YankiMediaService : Service() {
                 put("type", "trigger")
                 put("at", lastTriggerAt)
                 put("clock", timeFmt.format(Date(lastTriggerAt)))
-                put("keyCode", ev.keyCode)
-                put("keyName", keyName(ev.keyCode))
-                put("js", pushTrigger(ev.keyCode).also { jsDelivered = it })
+                put("keyCode", keyCode)
+                put("keyName", keyName(keyCode))
+                put("via", via)   // "tuş" (medya tuşu) | "combo" (ses yukarı-aşağı)
+                put("js", pushTrigger(keyCode).also { jsDelivered = it })
             })
             // Dürüst kalibrasyon kaydı: eşleşme oluştu ama bridge'e
             // ulaşmadıysa (uygulama süreci ölü) logcat bunu da söylesin.
             Log.i(
                 TAG,
-                "üçlü basış eşleşti → JS " +
+                "tetik eşleşti (via=$via) → JS " +
                     (if (jsDelivered) "gönderildi"
                     else "GÖNDERİLEMEDİ (js:false — uygulama kapalı olabilir)"),
             )
             writeHeartbeat()
         }
+    }
+
+    /* ================================================================ */
+    /* ses basamağı kombosu (yukarı→aşağı) — VOLUME_CHANGED_ACTION      */
+    /* ================================================================ */
+
+    /**
+     * Kulaklığın kısa ses tuşları KeyEvent üretmez (AVRCP mutlak ses), ama
+     * her basış AudioService'de `STREAM_MUSIC` adımı yayınlar. Kombodur:
+     * yukarı adım → kol; pencere içinde aşağı adım → tetik (net ses 0).
+     * Kurallar `lib/volume-combo.ts` ile birebir senkron; testleri
+     * `scripts/volume-combo.test.ts` kilitler.
+     */
+    private val volumeReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != "android.media.VOLUME_CHANGED_ACTION") return
+            if (intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) !=
+                AudioManager.STREAM_MUSIC
+            ) return
+            val nv = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
+            val ov = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1)
+            if (nv < 0 || ov < 0) return
+            worker.post { onVolumeStep(ov, nv) }
+        }
+    }
+
+    private fun registerVolumeReceiver() {
+        try {
+            val filter = android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            // targetSdk 34+: bayrak zorunlu. Yayın sistem UID'inden
+            // (AudioService/system_server) geliyor → NOT_EXPORTED'a ulaşır.
+            if (Build.VERSION.SDK_INT >= 34) {
+                registerReceiver(volumeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(volumeReceiver, filter)
+            }
+            Log.i(TAG, "ses kombosu dinleyicisi kayıtlı (VOLUME_CHANGED_ACTION)")
+        } catch (e: Exception) {
+            Log.w(TAG, "ses dinleyici kayıt hatası: ${e.message}")
+        }
+    }
+
+    /** STREAM_MUSIC adımı — worker. Kurallar lib/volume-combo.ts ile senkron. */
+    private fun onVolumeStep(ov: Int, nv: Int) {
+        val now = System.currentTimeMillis()
+        volEvents++ // teşhis: yayın yolu canlı mı (yapılandırmadan bağımsız)
+        val window = comboMs
+        if (window <= 0L || !enabled || capture) return
+        if (nv == ov) return
+        if (ov == comboLastOld && nv == comboLastNew && now - comboLastAt < 150L) return
+        comboLastOld = ov
+        comboLastNew = nv
+        comboLastAt = now
+        if (now < comboCooldownUntil) return
+        val up = nv > ov
+        val armed = comboArmedAt
+        if (armed == null) {
+            if (!up) return
+            comboArmedAt = now
+            Log.i(TAG, "ses kombosu: yukarı ($ov→$nv) · kol kuruldu")
+            return
+        }
+        if (now - armed > window) {
+            // Pencere doldu: yukarı yeniden kurar, aşağı kolu bırakır.
+            comboArmedAt = if (up) now else null
+            Log.i(
+                TAG,
+                "ses kombosu: pencere doldu · " + if (up) "yeni kol ($ov→$nv)" else "bırak ($ov→$nv)",
+            )
+            return
+        }
+        if (up) {
+            // Pencere içinde ikinci yukarı → sıkı sıra bozuldu (rampa koruması).
+            comboArmedAt = null
+            Log.i(TAG, "ses kombosu: ara adım yukarı · kol sıfır ($ov→$nv)")
+            return
+        }
+        // aşağı, pencere içinde → TETİK
+        comboArmedAt = null
+        comboCooldownUntil = now + 1000L
+        lastComboAt = now
+        Log.i(TAG, "ses kombosu: yukarı→aşağı TETİK ($ov→$nv, ${now - armed} ms)")
+        fireMatchCode(triggerKeyCode, "combo")
+        writeHeartbeat()
     }
 
     /** JS varsa olayı gönderir; yoksa false (kayıt `js:false` olarak kalır). */
@@ -910,10 +1010,11 @@ class YankiMediaService : Service() {
                     put("trigger", JSONObject().apply {
                         put("keyCode", KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
                         put("name", "PLAY_PAUSE")
-                        put("pattern", "triple")
-                        put("taps", 3)
-                        put("windowMs", 700)
-                    })
+                    put("pattern", "triple")
+                    put("taps", 3)
+                    put("windowMs", 700)
+                    put("comboMs", 0)
+                })
                     put("updatedAt", 0)
                 }.toString())
                 return   // kendi yazımız observer'ı tetikler; tekrar okunur
@@ -927,22 +1028,27 @@ class YankiMediaService : Service() {
             taps = (t?.optInt("taps", 3) ?: 3).coerceIn(1, 5)
             windowMs = (t?.optLong("windowMs", 700L) ?: 700L).coerceIn(300L, 3000L)
             holdMs = (t?.optLong("holdMs", 0L) ?: 0L).coerceIn(0L, 3000L)
+            comboMs = (t?.optLong("comboMs", 0L) ?: 0L).coerceIn(0L, 3000L)
             // yapılandırma yeniden yüklendi → bekleyen basılı tutma zamanlayıcısını iptal et
             holdFire?.let { worker.removeCallbacks(it) }
             holdFire = null
             // yakalama teşhis sayacı da sıfırlansın (pencere yeni kuralla açılır)
             capCount = 0
             capLastDownAt = 0L
+            // ses kombosu hafızası da yeni kuralla sıfırlansın
+            comboArmedAt = null
+            comboCooldownUntil = 0L
             Log.i(
                 TAG,
                 "keymap: enabled=$enabled capture=$capture key=$triggerKeyCode " +
-                    "taps=$taps window=${windowMs}ms hold=${holdMs}ms",
+                    "taps=$taps window=${windowMs}ms hold=${holdMs}ms combo=${comboMs}ms",
             )
         } catch (e: Exception) {
             Log.w(TAG, "keymap okunamadı, varsayılanlar: ${e.message}")
             enabled = true; capture = false
             triggerKeyCode = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE; taps = 3; windowMs = 700L
             holdMs = 0L
+            comboMs = 0L
         }
     }
 
@@ -1163,6 +1269,8 @@ class YankiMediaService : Service() {
                 put("audioRoute", outputRoute())
                 put("lastKeyAt", lastKeyAt)
                 put("lastTriggerAt", lastTriggerAt)
+                put("lastComboAt", lastComboAt)
+                put("volEvents", volEvents)
                 put("error", lastError ?: JSONObject.NULL)
             }.toString())
         } catch (e: Exception) {

@@ -1,5 +1,22 @@
 # Değişiklikler
 
+## v1.3.2 — 2026-12 (ses kombosu — izinsiz ikinci tetik yolu)
+
+### Yeni: “Ses kombosu (yukarı→aşağı)” tetik kaynağı
+- Kısa ses tuşları KeyEvent üretmez (AVRCP mutlak ses), ama her basış
+  `VOLUME_CHANGED_ACTION` yayınlar — servis bunu **izinsiz** dinler
+  (adb/Shizuku gerekmez; `SET_MEDIA_KEY_LISTENER` düştüğünde bile çalışır).
+- Gesture: **yukarı → 500 ms içinde aşağı** → tetik. Net ses değişimi 0
+  (yukarı 1 + aşağı 1) — geri alma gerekmez.
+- Güvenlik kilitleri: `STREAM_MUSIC` filtresi; aynı çift 150 ms tekrarı yok
+  sayılır; kola ARASINA gelen ikinci yukarı kolu sıfırlar (**tutma rampası
+  U,U,U asla tetiklemez**); tetikten sonra 1 sn soğuma; sınır basışı
+  (değer değişmedi) yok sayılır.
+- Kalp atışa `volEvents` (yayın yolu teşhisi) + `lastComboAt` eklendi;
+  teşhis raporu “ses yayını / son kombosu” satırını ve tetik kaydında
+  `via=combo` kaynağını gösterir.
+- Ayarlar → “Ses kombosu (yukarı→aşağı)” şalteri (`trigger.comboMs`).
+
 ## v1.3.1 — 2026-12 (teşhis dürüstlüğü)
 
 ### Teşhis raporu artık tuzağı söylüyor (media-diag)

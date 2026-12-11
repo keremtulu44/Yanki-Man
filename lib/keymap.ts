@@ -105,6 +105,20 @@ export async function sendMediaCommand(cmd: MediaCmd): Promise<void> {
   );
 }
 
+/**
+ * Dinleme başlangıç sesi — native `ToneGenerator` ile çalınır, TTS'den
+ * BAĞIMSIZ (motor bozuksa bile kilitli ekranda duyulabilir geri bildirim
+ * sağlar). Servis `media-cmd.json`'daki `kind:"beep"`i görünce bip'i çalar.
+ */
+export async function sendBeep(): Promise<void> {
+  const dir = docDir();
+  if (!dir) throw new Error('dizin erişilemedi');
+  await FileSystem.writeAsStringAsync(
+    dir + MEDIA_CMD_FILE,
+    JSON.stringify({ kind: 'beep', at: Date.now() }),
+  );
+}
+
 /** Tuş olayları + tetik kayıtları (en yeni başta). */
 export async function readKeymapEvents(): Promise<{ events: KeymapEventRecord[]; fileFound: boolean; error?: string }> {
   const { raw, fileFound, error } = await readRaw(EVENTS_FILE);

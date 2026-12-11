@@ -27,6 +27,8 @@ import * as FileSystem from 'expo-file-system';
 
 import { getOutputRoute, routeDiagnostic } from './audio-route';
 import { DEFAULT_HEADPHONE_POLL_MS, watchNoisyEvents } from './headphone-watch';
+import { loadPrefs } from './settings';
+import { voiceSupport } from './tts';
 import {
   KeymapEventRecord,
   isMiddleKey,
@@ -167,6 +169,25 @@ export async function buildDiagnosticReport(): Promise<string> {
     }
   } catch (e) {
     lines.push(`tuş atama okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
+  }
+
+  /* Ses çıkışı teşhisi — "sesli cevap gelmiyor" şikayeti için motor/akış
+   * ayrımı: sesli yanıt kapalı mı, motor Türkçe ses mi bulamıyor mu? */
+  try {
+    const prefs = await loadPrefs();
+    const vs = await voiceSupport('tr-TR');
+    lines.push('', '— ses çıkışı (TTS) —');
+    lines.push(
+      `sesli yanıt: ${prefs.tts ? 'açık' : '⚠ KAPALI — Ayarlar → Ses aç'} · ` +
+        `doğal ses: ${prefs.naturalVoice ? 'evet' : 'hayır'} · seçili ses: ${prefs.voiceId ?? 'otomatik'}`,
+    );
+    lines.push(
+      vs.available
+        ? `motor: ${vs.all.length} Türkçe ses bulundu · önerilen: ${vs.best?.name ?? '?'}`
+        : '⚠ motor: TÜRKÇE SES YOK — telefon ayarından TTS motorunu/veri paketini kontrol et (Türkçe ses indir)',
+    );
+  } catch (e) {
+    lines.push(`ses teşhisi okunamadı: ${e instanceof Error ? e.message : 'bilinmeyen'}`);
   }
 
   try {

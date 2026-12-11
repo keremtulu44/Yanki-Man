@@ -65,7 +65,7 @@ import { listJobs, isActiveState, reconcileInterruptedJobs } from '../lib/jobs';
 import { stateLabel } from '../lib/agent-core';
 import { watchHeadphoneUnplug } from '../lib/media-diag';
 import { MEDIA_KEY_EVENT, parseTriggerPayload } from '../lib/keymap-parse';
-import { sendMediaCommand } from '../lib/keymap';
+import { sendMediaCommand, sendBeep } from '../lib/keymap';
 import { parseMediaCommand, describeMediaCommand } from '../lib/media-cmd';
 import { beginVoiceTurn, completeVoiceReply, createVoiceSession, clampFollowUp } from '../lib/voice-session';
 import { ActionContext, runAction, cancelJob } from '../lib/actions';
@@ -1628,8 +1628,10 @@ export default function Home() {
       },
       {
         onListeningReady: () => {
-          // Kısa başlangıç: cihazda bip yerine haptik + mod değişimi.
+          // Kısa başlangıç: haptik + native bip + mod değişimi. Bip TTS'den
+          // bağımsız (servis ToneGenerator) — kilitli ekranda sesli geri bildirim.
           hapticTap();
+          sendBeep().catch(() => {});
           setMode('listening');
         },
         /*

@@ -1,5 +1,17 @@
 # Değişiklikler
 
+## v1.3.3 — 2026-12 (dinleme bip'i + ses teşhisi)
+
+- **Dinleme başlangıç sesi:** `onListeningReady` artık yalnız haptik değil,
+  native `ToneGenerator` bip'i de çalar (`sendBeep()` → `media-cmd` köprüsü →
+  `kind:"beep"`). **TTS'den bağımsız** — motor bozukken bile kilitli ekranda
+  duyulabilir başlangıç geri bildirimi (önce: kilitli ekranda hiçbir geri
+  bildirim yoktu).
+- **Teşhis raporuna “ses çıkışı (TTS)” bloğu:** sesli yanıt açık/kapalı,
+  doğal ses seçimi, seçili ses kimliği ve motorda kaç Türkçe ses bulunduğu
+  (yoksa “TÜRKÇE SES YOK” uyarısı) — “sesli cevap gelmiyor” şikayeti için
+  motor/akış ayrımı tek raporda.
+
 ## v1.3.2 — 2026-12 (ses kombosu — izinsiz ikinci tetik yolu)
 
 ### Yeni: “Ses kombosu (yukarı→aşağı)” tetik kaynağı

@@ -1103,12 +1103,28 @@ class YankiMediaService : Service() {
                 "next" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
                 "prev" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                 "volume" -> runVolumeCmd(o)
+                "beep" -> playBeep()
                 else -> return
             }
             Log.i(TAG, "medya komutu uygulandı: $kind")
             writeHeartbeat()
         } catch (e: Exception) {
             Log.w(TAG, "medya komutu okunamadı: ${e.message}")
+        }
+    }
+
+    /**
+     * Dinleme başlangıç bip'i — JS `sendBeep()` ile çağrılır. TTS'den BAĞIMSIZ:
+     * motor bozukken bile kilitli ekranda duyulabilir başlangıç geri bildirimi.
+     * STREAM_MUSIC → medya sesi açıkken duyulur (ses 0 ise sessiz kalır).
+     */
+    private fun playBeep() {
+        try {
+            val tg = android.media.ToneGenerator(AudioManager.STREAM_MUSIC, 70)
+            tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120)
+            worker.postDelayed({ runCatching { tg.release() } }, 600)
+        } catch (e: Exception) {
+            Log.w(TAG, "bip çalınamadı: ${e.message}")
         }
     }
 

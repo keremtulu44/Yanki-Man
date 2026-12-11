@@ -207,7 +207,9 @@ export function SettingsSheet({
       setAzureKeyInput('');
       setAzureConfigured(!!saved.key && !!saved.region);
       setAzureMessage(saved.key && saved.region
-        ? 'Azure Speech kaydedildi. Yanıtlar çevrimiçi Neural sesle okunacak.'
+        ? prefs.naturalVoice
+          ? 'Azure Speech kaydedildi; Neural ses kullanıma hazır.'
+          : 'Azure Speech kaydedildi. Kullanmak için Ayarlar → Ses bölümünde Azure seçeneğini aç.'
         : 'Bölge kaydedildi. Anahtarı ekleyince Azure sesi etkinleşir.');
     } catch {
       setAzureMessage('Kaydedilemedi. Anahtarı ve bölgeyi yeniden kontrol et.');
@@ -340,7 +342,13 @@ export function SettingsSheet({
           <Pill
             size="sm"
             tone={azureConfigured ? 'teal' : 'neutral'}
-            label={azureConfigured ? 'Azure etkin · çevrimiçi' : 'Yerel ses kullanılacak'}
+            label={
+              !azureConfigured
+                ? 'Yerel ses kullanılacak'
+                : prefs.naturalVoice
+                  ? 'Azure Neural hazır · çevrimiçi'
+                  : 'Azure kayıtlı · cihaz sesi seçili'
+            }
           />
         </View>
         <TextInput

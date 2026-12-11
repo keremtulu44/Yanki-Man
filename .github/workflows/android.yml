@@ -95,6 +95,12 @@ jobs:
       - name: Kayıt action-layer akışı (UI testi değil)
         run: npm run test:records-flow
 
+      - name: Azure Speech SSML ve hata eşlemesi
+        run: npm run test:azure-tts
+
+      - name: Kişisel AI bağlamı filtreleri
+        run: npm run test:context-filter
+
       # Taşınabilirlik kapısı: kaynakta MAKİNEYE ÖZEL mutlak yol olmamalı.
       # (Bir kez /home/user/... yolu commit'lendi ve yalnız CI'da patladı.)
       - name: Mutlak yol denetimi
@@ -169,7 +175,21 @@ jobs:
           echo "::notice title=gradle adımı::cwd=$(pwd) java=$JAVA_HOME"
           cd android
           chmod +x gradlew
-          if ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log; then
+          BUILD_OK=0
+          for attempt in 1 2 3; do
+            if ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log; then
+              BUILD_OK=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ] && grep -qiE 'Could not get resource|Could not resolve|502|503|504|429|timed out' ../gradle-build.log; then
+              wait_seconds=$((attempt * 20))
+              echo "::warning::Gradle dependency fetch failed; retrying in ${wait_seconds}s (attempt ${attempt}/3)"
+              sleep "$wait_seconds"
+            else
+              break
+            fi
+          done
+          if [ "$BUILD_OK" -eq 1 ]; then
             echo "## Gradle" >> $GITHUB_STEP_SUMMARY
             tail -40 ../gradle-build.log >> $GITHUB_STEP_SUMMARY
           else

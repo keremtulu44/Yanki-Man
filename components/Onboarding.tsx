@@ -106,7 +106,7 @@ export function Onboarding({
               </Text>
               <View style={styles.featureList}>
                 <Feature icon="mic-outline" text="Dokun-konuş sesli soru" />
-                <Feature icon="alarm-outline" text="Hatırlatıcılar (bildirim)" />
+                <Feature icon="alarm-outline" text="Hatırlatıcılar + isteğe bağlı sesli yanıt" />
                 <Feature icon="scan-outline" text="Takip + değişim uyarısı" />
               </View>
               <Button label="Başla" onPress={() => setStep(1)} />

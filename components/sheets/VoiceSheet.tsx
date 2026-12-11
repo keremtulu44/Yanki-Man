@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../../lib/theme';
 import { Sheet } from '../ui/Sheet';
@@ -8,6 +8,8 @@ import { Prefs } from '../../lib/settings';
 import { getTurkishVoices, speakSample, stopSpeaking, VoiceOption } from '../../lib/tts';
 import { tap as hapticTap } from '../../lib/haptics';
 import { openTtsInstallScreen } from '../../lib/permissions';
+import { ensureMicPermission } from '../../lib/speech';
+import { requestNotificationPermissions } from '../../lib/reminders';
 import { AZURE_TTS_VOICES, getAzureTtsConfig, saveAzureTtsConfig } from '../../lib/azure-tts';
 
 /**
@@ -38,6 +40,7 @@ export function VoiceSheet({
   const [showAll, setShowAll] = useState(false);
   const [azureVoice, setAzureVoice] = useState<string>(AZURE_TTS_VOICES[0].id);
   const [azureReady, setAzureReady] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setVoices(null);
@@ -56,14 +59,30 @@ export function VoiceSheet({
     async (id: string | null) => {
       hapticTap();
       setPreviewing(id ?? 'auto');
+      setPreviewError(null);
       try {
-        await speakSample(id, prefs.pitch, prefs.naturalVoice);
+        const played = await speakSample(id, prefs.pitch, prefs.naturalVoice);
+        if (!played) setPreviewError('Örnek ses çalınamadı. Android’in Türkçe konuşma motorunu ve medya ses düzeyini kontrol et.');
       } finally {
         setPreviewing(null);
       }
     },
-    [prefs.pitch]
+    [prefs.pitch, prefs.naturalVoice]
   );
+
+  const previewDeviceDefault = useCallback(async () => {
+    hapticTap();
+    setPreviewing('device-default');
+    setPreviewError(null);
+    try {
+      // Bypass Azure and any stale saved voice ID; ask Android for its current
+      // configured tr-TR engine voice, even if enumeration is temporarily empty.
+      const played = await speakSample(null, prefs.pitch, false);
+      if (!played) setPreviewError('Android’in varsayılan Türkçe sesi Yankı içinden başlatılamadı.');
+    } finally {
+      setPreviewing(null);
+    }
+  }, [prefs.pitch]);
 
   const select = useCallback(
     (id: string | null) => {
@@ -87,6 +106,29 @@ export function VoiceSheet({
           label="Yanıtları sesli oku"
           hint="Kulaklıkta yanıtı doğrudan duyarsın"
         />
+        {Platform.OS === 'android' ? (
+          <Toggle
+            value={prefs.handsFreeReminderReplies}
+            onChange={async (v) => {
+              if (v) {
+                const [micGranted, notificationsGranted] = await Promise.all([
+                  ensureMicPermission(),
+                  requestNotificationPermissions(),
+                ]);
+                if (!micGranted || !notificationsGranted) {
+                  Alert.alert(
+                    'Eller serbest hatırlatma açılamadı',
+                    'Arka plandaki sesli hatırlatma için mikrofon ve bildirim izinleri gerekir. İzinleri verdikten sonra yeniden aç.',
+                  );
+                  return;
+                }
+              }
+              onChangePrefs({ handsFreeReminderReplies: v });
+            }}
+            label="Hatırlatıcıda sesli sor ve dinle"
+            hint="Açıkken zamanı gelen hatırlatıcıyı Yankı okur ve görünür servis bildirimiyle en fazla 5 sn yanıt dinler. Android mikrofon göstergesi görünür."
+          />
+        ) : null}
         <Toggle
           value={prefs.naturalVoice}
           onChange={(v) => onChangePrefs({ naturalVoice: v })}
@@ -116,6 +158,7 @@ export function VoiceSheet({
         <Text style={styles.hint}>
           Hız ve perde Azure Neural sesine SSML üzerinden uygulanır; yerel yedek seste de cihaz motorunun desteklediği ölçüde kullanılır.
         </Text>
+        {previewError ? <Text style={styles.errorHint}>{previewError}</Text> : null}
       </Card>
 
       <Card style={{ gap: 8 }}>
@@ -132,13 +175,23 @@ export function VoiceSheet({
           </View>
         ) : voices.length === 0 ? (
           <View style={{ gap: 8 }}>
-            <Text style={styles.empty}>Cihazda seçilebilir Türkçe ses görünmüyor.</Text>
+            <Text style={styles.empty}>Android şu anda Türkçe ses listesini Yankı’ya vermedi.</Text>
             <Text style={styles.hint}>
-              Azure Speech ayarlandıysa Neural ses çalışmaya devam eder. Yerel yedek için cihaz ayarlarından Türkçe konuşma sentezi paketini indir.
+              Bu, paketin silindiğini kanıtlamaz. Önce cihazın seçili Türkçe sesini doğrudan dene; listeyi yenile veya gerekirse Android konuşma ayarlarını aç.
             </Text>
-            <Pressable onPress={() => openTtsInstallScreen()} style={styles.installBtn} accessibilityRole="button">
-              <Ionicons name="download-outline" size={14} color={theme.colors.textOnPrimary} />
-              <Text style={styles.installText}>Dil paketi ayarlarını aç</Text>
+            <Pressable onPress={previewDeviceDefault} style={styles.installBtn} accessibilityRole="button">
+              {previewing === 'device-default'
+                ? <ActivityIndicator size="small" color={theme.colors.textOnPrimary} />
+                : <Ionicons name="play" size={14} color={theme.colors.textOnPrimary} />}
+              <Text style={styles.installText}>Cihazın varsayılan sesini dene</Text>
+            </Pressable>
+            <Pressable onPress={() => load()} style={styles.moreBtn} accessibilityRole="button">
+              <Text style={styles.moreText}>Ses listesini yeniden dene</Text>
+              <Ionicons name="refresh" size={13} color={theme.colors.primary} />
+            </Pressable>
+            <Pressable onPress={() => openTtsInstallScreen()} style={styles.moreBtn} accessibilityRole="button">
+              <Text style={styles.moreText}>Android konuşma ayarlarını aç</Text>
+              <Ionicons name="settings-outline" size={13} color={theme.colors.primary} />
             </Pressable>
           </View>
         ) : (
@@ -245,6 +298,7 @@ function Row({
 
 const styles = StyleSheet.create({
   hint: { ...theme.type.caption, fontSize: 10.5, color: theme.colors.textDim, lineHeight: 15 },
+  errorHint: { ...theme.type.caption, fontSize: 10.5, color: theme.colors.error, lineHeight: 15 },
   footnote: {
     ...theme.type.caption,
     fontSize: 10,

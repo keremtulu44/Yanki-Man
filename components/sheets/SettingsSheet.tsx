@@ -523,7 +523,7 @@ export function SettingsSheet({
             onChange={(v) => onChangePrefs({ observerMinutes: Number(v) })}
           />
           <Text style={styles.hint}>
-            30 dk’nın altı kota dostu değil: her tarama 1-2 istek harcar. Eski 5 dk ayarı günde ~576 istek demekti.
+            Tarama Yankı ekrandayken çalışır; uygulama arka plana geçince Android kısıtları nedeniyle durur. 30 dk’nın altı kota dostu değil: her tarama 1-2 istek harcar.
           </Text>
         </View>
         <View style={styles.infoRow}>

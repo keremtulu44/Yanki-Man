@@ -39,6 +39,8 @@ export interface Prefs {
    * oturum kendiliğinden kapanır (kullanıcı konuşmazsa kayıt sürmez).
    */
   voiceFollowUpMs: number;
+  /** User opt-in: speak due reminders and listen briefly in a visible FGS. */
+  handsFreeReminderReplies: boolean;
 }
 
 // Takip penceresi sınırları TEK KAYNAK: lib/voice-session.ts
@@ -64,6 +66,8 @@ export const DEFAULT_PREFS: Prefs = {
   onboarded: false,
   naturalVoice: true,
   voiceFollowUpMs: FOLLOWUP_DEFAULT_MS,
+  // Background microphone activation must be an explicit user opt-in.
+  handsFreeReminderReplies: false,
 };
 
 const KEY = 'yanki.prefs.v3';

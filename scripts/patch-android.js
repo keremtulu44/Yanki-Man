@@ -309,6 +309,20 @@ for (const p of forbidden) {
   const pkgPath = pkg.split('.').join(path.sep);
   const destDir = path.join('android', 'app', 'src', 'main', 'java', pkgPath);
 
+  // Kotlin helper/receiver used by the foreground service for TTS, bounded
+  // reply capture, and a wake-up alarm at due time.
+  for (const file of ['YankiReminderVoice.kt']) {
+    const source = path.join('android-native', file);
+    const destination = path.join(destDir, file);
+    if (fs.existsSync(source)) {
+      fs.mkdirSync(destDir, { recursive: true });
+      fs.copyFileSync(source, destination);
+      check(`${file} kaynağa kopyalandı`, fs.existsSync(destination));
+    } else {
+      check(`${file} kaynağa kopyalandı`, false, 'kaynak dosya yok');
+    }
+  }
+
   const entries = [
     {
       file: 'YankiMediaService.kt',
@@ -317,6 +331,13 @@ for (const p of forbidden) {
         android:name=".YankiMediaService"
         android:exported="false"
         android:foregroundServiceType="microphone" />`,
+    },
+    {
+      file: 'YankiReminderAlarmReceiver.kt',
+      marker: '.YankiReminderAlarmReceiver',
+      xml: `    <receiver
+        android:name=".YankiReminderAlarmReceiver"
+        android:exported="false" />`,
     },
     {
       file: 'YankiNotificationListener.kt',

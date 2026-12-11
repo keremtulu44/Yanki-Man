@@ -12,11 +12,15 @@
  */
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
+import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
 import { Reminder } from './types';
-import { saveReminder, deleteReminder, updateReminderDone, getPendingReminders, getOverdueReminders, getReminders } from './storage';
+import { saveReminder, deleteReminder, updateReminderDone, updateReminderDueAt, getPendingReminders, getOverdueReminders, getReminders } from './storage';
 import { requestNotifications } from './permissions';
 import { updateReminderCompletion } from './reminder-lifecycle';
+import { persistThenScheduleReminder } from './reminder-create';
+import { parseReminderTime } from './reminder-time';
+export { parseReminderTime } from './reminder-time';
 
 // Ön planda gelen bildirim: başlık + gövde görünsün (expo-notifications 0.28)
 Notifications.setNotificationHandler({
@@ -28,6 +32,73 @@ Notifications.setNotificationHandler({
     shouldShowList: true,
   }),
 });
+
+const NATIVE_REMINDERS_FILE = 'yanki-reminders-native.json';
+const NATIVE_REMINDER_ACTIONS_FILE = 'yanki-reminder-actions.json';
+
+type NativeReminderAction = {
+  id: string;
+  reminderId: string;
+  action: 'done' | 'snooze';
+  dueAt?: number;
+  at?: number;
+};
+
+function nativeReminderPath(file: string): string | null {
+  const dir = (FileSystem as unknown as { documentDirectory?: string | null }).documentDirectory;
+  return Platform.OS === 'android' && dir ? `${dir}${file}` : null;
+}
+
+/**
+ * JS→native queue for the already-running foreground media service. It lets
+ * Android speak a due reminder and open a bounded mic window while the UI is
+ * backgrounded. Expo notifications remain the visible delivery fallback.
+ */
+export async function syncNativeReminderQueue(reminders: Reminder[], voiceEnabled: boolean): Promise<void> {
+  const path = nativeReminderPath(NATIVE_REMINDERS_FILE);
+  if (!path) return;
+  await FileSystem.writeAsStringAsync(path, JSON.stringify({
+    version: 1,
+    updatedAt: Date.now(),
+    voiceEnabled,
+    reminders: reminders.filter((r) => !r.done).map((r) => ({
+      id: r.id,
+      text: r.text,
+      dueAt: r.dueAt,
+      done: r.done,
+    })),
+  }));
+}
+
+/** Apply native hands-free replies once JS is foregrounded again. */
+export async function reconcileNativeReminderActions(): Promise<void> {
+  const path = nativeReminderPath(NATIVE_REMINDER_ACTIONS_FILE);
+  if (!path) return;
+  try {
+    const info = await FileSystem.getInfoAsync(path);
+    if (!info.exists) return;
+    const parsed = JSON.parse(await FileSystem.readAsStringAsync(path));
+    const actions: NativeReminderAction[] = Array.isArray(parsed?.actions) ? parsed.actions : [];
+    const all = await getReminders('all');
+    for (const action of actions) {
+      const reminder = all.find((item) => item.id === action.reminderId);
+      if (!reminder || reminder.done) continue;
+      if (action.action === 'done') {
+        await updateReminderDone(reminder.id, true);
+        await cancelReminderNotification(reminder.notificationId);
+      } else if (action.action === 'snooze' && Number.isFinite(action.dueAt) && (action.dueAt as number) > Date.now()) {
+        await updateReminderDueAt(reminder.id, action.dueAt as number);
+        await cancelReminderNotification(reminder.notificationId);
+        // Native service owns the next Android voice prompt; do not schedule a
+        // second Expo alarm that could duplicate the spoken reminder.
+      }
+    }
+    await FileSystem.deleteAsync(path, { idempotent: true });
+  } catch (error) {
+    // Keep the action file so a transient SQLite/file error can be retried.
+    console.warn('Yankı hatırlatıcı yanıtı uzlaştırılamadı', error);
+  }
+}
 
 /** Geriye dönük API adı — `lib/permissions` üzerinden tek yol. */
 export async function requestNotificationPermissions(): Promise<boolean> {
@@ -46,112 +117,6 @@ export async function notificationsVisible(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-// --- TR zaman ayrıştırıcı ---
-// Desteklenenler:
-// "10 dakika sonra", "2 saat sonra", "yarın 14:30", "bugün 18:00", "yarın sabah 9",
-// "15:30'da", "30 dk sonra", "sabah 8'de"
-export function parseReminderTime(input: string): { text: string; dueAt: number } | null {
-  const now = new Date();
-  let due: Date | null = null;
-  let remainingText = input;
-
-  const lower = input.toLowerCase();
-
-  // 1) "X dakika/dk sonra"
-  const minMatch = lower.match(/(\d+)\s*(dakika|dk|dak|minute)\s*sonra/);
-  if (minMatch) {
-    const mins = parseInt(minMatch[1], 10);
-    if (mins > 0 && mins < 10080) { // 1 hafta
-      due = new Date(now.getTime() + mins * 60 * 1000);
-      remainingText = input.replace(minMatch[0], '').trim();
-    }
-  }
-
-  // 2) "X saat sonra"
-  if (!due) {
-    const hourMatch = lower.match(/(\d+)\s*(saat|hour)\s*sonra/);
-    if (hourMatch) {
-      const hrs = parseInt(hourMatch[1], 10);
-      due = new Date(now.getTime() + hrs * 60 * 60 * 1000);
-      remainingText = input.replace(hourMatch[0], '').trim();
-    }
-  }
-
-  // 3) "yarın / bugün + saat"
-  if (!due) {
-    const timeMatch = lower.match(/(yarın|bugün|bugun)?\s*(\d{1,2})[:.](\d{2})\s*(?:'da|'de|da|de)?/);
-    if (timeMatch) {
-      const dayWord = timeMatch[1];
-      const hh = parseInt(timeMatch[2], 10);
-      const mm = parseInt(timeMatch[3], 10);
-      if (hh < 24 && mm < 60) {
-        const candidate = new Date(now);
-        if (dayWord?.includes('yarın')) candidate.setDate(candidate.getDate() + 1);
-        candidate.setHours(hh, mm, 0, 0);
-        if (candidate.getTime() > now.getTime()) {
-          due = candidate;
-          remainingText = input.replace(timeMatch[0], '').trim();
-        } else if (dayWord && dayWord.includes('bugün')) {
-          // kullanıcı "bugün 09:00" dedi ama saat geçmiş: bir sonraki güne alma,
-          // dünkü saat sanılmasın diye hataya bırak
-          due = null;
-        } else if (!dayWord) {
-          candidate.setDate(candidate.getDate() + 1);
-          due = candidate;
-          remainingText = input.replace(timeMatch[0], '').trim();
-        }
-      }
-    }
-  }
-
-  // 4) "yarın sabah 9" gibi
-  if (!due) {
-    const simpleYarin = lower.match(/yarın\s*(?:sabah|akşam|aksam|öğle|ogle)?\s*(\d{1,2})(?::(\d{2}))?/);
-    if (simpleYarin) {
-      const hh = parseInt(simpleYarin[1], 10);
-      const mm = simpleYarin[2] ? parseInt(simpleYarin[2], 10) : 0;
-      if (hh < 24 && mm < 60) {
-        const candidate = new Date(now);
-        candidate.setDate(candidate.getDate() + 1);
-        candidate.setHours(hh, mm, 0, 0);
-        due = candidate;
-        remainingText = input.replace(simpleYarin[0], '').trim();
-      }
-    }
-  }
-
-  // 5) "sabah 8'de" / "akşam 19:00" gibi bugün
-  if (!due) {
-    const todayTime = lower.match(/(?:sabah|akşam|aksam|gece|öğlen|oglen)\s*(\d{1,2})(?::(\d{2}))?/);
-    if (todayTime) {
-      const hh = parseInt(todayTime[1], 10);
-      const mm = todayTime[2] ? parseInt(todayTime[2], 10) : 0;
-      if (hh < 24 && mm < 60) {
-        const candidate = new Date(now);
-        // "sabah 8" saat 20:00'de söylenirse yarın sabah olmalı
-        candidate.setHours(hh, mm, 0, 0);
-        if (candidate.getTime() <= now.getTime()) candidate.setDate(candidate.getDate() + 1);
-        due = candidate;
-        remainingText = input.replace(todayTime[0], '').trim();
-      }
-    }
-  }
-
-  if (!due) return null;
-
-  // Temizle: "hatırlat", "hatirlat", emojiler, fazla boşluk
-  remainingText = remainingText
-    .replace(/hatırlat|hatirlat|hatırlatma/gi, '')
-    .replace(/^[,\s]*(da|de|için|için:?)\s+/gi, '')
-    .replace(/\s+/g, ' ')
-    .replace(/^[,\s.]+|[,\s.]+$/g, '')
-    .trim();
-  if (!remainingText) remainingText = input.slice(0, 60).trim();
-  if (remainingText.length < 2) remainingText = 'Hatırlatma';
-
-  return { text: remainingText, dueAt: due.getTime() };
 }
 
 export function isReminderIntent(text: string): boolean {
@@ -193,14 +158,17 @@ export function formatRelative(ts: number): string {
 // --- Bildirim planlama ---
 export interface ScheduleResult {
   notificationId?: string;
-  /** Bildirim izni yok → hatırlatıcı yalnızca uygulama içinde görünür */
+  /** Bildirim izni yok ya da sistem planlaması başarısız oldu. */
   silent: boolean;
+  reason?: 'permission' | 'schedule-failed';
 }
+
+export type CreatedReminder = Reminder & { notificationScheduled: boolean }
 
 export async function scheduleReminderNotification(reminder: Reminder): Promise<ScheduleResult> {
   try {
     const visible = await notificationsVisible();
-    if (!visible) return { silent: true };
+    if (!visible) return { silent: true, reason: 'permission' };
 
     // Uygulama açıkken de gösterilsin diye kanal bilgisi verilir (Android 8+).
     const id = await Notifications.scheduleNotificationAsync({
@@ -218,7 +186,7 @@ export async function scheduleReminderNotification(reminder: Reminder): Promise<
     return { notificationId: id, silent: false };
   } catch (e) {
     console.warn('scheduleNotification', e);
-    return { silent: true };
+    return { silent: true, reason: 'schedule-failed' };
   }
 }
 
@@ -227,7 +195,7 @@ export async function cancelReminderNotification(notificationId?: string) {
   try { await Notifications.cancelScheduledNotificationAsync(notificationId); } catch {}
 }
 
-export async function createReminder(text: string, dueAt: number): Promise<Reminder> {
+export async function createReminder(text: string, dueAt: number): Promise<CreatedReminder> {
   const reminder: Reminder = {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     text: text.trim(),
@@ -235,13 +203,18 @@ export async function createReminder(text: string, dueAt: number): Promise<Remin
     done: false,
     createdAt: Date.now(),
   };
-  const result = await scheduleReminderNotification(reminder);
-  reminder.notificationId = result.notificationId;
-  await saveReminder(reminder);
-  return reminder;
+
+  // Persist first: never report success if SQLite failed, and roll back an OS
+  // notification if its returned ID cannot be durably recorded.
+  const result = await persistThenScheduleReminder(reminder, {
+    save: saveReminder,
+    schedule: scheduleReminderNotification,
+    cancel: cancelReminderNotification,
+  });
+  return { ...result.reminder, notificationScheduled: result.notificationScheduled };
 }
 
-export async function createReminderFromNaturalLanguage(input: string): Promise<Reminder | null> {
+export async function createReminderFromNaturalLanguage(input: string): Promise<CreatedReminder | null> {
   const parsed = parseReminderTime(input);
   if (!parsed) return null;
   return createReminder(parsed.text, parsed.dueAt);
@@ -258,8 +231,10 @@ export async function markReminderDone(id: string, done: boolean) {
 export async function deleteReminderWithNotification(id: string) {
   const pendings = await getPendingReminders();
   const r = pendings.find((x) => x.id === id);
-  if (r?.notificationId) await cancelReminderNotification(r.notificationId);
+  // Delete the durable row first. A failed database delete must not cancel its
+  // only scheduled reminder and leave the UI claiming it is still pending.
   await deleteReminder(id);
+  if (r?.notificationId) await cancelReminderNotification(r.notificationId);
 }
 
 /**

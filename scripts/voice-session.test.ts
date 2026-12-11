@@ -20,6 +20,7 @@ import {
   FOLLOWUP_MIN_MS,
   FOLLOWUP_MAX_MS,
   FOLLOWUP_DEFAULT_MS,
+  FOLLOWUP_START_TIMEOUT_MS,
 } from '../lib/voice-session';
 import { createSpeechStartGate } from '../lib/speech-start-gate';
 
@@ -133,13 +134,37 @@ console.log('\n[takip penceresi — sınırlı ve kapanır]');
   eq(s.getState().phase, 'followup', 'yanıt bitince followup');
   eq(seen, ['open:4000'], 'pencere açıldı ve süresi bildirildi');
   eq(s.getState().turns, 1, 'tur sayısı arttı');
-  eq(t.pendingMs(), [4000], 'tam olarak bir zamanlayıcı, ayarlı süre');
+  eq(t.pendingMs(), [FOLLOWUP_START_TIMEOUT_MS], 'önce yalnızca tanıyıcı başlangıcı için kısa bekçi kurulur');
+  s.followUpListeningReady();
+  eq(t.pendingMs(), [4000], 'tam kullanıcı penceresi tanıyıcı hazır olduktan sonra başlar');
 
   // Kullanıcı konuşmadı → pencere dolunca mikrofon kapanır ve oturum biter
   t.fire();
   eq(seen, ['open:4000', 'close', 'ended'], 'pencere doldu → close + ended');
   eq(s.getState().phase, 'ended', 'oturum bitti');
   eq(t.pendingCount(), 0, 'zamanlayıcı sızıntısı YOK');
+}
+
+console.log('\n[recognizer başlatılamazsa mikrofon sonsuza kadar açık kalmaz]');
+{
+  const t = fakeTimer();
+  const seen: string[] = [];
+  const s = createVoiceSession(
+    { followUpMs: 5000, micDuringSpeech: false },
+    {
+      onFollowUpClose: () => seen.push('close'),
+      onEnded: () => seen.push('ended'),
+    },
+    t.timer,
+  );
+  s.startListening();
+  s.thinking();
+  s.speaking();
+  s.replyFinished();
+  eq(t.pendingMs(), [FOLLOWUP_START_TIMEOUT_MS], 'tanıyıcı açılış bekçisi kurulur');
+  t.fire();
+  eq(seen, ['close', 'ended'], 'tanıyıcı hazır olmazsa fail-closed');
+  eq(t.pendingCount(), 0, 'başlatma timeoutunda timer sızıntısı yok');
 }
 
 console.log('\n[followUpMs = 0 → takip YOK]');
@@ -177,10 +202,12 @@ console.log('\n[takip sırasında kullanıcı konuşmaya başlar]');
   s.thinking();
   s.speaking();
   s.replyFinished();
-  eq(t.pendingCount(), 1, 'pencere açık');
+  eq(t.pendingCount(), 1, 'tanıyıcı başlangıç bekçisi açık');
 
+  s.followUpListeningReady();
+  eq(t.pendingMs(), [6000], 'gerçek dinleme penceresi native start olayında başlar');
   s.followUpSpeechStarted();
-  eq(s.getState().phase, 'listening', 'konuşma başladı → listening');
+  eq(s.getState().phase, 'listening', 'gerçek kullanıcı konuşması → listening');
   eq(seen, ['ready:first', 'open', 'ready:followup'], 'takip turu bildirimi');
   eq(t.pendingCount(), 0, 'konuşma başlayınca pencere zamanlayıcısı İPTAL');
 }
@@ -247,6 +274,7 @@ console.log('\n[uzun oturum — 20+ tur ve takip durumu]');
       s.startListening();
       s.listeningReady();
     } else {
+      s.followUpListeningReady();
       s.followUpSpeechStarted();
     }
     s.thinking();
@@ -257,6 +285,7 @@ console.log('\n[uzun oturum — 20+ tur ve takip durumu]');
     eq(t.pendingCount(), 1, `${turn}. turda tek takip zamanlayıcısı`);
   }
 
+  s.followUpListeningReady();
   s.followUpSpeechStarted();
   s.thinking();
   s.speaking();
@@ -353,8 +382,9 @@ async function testVoiceTurnLifecycle() {
     eq(completed, true, 'başarılı TTS tamamlandı');
     eq(s.getState().phase, 'followup', 'yanıt tamamlanınca takip penceresi açılır');
     eq(events, ['mic-open:3200'], 'takip yalnız başarılı TTS sonrası mikrofonu açar');
+    eq(t.pendingMs(), [FOLLOWUP_START_TIMEOUT_MS], 'tanıyıcı hazır olmadan tam dinleme süresi başlamaz');
+    s.followUpListeningReady();
     eq(t.pendingMs(), [3200], 'mikrofon süresi ayarlı ve sınırlı');
-
     s.followUpSpeechStarted();
     ok(beginVoiceTurn(s), 'takipteki sonraki STT sonucu da yeni send turu olur');
     await completeVoiceReply(s, async () => true);

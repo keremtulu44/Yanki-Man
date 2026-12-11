@@ -45,6 +45,8 @@ export interface SessionConfig {
 export const FOLLOWUP_MIN_MS = 0;
 export const FOLLOWUP_MAX_MS = 15_000;
 export const FOLLOWUP_DEFAULT_MS = 5_000;
+/** Max wait for Android SpeechRecognizer to become ready before fail-closing. */
+export const FOLLOWUP_START_TIMEOUT_MS = 3_000;
 
 export function clampFollowUp(ms: unknown): number {
   const n = Number(ms);
@@ -85,6 +87,7 @@ export function createVoiceSession(
 ) {
   let state: SessionState = { phase: 'idle', turns: 0 };
   let followUpHandle: any = null;
+  let followUpReady = false;
 
   const set = (phase: SessionPhase) => {
     state = { ...state, phase };
@@ -95,6 +98,20 @@ export function createVoiceSession(
       timer.clear(followUpHandle);
       followUpHandle = null;
     }
+    followUpReady = false;
+  };
+
+  const armFollowUpExpiry = (ms: number) => {
+    followUpHandle = timer.set(() => {
+      followUpHandle = null;
+      followUpReady = false;
+      if (state.phase !== 'followup') return;
+      try {
+        events.onFollowUpClose?.();
+      } finally {
+        end();
+      }
+    }, ms);
   };
 
   const end = () => {
@@ -142,6 +159,7 @@ export function createVoiceSession(
         return;
       }
       state = { ...state, turns: state.turns + 1 };
+      clearFollowUp();
       set('followup');
       try {
         events.onFollowUpOpen?.(ms);
@@ -153,27 +171,28 @@ export function createVoiceSession(
         end();
         throw error;
       }
-      // The callback may synchronously cancel or start the next turn.
-      if (state.phase !== 'followup') return;
-      clearFollowUp();
-      followUpHandle = timer.set(() => {
-        followUpHandle = null;
-        if (state.phase !== 'followup') return;
-        // Kullanıcı konuşmadı → mikrofon kapanır, oturum biter.
-        try {
-          events.onFollowUpClose?.();
-        } finally {
-          end();
-        }
-      }, ms);
+      // SpeechRecognizer startup latency must not consume the user's full
+      // listening window. Wait briefly for its ready event, then start the
+      // configured window from that point.
+      if (state.phase !== 'followup' || followUpReady) return;
+      armFollowUpExpiry(FOLLOWUP_START_TIMEOUT_MS);
     },
 
-    /** Takip penceresinde kullanıcı konuşmaya başladı. */
+    /** Native recognizer is ready; start the full configured follow-up window. */
+    followUpListeningReady(): void {
+      if (state.phase !== 'followup' || followUpReady) return;
+      if (followUpHandle != null) timer.clear(followUpHandle);
+      followUpHandle = null;
+      followUpReady = true;
+      events.onListeningReady?.('followup');
+      armFollowUpExpiry(clampFollowUp(cfg.followUpMs));
+    },
+
+    /** Actual user speech began; stop the no-speech window and process the turn. */
     followUpSpeechStarted(): void {
       if (state.phase !== 'followup') return;
       clearFollowUp();
       set('listening');
-      events.onListeningReady?.('followup');
     },
 
     /** Kullanıcı elle bitirdi (vazgeç / dur). */

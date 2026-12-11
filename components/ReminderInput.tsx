@@ -52,6 +52,11 @@ export function ReminderInput({
       } else {
         Alert.alert('Zamanı çözemedim', 'Örnek: “yarın 14:30 doktor” veya “10 dakika sonra çay”.');
       }
+    } catch (error) {
+      Alert.alert(
+        'Hatırlatıcı kaydedilemedi',
+        error instanceof Error ? error.message : 'Depolama veya bildirim kurulumu başarısız oldu. Tekrar dene.',
+      );
     } finally {
       setBusy(false);
     }

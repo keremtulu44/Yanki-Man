@@ -83,6 +83,7 @@ class YankiMediaService : Service() {
 
     companion object {
         private const val TAG = "YankiMediaService"
+        const val ACTION_REMINDER_ALARM = "com.yanki.app.ACTION_REMINDER_ALARM"
 
         /**
          * Orta tuş ailesi — tetik bu aileden biriyken ailenin her üyesi
@@ -108,6 +109,9 @@ class YankiMediaService : Service() {
         private const val SERVICE_FILE = "media-service.json"
         private const val MEDIA_CMD_FILE = "media-cmd.json"
         private const val MEDIA_CMD_ACK_FILE = "media-cmd-ack.json"
+        private const val REMINDERS_FILE = "yanki-reminders-native.json"
+        private const val REMINDER_STATE_FILE = "yanki-reminder-state.json"
+        private const val REMINDER_ACTIONS_FILE = "yanki-reminder-actions.json"
         private const val MAX_EVENTS = 40
 
         private const val HEARTBEAT_MS = 30_000L
@@ -132,21 +136,28 @@ class YankiMediaService : Service() {
          * başlatılmaz — API 34+ mikrofon FGS'i RECORD_AUDIO olmadan
          * startForeground fırlatır (crash döngüsü önlenir).
          */
-        fun startIfReady(ctx: Context) {
-            if (running) return
+        fun startIfReady(ctx: Context, reminderAlarm: Boolean = false) {
             if (ctx.checkSelfPermission(RECORD_AUDIO_PERM) != PackageManager.PERMISSION_GRANTED) {
                 Log.i(TAG, "başlatılmadı: RECORD_AUDIO izni yok")
                 return
             }
-            val intent = Intent(ctx, YankiMediaService::class.java)
+            val intent = Intent(ctx, YankiMediaService::class.java).apply {
+                if (reminderAlarm) action = ACTION_REMINDER_ALARM
+            }
             try {
+                if (running) {
+                    // Deliver the alarm to the existing foreground service without
+                    // trying to start a second foreground-service instance.
+                    if (reminderAlarm) ctx.startService(intent)
+                    return
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ctx.startForegroundService(intent)
                 } else {
                     ctx.startService(intent)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "servis başlatma hatası: ${e.message}")
+                Log.w(TAG, "servis başlatma/alarm teslim hatası: ${e.message}")
             }
         }
 
@@ -156,7 +167,13 @@ class YankiMediaService : Service() {
     /* worker: tüm mantık (tuş durum makinesi, dosyalar, dinleyici) tek iş parçacığında */
     private lateinit var workerThread: HandlerThread
     private lateinit var worker: Handler
+    private lateinit var mainHandler: Handler
     private lateinit var audioManager: AudioManager
+    private var reminderVoice: YankiReminderVoice? = null
+    private var reminderObserver: android.os.FileObserver? = null
+    private var reminderTicker: Runnable? = null
+    private var activeReminderId: String? = null // worker thread only
+    @Volatile private var reminderVoiceStatus: String? = null
 
     private var initialized = false
 
@@ -222,7 +239,12 @@ class YankiMediaService : Service() {
         super.onCreate()
         workerThread = HandlerThread("YankiMedia").apply { start() }
         worker = Handler(workerThread.looper)
+        mainHandler = Handler(android.os.Looper.getMainLooper())
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        reminderVoice = YankiReminderVoice(this) { status ->
+            reminderVoiceStatus = status
+            updateNotification()
+        }
         registerVolumeReceiver()
     }
 
@@ -245,14 +267,21 @@ class YankiMediaService : Service() {
             return START_NOT_STICKY
         }
 
+        val isReminderAlarm = intent?.action == ACTION_REMINDER_ALARM
         worker.post {
             if (!initialized) {
                 initialized = true
                 loadConfig()
                 watchKeymap()
+                watchReminders()
                 startHeartbeat()
+                startReminderTicker()
             }
             ensurePath()
+            if (isReminderAlarm) {
+                processDueReminder()
+                scheduleNextReminderCheck()
+            }
         }
         return START_STICKY
     }
@@ -279,6 +308,9 @@ class YankiMediaService : Service() {
             holdFire?.let { worker.removeCallbacks(it) }
             keymapObserver?.stopWatching()
             mediaCmdObserver?.stopWatching()
+            reminderObserver?.stopWatching()
+            reminderTicker?.let { worker.removeCallbacks(it) }
+            reminderVoice?.cancel()
             workerThread.quitSafely()
         } catch (_: Exception) { /* geç */ }
         super.onDestroy()
@@ -1084,6 +1116,283 @@ class YankiMediaService : Service() {
         }
     }
 
+    private fun remindersFile() = File(filesDir, REMINDERS_FILE)
+    private fun reminderStateFile() = File(filesDir, REMINDER_STATE_FILE)
+    private fun reminderActionsFile() = File(filesDir, REMINDER_ACTIONS_FILE)
+
+    private fun watchReminders() {
+        try {
+            val f = remindersFile()
+            if (!f.exists()) f.writeText("{\"version\":1,\"voiceEnabled\":false,\"reminders\":[]}")
+            reminderObserver = object : android.os.FileObserver(f, android.os.FileObserver.CLOSE_WRITE) {
+                override fun onEvent(event: Int, path: String?) {
+                    worker.post { scheduleNextReminderCheck() }
+                }
+            }.also { it.startWatching() }
+        } catch (e: Exception) {
+            Log.w(TAG, "hatırlatıcı FileObserver başlatılamadı: ${e.message}")
+        }
+    }
+
+    private fun startReminderTicker() {
+        scheduleNextReminderCheck()
+    }
+
+    /** Sleep until the next due reminder instead of polling every second. */
+    private fun scheduleNextReminderCheck() {
+        reminderTicker?.let(worker::removeCallbacks)
+        reminderTicker = null
+        cancelNativeReminderAlarm()
+        if (activeReminderId != null) return
+        try {
+            val file = remindersFile()
+            if (!file.exists()) return
+            val root = JSONObject(file.readText())
+            if (!root.optBoolean("voiceEnabled", false)) return
+            val reminders = root.optJSONArray("reminders") ?: return
+            val stateFile = reminderStateFile()
+            val state = if (stateFile.exists()) JSONObject(stateFile.readText()) else JSONObject()
+            var nextDueAt = Long.MAX_VALUE
+            for (i in 0 until reminders.length()) {
+                val item = reminders.optJSONObject(i) ?: continue
+                if (item.optBoolean("done", false)) continue
+                val id = item.optString("id", "")
+                val dueAt = item.optLong("dueAt", Long.MAX_VALUE)
+                if (id.isBlank()) continue
+                val lastPrompted = state.optJSONObject(id)?.optLong("lastPromptedDueAt", 0L) ?: 0L
+                if (lastPrompted < dueAt && dueAt < nextDueAt) nextDueAt = dueAt
+            }
+            if (nextDueAt == Long.MAX_VALUE) return
+            scheduleNativeReminderAlarm(nextDueAt)
+            val delay = (nextDueAt - System.currentTimeMillis()).coerceAtLeast(0L)
+            val timer = Runnable {
+                reminderTicker = null
+                processDueReminder()
+                scheduleNextReminderCheck()
+            }
+            reminderTicker = timer
+            worker.postDelayed(timer, delay)
+        } catch (e: Exception) {
+            Log.w(TAG, "hatırlatıcı zamanlayıcısı kurulamadı: ${e.message}")
+        }
+    }
+
+    private fun reminderAlarmPendingIntent(): PendingIntent {
+        val intent = Intent(this, YankiReminderAlarmReceiver::class.java).apply {
+            action = ACTION_REMINDER_ALARM
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            7_302,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun cancelNativeReminderAlarm() {
+        try {
+            val alarm = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            alarm.cancel(reminderAlarmPendingIntent())
+        } catch (e: Exception) {
+            Log.w(TAG, "hatırlatıcı alarmı iptal edilemedi: ${e.message}")
+        }
+    }
+
+    private fun scheduleNativeReminderAlarm(dueAt: Long) {
+        try {
+            val alarm = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val pending = reminderAlarmPendingIntent()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    alarm.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, dueAt, pending)
+                } catch (security: SecurityException) {
+                    // Exact alarm access is optional; retain a doze-aware inexact fallback.
+                    Log.w(TAG, "exact alarm izni yok, yaklaşık alarm kuruluyor: ${security.message}")
+                    alarm.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, dueAt, pending)
+                }
+            } else {
+                alarm.setExact(android.app.AlarmManager.RTC_WAKEUP, dueAt, pending)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "native hatırlatıcı alarmı kurulamadı: ${e.message}")
+        }
+    }
+
+    /** Native queue is scheduled by the already-running visible microphone FGS. */
+    private fun processDueReminder() {
+        if (activeReminderId != null) return
+        try {
+            val queueFile = remindersFile()
+            if (!queueFile.exists()) return
+            val root = JSONObject(queueFile.readText())
+            if (!root.optBoolean("voiceEnabled", false)) return
+            val reminders = root.optJSONArray("reminders") ?: return
+            val stateFile = reminderStateFile()
+            val state = if (stateFile.exists()) JSONObject(stateFile.readText()) else JSONObject()
+            val now = System.currentTimeMillis()
+            for (i in 0 until reminders.length()) {
+                val item = reminders.optJSONObject(i) ?: continue
+                if (item.optBoolean("done", false)) continue
+                val id = item.optString("id", "")
+                val dueAt = item.optLong("dueAt", Long.MAX_VALUE)
+                val text = item.optString("text", "").trim()
+                if (id.isBlank() || text.isBlank() || dueAt > now) continue
+                val status = state.optJSONObject(id) ?: JSONObject()
+                if (status.optLong("lastPromptedDueAt", 0L) >= dueAt) continue
+
+                // Persist before speaking so a service restart cannot replay an
+                // already-delivered reminder. A snooze has a later dueAt.
+                status.put("lastPromptedDueAt", dueAt)
+                state.put(id, status)
+                writeFileAtomic(stateFile, state.toString())
+                activeReminderId = id
+                if (status.optInt("snoozeCount", 0) > 0) {
+                    showSnoozedReminderNotification(id, text)
+                }
+                val prompt = buildReminderPrompt(text)
+                Log.i(TAG, "sesli hatırlatıcı başlıyor: $id · due=$dueAt")
+                mainHandler.post {
+                    reminderVoice?.start(prompt) { transcript ->
+                        worker.post { finishReminderTurn(id, transcript) }
+                    } ?: worker.post { finishReminderTurn(id, null) }
+                }
+                return
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "hatırlatıcı kuyruğu okunamadı: ${e.message}")
+        }
+    }
+
+    private fun buildReminderPrompt(text: String): String {
+        val lower = text.lowercase(Locale("tr", "TR"))
+        return if (lower.contains("ilaç") || lower.contains("ilac") || lower.contains("hap") || lower.contains("doz")) {
+            "Hatırlatma: $text. İlacını aldın mı? Aldıysan aldım de; on dakika sonra tekrar hatırlatmam için ertele de."
+        } else {
+            "Hatırlatma: $text. Tamamladıysan evet de; on dakika sonra tekrar hatırlatmam için ertele de."
+        }
+    }
+
+    private fun finishReminderTurn(id: String, transcript: String?) {
+        if (activeReminderId != id) return
+        activeReminderId = null
+        val reply = transcript?.let(::normalizeReminderReply).orEmpty()
+        when {
+            reply.isBlank() -> Log.i(TAG, "hatırlatıcı yanıtı alınmadı: $id")
+            isReminderSnooze(reply) -> {
+                val minutes = Regex("(\\d+)\\s*(dakika|dk)").find(reply)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    ?.coerceIn(1L, 1440L) ?: 10L
+                val newDueAt = System.currentTimeMillis() + minutes * 60_000L
+                updateNativeReminderDueAt(id, newDueAt)
+                updateReminderState(id) { it.put("snoozeCount", it.optInt("snoozeCount", 0) + 1) }
+                appendReminderAction(id, "snooze", newDueAt, transcript)
+                Log.i(TAG, "hatırlatıcı $minutes dk ertelendi: $id")
+            }
+            isReminderDone(reply) -> {
+                appendReminderAction(id, "done", null, transcript)
+                Log.i(TAG, "hatırlatıcı sesli tamamlandı: $id")
+            }
+            else -> Log.i(TAG, "hatırlatıcı yanıtı anlaşılamadı: $id · ${transcript.take(80)}")
+        }
+        reminderVoiceStatus = null
+        updateNotification()
+        processDueReminder()
+        scheduleNextReminderCheck()
+    }
+
+    private fun normalizeReminderReply(text: String): String = java.text.Normalizer
+        .normalize(text.lowercase(Locale("tr", "TR")), java.text.Normalizer.Form.NFD)
+        .replace("\\p{Mn}+".toRegex(), "")
+        .replace("ı", "i")
+        .replace(Regex("[^a-z0-9 ]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    private fun isReminderSnooze(reply: String): Boolean =
+        listOf("ertele", "sonra", "tekrar hatirlat", "bir daha", "daha sonra", "birazdan").any(reply::contains) ||
+            Regex("\\d+\\s*(dakika|dk)").containsMatchIn(reply)
+
+    private fun isReminderDone(reply: String): Boolean =
+        listOf("aldim", "alindi", "yaptim", "tamamladim", "bitti", "evet", "tamam", "oldu").any(reply::contains)
+
+    private fun updateNativeReminderDueAt(id: String, dueAt: Long) {
+        try {
+            val file = remindersFile()
+            val root = JSONObject(file.readText())
+            val items = root.optJSONArray("reminders") ?: return
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                if (item.optString("id") == id) item.put("dueAt", dueAt)
+            }
+            root.put("updatedAt", System.currentTimeMillis())
+            writeFileAtomic(file, root.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "native erteleme kuyruğu güncellenemedi: ${e.message}")
+        }
+    }
+
+    private fun updateReminderState(id: String, update: (JSONObject) -> Unit) {
+        try {
+            val file = reminderStateFile()
+            val state = if (file.exists()) JSONObject(file.readText()) else JSONObject()
+            val entry = state.optJSONObject(id) ?: JSONObject()
+            update(entry)
+            state.put(id, entry)
+            writeFileAtomic(file, state.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "hatırlatıcı durumu yazılamadı: ${e.message}")
+        }
+    }
+
+    private fun appendReminderAction(id: String, action: String, dueAt: Long?, transcript: String?) {
+        try {
+            val file = reminderActionsFile()
+            val root = if (file.exists()) JSONObject(file.readText()) else JSONObject()
+            val actions = root.optJSONArray("actions") ?: org.json.JSONArray()
+            val item = JSONObject()
+                .put("id", "${System.currentTimeMillis()}-${id.hashCode()}")
+                .put("reminderId", id)
+                .put("action", action)
+                .put("at", System.currentTimeMillis())
+            if (dueAt != null) item.put("dueAt", dueAt)
+            if (!transcript.isNullOrBlank()) item.put("transcript", transcript.take(120))
+            actions.put(item)
+            root.put("version", 1)
+            root.put("actions", actions)
+            writeFileAtomic(file, root.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "hatırlatıcı yanıtı kaydedilemedi: ${e.message}")
+        }
+    }
+
+    private fun showSnoozedReminderNotification(id: String, text: String) {
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel("yanki-reminders", "Hatırlatıcılar", NotificationManager.IMPORTANCE_HIGH),
+                )
+            }
+            val open = PendingIntent.getActivity(
+                this, id.hashCode(), Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            @Suppress("DEPRECATION")
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, "yanki-reminders") else Notification.Builder(this)
+            manager.notify(
+                40_000 + kotlin.math.abs(id.hashCode() % 20_000),
+                builder.setSmallIcon(R.drawable.notification_icon)
+                    .setContentTitle("🔔 Yankı hatırlatıyor")
+                    .setContentText(text)
+                    .setContentIntent(open)
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_REMINDER)
+                    .build(),
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "ertelenmiş hatırlatıcı bildirimi gösterilemedi: ${e.message}")
+        }
+    }
+
     private var mediaCmdObserver: android.os.FileObserver? = null
     private var lastMediaCmdId: String? = null // worker thread only; observer duplicate guard
 
@@ -1362,7 +1671,10 @@ class YankiMediaService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val (text, sub) = when {
+        val voiceStatus = reminderVoiceStatus
+        val (text, sub) = if (voiceStatus != null) {
+            "Hatırlatıcı için sesli yanıt" to voiceStatus
+        } else when {
             path == PATH_LISTENER -> "Kulaklık üçlü basışı bekleniyor" to "Gelişmiş yakalama"
             path == PATH_SESSION -> "Kulaklık üçlü basışı bekleniyor" to "Temel yakalama"
             else -> "Yakalama kapalı" to "Ayarlar → Tuş Atama"

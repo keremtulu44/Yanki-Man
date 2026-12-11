@@ -216,11 +216,32 @@ export async function getRecentChats(limit=20):Promise<ChatRecord[]>{ const d=aw
 export async function getChatsByTimeRange(s:number,e:number):Promise<ChatRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<ChatRecord>('SELECT * FROM chats WHERE createdAt BETWEEN ? AND ? ORDER BY createdAt ASC',[s,e]); }catch{return [];} }
 
 // --- Reminders ---
-export async function saveReminder(r:Reminder){ const d=await getDB(); if(!d) return; try{ await d.runAsync('INSERT OR REPLACE INTO reminders (id, text, dueAt, done, createdAt, notificationId) VALUES (?,?,?,?,?,?)',[r.id,r.text,r.dueAt,r.done?1:0,r.createdAt,r.notificationId||null]); }catch{} }
+/** Reminder writes are safety-relevant: never report success after a swallowed DB failure. */
+export async function saveReminder(r: Reminder): Promise<void> {
+  const d = await getDB();
+  if (!d) throw new Error('Yerel veritabanı açılamadı; hatırlatıcı kaydedilmedi.');
+  await d.runAsync(
+    'INSERT OR REPLACE INTO reminders (id, text, dueAt, done, createdAt, notificationId) VALUES (?,?,?,?,?,?)',
+    [r.id, r.text, r.dueAt, r.done ? 1 : 0, r.createdAt, r.notificationId || null],
+  );
+}
 export async function getReminders(filter:'all'|'pending'|'done'='all'):Promise<Reminder[]>{ const d=await getDB(); if(!d) return []; try{ let rows:any[]; if(filter==='pending') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 ORDER BY dueAt ASC'); else if(filter==='done') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=1 ORDER BY dueAt DESC'); else rows=await d.getAllAsync<any>('SELECT * FROM reminders ORDER BY dueAt ASC'); return rows.map(r=>({id:r.id,text:r.text,dueAt:r.dueAt,done:!!r.done,createdAt:r.createdAt,notificationId:r.notificationId||undefined})); }catch{return [];} }
+export async function updateReminderDueAt(id: string, dueAt: number): Promise<void> {
+  const d = await getDB();
+  if (!d) throw new Error('Yerel veritabanı açılamadı; erteleme kaydedilmedi.');
+  await d.runAsync('UPDATE reminders SET dueAt=?, notificationId=NULL WHERE id=? AND done=0', [dueAt, id]);
+}
 export async function getPendingReminders():Promise<Reminder[]>{ return getReminders('pending'); }
-export async function updateReminderDone(id:string,done:boolean){ const d=await getDB(); if(!d) return; try{ await d.runAsync('UPDATE reminders SET done=? WHERE id=?',[done?1:0,id]); }catch{} }
-export async function deleteReminder(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM reminders WHERE id=?',[id]); }catch{} }
+export async function updateReminderDone(id: string, done: boolean): Promise<void> {
+  const d = await getDB();
+  if (!d) throw new Error('Yerel veritabanı açılamadı; hatırlatıcı durumu kaydedilmedi.');
+  await d.runAsync('UPDATE reminders SET done=? WHERE id=?', [done ? 1 : 0, id]);
+}
+export async function deleteReminder(id: string): Promise<void> {
+  const d = await getDB();
+  if (!d) throw new Error('Yerel veritabanı açılamadı; hatırlatıcı silinemedi.');
+  await d.runAsync('DELETE FROM reminders WHERE id=?', [id]);
+}
 export async function getOverdueReminders():Promise<Reminder[]>{ const d=await getDB(); if(!d) return []; try{ const rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 AND dueAt <= ?',[Date.now()]); return rows.map(r=>({...r,done:!!r.done})); }catch{return [];} }
 export async function clearDoneReminders(){ const d=await getDB(); if(!d) return; try{ await d.execAsync('DELETE FROM reminders WHERE done=1'); }catch{} }
 

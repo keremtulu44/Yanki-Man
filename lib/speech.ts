@@ -34,6 +34,7 @@ export type SpeechState = 'idle' | 'listening' | 'processing';
 
 export type SpeechCallbacks = {
   onStart?: () => void;
+  onSpeechStart?: () => void;
   onEnd?: () => void;
   onResult?: (text: string) => void;
   onPartial?: (text: string) => void;
@@ -130,6 +131,7 @@ function bind() {
   subscriptions.push(
     SR.addListener('speechstart', () => {
       dbg('olay: speechstart (ses algılandı)');
+      live()?.onSpeechStart?.();
       armSilenceTimer();
     })
   );

@@ -88,7 +88,7 @@ import {
   spokenJobResult,
   PendingApproval,
 } from '../lib/approval';
-import { speak, stopSpeaking, addTTSListener } from '../lib/tts';
+import { speak, stopSpeaking, addTTSListener, warmUpTTS } from '../lib/tts';
 import {
   clearHistory,
   ensureDefaultRoutines,
@@ -117,6 +117,8 @@ import {
   deleteReminderWithNotification,
   checkOverdueAndNotify,
   requestNotificationPermissions,
+  reconcileNativeReminderActions,
+  syncNativeReminderQueue,
 } from '../lib/reminders';
 import { extractAndSaveMemory, maybeSummarize } from '../lib/memory';
 import {
@@ -316,9 +318,25 @@ export default function Home() {
 
   const loadReminders = useCallback(async () => {
     try {
-      setReminders(await getReminders('all'));
-    } catch {}
-  }, []);
+      await reconcileNativeReminderActions();
+      const rows = await getReminders('all');
+      setReminders(rows);
+      // Never overwrite the native queue with a transient empty result while
+      // SQLite is still opening or protected as incompatible.
+      if (dbState.status === 'ready') {
+        await syncNativeReminderQueue(rows.filter((r) => !r.done), prefs?.handsFreeReminderReplies ?? false);
+      }
+    } catch (error) {
+      console.warn('Hatırlatıcılar eşitlenemedi', error);
+    }
+  }, [prefs?.handsFreeReminderReplies]);
+
+  useEffect(() => {
+    if (prefs == null || dbState.status !== 'ready') return;
+    void getReminders('pending')
+      .then((pending) => syncNativeReminderQueue(pending, prefs.handsFreeReminderReplies))
+      .catch((error) => console.warn('Native hatırlatıcı ayarı eşitlenemedi', error));
+  }, [prefs?.handsFreeReminderReplies]);
 
   const loadMemory = useCallback(async () => {
     try {
@@ -367,6 +385,7 @@ export default function Home() {
       if (!mounted) return;
       setPrefs(p);
       setHapticsEnabled(p.haptics);
+      if (p.tts) warmUpTTS().catch(() => {});
       if (!p.onboarded) setShowOnboarding(true);
     })();
 
@@ -500,11 +519,18 @@ export default function Home() {
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && online) startObserverPolling(observerMinutes);
-      else stopObserverPolling();
+      if (state === 'active') {
+        if (online) startObserverPolling(observerMinutes);
+        startRoutinePolling(60_000);
+        // Reconcile native voice replies before the UI or native queue is refreshed.
+        void loadReminders();
+      } else {
+        stopObserverPolling();
+        stopRoutinePolling();
+      }
     });
     return () => sub.remove();
-  }, [online, observerMinutes]);
+  }, [online, observerMinutes, loadReminders]);
 
   /* ------------------------------------------------------------- mesajlar --- */
   const persist = useCallback((m: Message) => {
@@ -798,22 +824,28 @@ export default function Home() {
               setInput('');
               await loadReminders();
               hapticSuccess();
+              const dueLabel = new Date(r.dueAt).toLocaleString('tr-TR', {
+                weekday: 'short',
+                day: 'numeric',
+                month: 'short',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              const confirmation = r.notificationScheduled
+                ? `${r.text} için ${dueLabel} zamanına hatırlatıcı kurdum.`
+                : `${r.text} için ${dueLabel} zamanına kaydettim; ancak sistem bildirimi planlanamadı. Bildirim iznini kontrol et.`;
               const msg: Message = {
                 id: uid('r-'),
                 role: 'assistant',
-                content: `⏰ **${r.text}**\n${new Date(r.dueAt).toLocaleString('tr-TR', {
-                  weekday: 'short',
-                  day: 'numeric',
-                  month: 'short',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })} için kuruldu.`,
+                content: r.notificationScheduled
+                  ? `⏰ **${r.text}**\n${dueLabel} için kuruldu.`
+                  : `⏰ **${r.text}**\n${dueLabel} için kaydedildi, ancak sistem bildirimi kurulamadı. Bildirim iznini kontrol et.`,
                 timestamp: Date.now(),
                 routeLabel: 'Yerel · hatırlatıcı',
               };
               pushMessage(msg);
               if (telegramOk) sendTelegramMessage(`⏰ ${r.text}`).catch(() => {});
-              speakForTurn(`${r.text} için hatırlatıcı kurdum`).catch(() => {});
+              speakForTurn(confirmation).catch(() => {});
               return;
             }
           } finally {
@@ -1480,11 +1512,15 @@ export default function Home() {
                 void cancelListening();
                 return;
               }
-              if (active.getState().phase === 'followup') active.followUpSpeechStarted();
+              if (active.getState().phase === 'followup') active.followUpListeningReady();
               else active.listeningReady(kind);
               setMode('listening');
               modeRef.current = 'listening';
               setVoiceOpen(true);
+            },
+            onSpeechStart: () => {
+              const active = voiceSessionRef.current;
+              if (active?.getState().phase === 'followup') active.followUpSpeechStarted();
             },
             onPartial: (t) => setPartialRef(t),
             onResult: (t) => {
@@ -1932,7 +1968,10 @@ export default function Home() {
       if (!r) return false;
       await loadReminders();
       hapticSuccess();
-      toast('Hatırlatıcı kuruldu', 'success');
+      toast(
+        r.notificationScheduled ? 'Hatırlatıcı kuruldu' : 'Kaydedildi ama sistem bildirimi planlanamadı',
+        r.notificationScheduled ? 'success' : 'error',
+      );
       if (telegramOk) sendTelegramMessage(`⏰ ${r.text}`).catch(() => {});
       return true;
     },

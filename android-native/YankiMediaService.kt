@@ -1291,7 +1291,7 @@ class YankiMediaService : Service() {
                 appendReminderAction(id, "done", null, transcript)
                 Log.i(TAG, "hatırlatıcı sesli tamamlandı: $id")
             }
-            else -> Log.i(TAG, "hatırlatıcı yanıtı anlaşılamadı: $id · ${transcript.take(80)}")
+            else -> Log.i(TAG, "hatırlatıcı yanıtı anlaşılamadı: $id · ${transcript?.take(80).orEmpty()}")
         }
         reminderVoiceStatus = null
         updateNotification()

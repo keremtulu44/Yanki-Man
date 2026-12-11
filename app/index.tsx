@@ -567,10 +567,12 @@ export default function Home() {
             rate: prefs.rate,
             pitch: prefs.pitch,
             preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId,
+            useAzure: prefs.naturalVoice,
             onError: (err) => {
               failed = true;
               toast(err, 'error');
             },
+            onNotice: (message) => toast(message, 'info'),
           });
         } catch (e: any) {
           failed = true;
@@ -667,7 +669,7 @@ export default function Home() {
             });
             speakForTurn(label).catch(() => {});
           } catch {
-            toast('Medya komutu gönderilemedi', 'error');
+            toast('Medya servisine ulaşılamadı. Ayarlar → Tuş atama bölümünde servisin çalıştığını kontrol et.', 'error');
           }
           return;
         }

@@ -8,15 +8,13 @@ import { Prefs } from '../../lib/settings';
 import { getTurkishVoices, speakSample, stopSpeaking, VoiceOption } from '../../lib/tts';
 import { tap as hapticTap } from '../../lib/haptics';
 import { openTtsInstallScreen } from '../../lib/permissions';
+import { AZURE_TTS_VOICES, getAzureTtsConfig, saveAzureTtsConfig } from '../../lib/azure-tts';
 
 /**
  * Ses sayfası.
  *
- * Şikâyet: "sesli okuma kadın ve kötü."
- * Android'de Türkçe TTS'in doğal seçenekleri: Google konuşma sentezi →
- * Ayarlar → Metin okuma → Türkçe (Türkiye) sesleri. Erkek ses çoğu cihazda
- * yok/sınırlı; "network" (çevrimiçi) sesler cihazdaki sentetik sesten çok daha
- * doğal. Bu sayfa: önce otomatik en doğal seçim, sonra liste + örnek + perde.
+ * Azure Speech Neural is the optional online voice provider. If it is not
+ * configured or a request fails, speech falls back to the device TTS engine.
  */
 const PITCHES = [
   { id: '1.06', label: 'Doğal', value: 1.06 },
@@ -38,11 +36,15 @@ export function VoiceSheet({
   const [voices, setVoices] = useState<VoiceOption[] | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [azureVoice, setAzureVoice] = useState<string>(AZURE_TTS_VOICES[0].id);
+  const [azureReady, setAzureReady] = useState(false);
 
   const load = useCallback(async () => {
     setVoices(null);
-    const list = await getTurkishVoices();
+    const [list, azure] = await Promise.all([getTurkishVoices(), getAzureTtsConfig()]);
     setVoices(list);
+    setAzureVoice(azure.voice);
+    setAzureReady(!!azure.key && !!azure.region);
   }, []);
 
   useEffect(() => {
@@ -55,7 +57,7 @@ export function VoiceSheet({
       hapticTap();
       setPreviewing(id ?? 'auto');
       try {
-        await speakSample(id, prefs.pitch);
+        await speakSample(id, prefs.pitch, prefs.naturalVoice);
       } finally {
         setPreviewing(null);
       }
@@ -76,7 +78,7 @@ export function VoiceSheet({
   const visibleVoices = voices ? (showAll ? voices : voices.slice(0, 5)) : [];
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="Ses" subtitle="Cihazındaki Türkçe sesler · örnek dinleyip seç">
+    <Sheet visible={visible} onClose={onClose} title="Ses" subtitle="Azure Neural veya cihazındaki Türkçe sesler">
       <Card style={{ gap: 10 }}>
         <SectionTitle title="Okuma" icon="volume-medium-outline" />
         <Toggle
@@ -88,8 +90,20 @@ export function VoiceSheet({
         <Toggle
           value={prefs.naturalVoice}
           onChange={(v) => onChangePrefs({ naturalVoice: v })}
-          label="En doğal sesi kendim seç"
-          hint="Çevrimiçi ses varsa onu, yoksa yüksek kaliteyi kullanır"
+          label="Azure’ı kullan, gerekirse cihaz sesine dön"
+          hint="Kapalıysa seçili yerel Türkçe ses kullanılır"
+        />
+        <Text style={styles.hint}>Azure Neural sesi · {azureReady ? 'çevrimiçi hazır' : 'önce Ayarlar’dan anahtar ve bölge gir'}</Text>
+        <Segmented
+          options={AZURE_TTS_VOICES.map((voice) => ({
+            id: voice.id,
+            label: voice.id.includes('Ahmet') ? 'Ahmet' : 'Emel',
+          }))}
+          value={azureVoice}
+          onChange={(id) => {
+            setAzureVoice(id);
+            saveAzureTtsConfig({ voice: id }).catch(() => {});
+          }}
         />
         <Segmented
           options={PITCHES.map((p) => ({ id: p.id, label: p.label }))}
@@ -100,8 +114,7 @@ export function VoiceSheet({
           }}
         />
         <Text style={styles.hint}>
-          Perde yükseldikçe daha aydınlık; "Tok" daha derin durur. Robotlaşma genellikle cihazdaki
-          sesin kalitesinden gelir — aşağıdaki listeden farklı bir ses dene.
+          Hız ve perde Azure Neural sesine SSML üzerinden uygulanır; yerel yedek seste de cihaz motorunun desteklediği ölçüde kullanılır.
         </Text>
       </Card>
 
@@ -119,10 +132,9 @@ export function VoiceSheet({
           </View>
         ) : voices.length === 0 ? (
           <View style={{ gap: 8 }}>
-            <Text style={styles.empty}>Cihazda Türkçe ses bulunamadı.</Text>
+            <Text style={styles.empty}>Cihazda seçilebilir Türkçe ses görünmüyor.</Text>
             <Text style={styles.hint}>
-              Bu durumda Yankı cihazın varsayılan sesiyle okur. Daha iyi bir ses için Türkçe
-              konuşma sentezi paketini indirmen gerekir.
+              Azure Speech ayarlandıysa Neural ses çalışmaya devam eder. Yerel yedek için cihaz ayarlarından Türkçe konuşma sentezi paketini indir.
             </Text>
             <Pressable onPress={() => openTtsInstallScreen()} style={styles.installBtn} accessibilityRole="button">
               <Ionicons name="download-outline" size={14} color={theme.colors.textOnPrimary} />
@@ -169,8 +181,7 @@ export function VoiceSheet({
       </Card>
 
       <Text style={styles.footnote}>
-        Ses kalitesi telefonun konuşma sentezi motoruna bağlı. Samsung / Xiaomi'de
-        Ayarlar → Ses → Konuşma hizmeti → Google seçmek genelde en doğal sonucu verir.
+        Azure etkinse seçtiğin Neural ses kullanılır. Azure bilgileri eksikse veya bağlantı kurulamazsa cihazın yerel Türkçe konuşma motoru devreye girer.
       </Text>
     </Sheet>
   );

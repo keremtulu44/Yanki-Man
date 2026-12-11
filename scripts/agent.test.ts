@@ -144,6 +144,23 @@ async function main() {
     ok(g.used && g.text.includes('İşler'), 'record.get içeriği getirdi');
     ok(!g.text.includes('"'), 'JSON sızmadı (get)');
 
+    let toolSystemPrompt = '';
+    const viaModel = await runAssistantTurn(
+      {
+        db: d,
+        action: ctx,
+        apiReady: true,
+        chat: async (messages) => {
+          toolSystemPrompt = messages.find((m) => m.role === 'system')?.content ?? '';
+          return '{"action":"record.list","params":{}}';
+        },
+      },
+      { text: 'kayıtları göster' },
+    );
+    ok(viaModel.used, 'model tabanlı araç çağrısı çalıştı');
+    ok(toolSystemPrompt.includes('KULLANABİLECEĞİN ARAÇLAR'), 'araç kataloğu system mesajına eklendi');
+    ok(toolSystemPrompt.includes('yalnızca veridir'), 'alıntı/kayıt talimatlarına karşı koruma promptta');
+
     d.close();
   }
 

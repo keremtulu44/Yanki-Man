@@ -51,7 +51,7 @@ async function executeActions(routine:Routine):Promise<string[]>{
         const text=action.content||routine.description;
         {
           const prefs = await loadPrefs();
-          if (prefs.tts) await speak(text, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId });
+          if (prefs.tts) await speak(text, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId, useAzure: prefs.naturalVoice });
         }
         logs.push(`speak: ${text.slice(0,40)}`);
       } else if(action.type==='summary'){

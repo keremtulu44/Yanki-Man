@@ -40,6 +40,11 @@ const KEYMAP_FILE = 'keymap.json';
 const EVENTS_FILE = 'media-keymap.json';
 const SERVICE_FILE = 'media-service.json';
 const MEDIA_CMD_FILE = 'media-cmd.json';
+const MEDIA_CMD_ACK_FILE = 'media-cmd-ack.json';
+const MEDIA_CMD_ACK_TIMEOUT_MS = 2500;
+
+let mediaCommandSequence = 0;
+let mediaCommandQueue: Promise<void> = Promise.resolve();
 
 function docDir(): string | null {
   const d = (FileSystem as unknown as { documentDirectory?: string | null }).documentDirectory;
@@ -97,12 +102,41 @@ export async function writeKeymap(
  * yazılmaz komut uygulanır (oynat/durdur/ileri/geri/ses). Yalnız Android.
  */
 export async function sendMediaCommand(cmd: MediaCmd): Promise<void> {
+  await sendNativeMediaCommand(cmd);
+}
+
+/** Komutları sıraya koyar; native servis onaylamadan sonraki dosya yazılmaz. */
+function sendNativeMediaCommand(cmd: MediaCmd | { kind: 'beep' }): Promise<void> {
+  const task = mediaCommandQueue.then(() => writeAndAwaitMediaCommand(cmd));
+  // Bir başarısız komut kuyruğun geri kalanını kilitlemesin.
+  mediaCommandQueue = task.catch(() => {});
+  return task;
+}
+
+async function writeAndAwaitMediaCommand(cmd: MediaCmd | { kind: 'beep' }): Promise<void> {
+  if (Platform.OS !== 'android') throw new Error('Medya kontrolü yalnız Android’de desteklenir');
   const dir = docDir();
   if (!dir) throw new Error('dizin erişilemedi');
+  const id = `${Date.now()}-${++mediaCommandSequence}`;
   await FileSystem.writeAsStringAsync(
     dir + MEDIA_CMD_FILE,
-    JSON.stringify({ ...cmd, at: Date.now() }),
+    JSON.stringify({ ...cmd, id, at: Date.now() }),
   );
+
+  const deadline = Date.now() + MEDIA_CMD_ACK_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const info = await FileSystem.getInfoAsync(dir + MEDIA_CMD_ACK_FILE);
+      if (info.exists) {
+        const ack = JSON.parse(await FileSystem.readAsStringAsync(dir + MEDIA_CMD_ACK_FILE));
+        if (ack?.id === id) return;
+      }
+    } catch {
+      // Native yazımı sürüyor olabilir; sonraki kısa aralıkta tekrar oku.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 35));
+  }
+  throw new Error('Native medya servisi komutu onaylamadı');
 }
 
 /**
@@ -111,12 +145,7 @@ export async function sendMediaCommand(cmd: MediaCmd): Promise<void> {
  * sağlar). Servis `media-cmd.json`'daki `kind:"beep"`i görünce bip'i çalar.
  */
 export async function sendBeep(): Promise<void> {
-  const dir = docDir();
-  if (!dir) throw new Error('dizin erişilemedi');
-  await FileSystem.writeAsStringAsync(
-    dir + MEDIA_CMD_FILE,
-    JSON.stringify({ kind: 'beep', at: Date.now() }),
-  );
+  await sendNativeMediaCommand({ kind: 'beep' });
 }
 
 /** Tuş olayları + tetik kayıtları (en yeni başta). */

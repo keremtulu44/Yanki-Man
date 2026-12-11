@@ -107,6 +107,7 @@ class YankiMediaService : Service() {
         private const val EVENTS_FILE = "media-keymap.json"
         private const val SERVICE_FILE = "media-service.json"
         private const val MEDIA_CMD_FILE = "media-cmd.json"
+        private const val MEDIA_CMD_ACK_FILE = "media-cmd-ack.json"
         private const val MAX_EVENTS = 40
 
         private const val HEARTBEAT_MS = 30_000L
@@ -1084,17 +1085,22 @@ class YankiMediaService : Service() {
     }
 
     private var mediaCmdObserver: android.os.FileObserver? = null
+    private var lastMediaCmdId: String? = null // worker thread only; observer duplicate guard
 
     /**
-     * `media-cmd.json` köprüsü: `{kind, pct?, op?, at}` → sistem medya tuşu
-     * veya müzik sesi. Ses yalnız STREAM_MUSIC (kulaklık AVRCP senkronu ✓).
-     * Worker üzerinde çalışır.
+     * `media-cmd.json` köprüsü: `{id, kind, pct?, op?, at}` → sistem medya
+     * tuşu veya müzik sesi. JS her komutu sırayla gönderir ve bu servis
+     * `media-cmd-ack.json` ile onaylayana kadar bekler; böylece ardışık
+     * yazmaların FileObserver kuyruğunda ezilmesi veya aynı olayın iki kez
+     * uygulanması önlenir. Worker üzerinde çalışır.
      */
     private fun runMediaCmd() {
         try {
             val f = mediaCmdFile()
             if (!f.exists()) return
             val o = JSONObject(f.readText())
+            val id = o.optString("id", "")
+            if (id.isBlank() || id == lastMediaCmdId) return
             val kind = o.optString("kind", "")
             when (kind) {
                 "play" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -1106,7 +1112,12 @@ class YankiMediaService : Service() {
                 "beep" -> playBeep()
                 else -> return
             }
-            Log.i(TAG, "medya komutu uygulandı: $kind")
+            lastMediaCmdId = id
+            writeFileAtomic(
+                File(filesDir, MEDIA_CMD_ACK_FILE),
+                JSONObject().put("id", id).put("at", System.currentTimeMillis()).toString(),
+            )
+            Log.i(TAG, "medya komutu uygulandı ve onaylandı: $kind ($id)")
             writeHeartbeat()
         } catch (e: Exception) {
             Log.w(TAG, "medya komutu okunamadı: ${e.message}")

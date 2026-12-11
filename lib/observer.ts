@@ -115,7 +115,7 @@ export async function checkWatchItem(item:WatchItem):Promise<ObservationLog>{
     }catch{}
     try{
       const prefs = await loadPrefs();
-      if (prefs.tts) await speak(`${item.query} takipte değişiklik: ${summary}`, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId });
+      if (prefs.tts) await speak(`${item.query} takipte değişiklik: ${summary}`, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId, useAzure: prefs.naturalVoice });
     }catch{}
     try{
       if(await isTelegramConfigured()) await sendTelegramMessage(`👁️ Gözlemci: *${item.query}*\n${summary}\n\nYeni: ${newValue.slice(0,300)}`);

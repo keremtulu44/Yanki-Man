@@ -52,6 +52,10 @@ jobs:
       - name: Expo/Metro güvenli bağımlılık API uyumluluğu
         run: npm run test:expo-tar-compat
 
+      # expo-speech Android engine lifecycle reset/rebind adapter is installed by npm ci.
+      - name: Android TTS engine yeniden bağlama regresyonu
+        run: npm run test:expo-speech-lifecycle
+
       - name: İş ve onay testleri (yetki atlatma, uncertain, grant)
         run: npm run test:jobs
 

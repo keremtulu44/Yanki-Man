@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
@@ -29,6 +29,12 @@ export function ChatBubble({ message, onSpeak, onExpand }: Props) {
   }, [appear]);
 
   const time = new Date(message.timestamp).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const researchSources = (message.researchContext?.sources ?? []).flatMap((candidate) => {
+    try {
+      const url = new URL(candidate);
+      return ['https:', 'http:'].includes(url.protocol) ? [url.toString()] : [];
+    } catch { return []; }
+  }).slice(0, 6);
 
   const copy = async () => {
     await Clipboard.setStringAsync(message.content);
@@ -90,6 +96,17 @@ export function ChatBubble({ message, onSpeak, onExpand }: Props) {
           {message.content ? <RichText text={message.content} /> : null}
           {message.streaming ? <StreamCursor hasText={!!message.content} /> : null}
         </View>
+
+        {researchSources.length > 0 ? (
+          <View style={styles.researchSources}>
+            <Text style={styles.researchSourceLabel}>Kaynak bağlantıları · bağımsız doğrulanmadı</Text>
+            {researchSources.map((url, index) => (
+              <Pressable key={`${url}-${index}`} onPress={() => Linking.openURL(url).catch(() => {})} accessibilityRole="link" accessibilityLabel={`Araştırma kaynağını aç: ${url}`}>
+                <Text numberOfLines={1} style={styles.researchSourceLink}>{url.replace(/^https?:\/\//, '')}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
 
         {!message.streaming && !message.isError ? (
           <View style={styles.actions}>
@@ -201,6 +218,9 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.dangerSoft,
     borderColor: 'rgba(242,109,109,0.35)',
   },
+  researchSources: { gap: 4, paddingHorizontal: 3, paddingVertical: 2 },
+  researchSourceLabel: { ...theme.type.caption, fontSize: 9.5, color: theme.colors.textDim },
+  researchSourceLink: { ...theme.type.caption, fontSize: 10, color: theme.colors.primaryLight, textDecorationLine: 'underline' },
   actions: { flexDirection: 'row', gap: 8, paddingLeft: 2, flexWrap: 'wrap' },
   action: {
     flexDirection: 'row',

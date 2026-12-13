@@ -72,9 +72,18 @@ export function researchCompletion(result: string, failures: string[] = []): Res
 }
 
 export function extractSources(text:string):string[]{
-  const urlRegex = /https?:\/\/[^\s]+/g;
-  const urls = text.match(urlRegex) || [];
-  // benzersiz, max 6
-  return Array.from(new Set(urls)).slice(0,6);
+  const candidates = text.match(/https?:\/\/[^\s<>"']+/gi) || [];
+  const urls: string[] = [];
+  for (const candidate of candidates) {
+    const cleaned = candidate.replace(/[),.;!?\]}]+$/g, '');
+    try {
+      const url = new URL(cleaned);
+      if (!['http:', 'https:'].includes(url.protocol)) continue;
+      const canonical = url.toString();
+      if (!urls.includes(canonical)) urls.push(canonical);
+      if (urls.length >= 6) break;
+    } catch { /* malformed source text is not a link */ }
+  }
+  return urls;
 }
 

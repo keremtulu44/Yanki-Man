@@ -41,6 +41,16 @@ export interface Prefs {
   voiceFollowUpMs: number;
   /** User opt-in: speak due reminders and listen briefly in a visible FGS. */
   handsFreeReminderReplies: boolean;
+  /** Greet before starting a new voice-recognition turn. */
+  voiceGreetingEnabled: boolean;
+  /** Local, user-editable greeting pool; one short phrase per entry. */
+  voiceGreetingPool: string[];
+  /** Optional user-selected forms of address, used about once per four triggers. */
+  voiceVocatives: string[];
+  /** Rotation state so consecutive triggers do not repeat across app restarts. */
+  voiceGreetingCount: number;
+  voiceGreetingLast: string;
+  voiceGreetingLastVocative: string;
 }
 
 // Takip penceresi sınırları TEK KAYNAK: lib/voice-session.ts
@@ -68,6 +78,12 @@ export const DEFAULT_PREFS: Prefs = {
   voiceFollowUpMs: FOLLOWUP_DEFAULT_MS,
   // Background microphone activation must be an explicit user opt-in.
   handsFreeReminderReplies: false,
+  voiceGreetingEnabled: true,
+  voiceGreetingPool: ['Buradayım, seni dinliyorum.', 'Yankı burada, buyur.', 'Dinliyorum, nasıl yardımcı olayım?'],
+  voiceVocatives: [],
+  voiceGreetingCount: 0,
+  voiceGreetingLast: '',
+  voiceGreetingLastVocative: '',
 };
 
 const KEY = 'yanki.prefs.v3';
@@ -79,7 +95,7 @@ export async function loadPrefs(): Promise<Prefs> {
     const raw = (await SecureStore.getItemAsync(KEY)) || (await legacyRaw());
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw) as Partial<Prefs>;
-    return { ...DEFAULT_PREFS, ...parsed };
+    return normalizePrefs(parsed);
   } catch {
     return { ...DEFAULT_PREFS };
   }
@@ -96,9 +112,25 @@ async function legacyRaw(): Promise<string | null> {
   return getSecure(KEY);
 }
 
+function normalizePrefs(parsed: Partial<Prefs>): Prefs {
+  const merged = { ...DEFAULT_PREFS, ...parsed };
+  return {
+    ...merged,
+    voiceGreetingPool: Array.isArray(parsed.voiceGreetingPool)
+      ? parsed.voiceGreetingPool.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 160)).filter(Boolean).slice(0, 12)
+      : [...DEFAULT_PREFS.voiceGreetingPool],
+    voiceVocatives: Array.isArray(parsed.voiceVocatives)
+      ? parsed.voiceVocatives.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 32)).filter(Boolean).slice(0, 8)
+      : [...DEFAULT_PREFS.voiceVocatives],
+    voiceGreetingCount: Number.isFinite(parsed.voiceGreetingCount) ? Math.max(0, Math.floor(parsed.voiceGreetingCount as number)) : 0,
+    voiceGreetingLast: typeof parsed.voiceGreetingLast === 'string' ? parsed.voiceGreetingLast : '',
+    voiceGreetingLastVocative: typeof parsed.voiceGreetingLastVocative === 'string' ? parsed.voiceGreetingLastVocative : '',
+  };
+}
+
 export async function savePrefs(patch: Partial<Prefs>): Promise<Prefs> {
   const current = await loadPrefs();
-  const next = { ...current, ...patch };
+  const next = normalizePrefs({ ...current, ...patch });
   const raw = JSON.stringify(next);
   try {
     await SecureStore.setItemAsync(KEY, raw);

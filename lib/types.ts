@@ -16,6 +16,14 @@ export interface Message {
   expandable?:boolean;
   /** Detay isteğinde kullanılacak özgün soru */
   sourceQuestion?:string;
+  /** Güvenilmeyen araştırma sonucu bağlamı; yalnız bu oturumda tutulur. */
+  researchContext?:{
+    kind:'research';
+    query:string;
+    result:string;
+    sources?:string[];
+    timestamp?:number;
+  };
   /** Bu mesaj önceki kısa yanıtın detayı mı */
   detailOf?:string;
 }
@@ -30,6 +38,14 @@ export interface ResearchJob { id:string; persistentId?:string; query:string; st
 export type WatchSource = 'web' | 'telegram' | 'notification' | 'custom';
 export type RoutineTriggerType = 'time' | 'interval' | 'event' | 'watch';
 export type RoutineActionType = 'notify' | 'speak' | 'research' | 'telegram' | 'summary';
+export interface WatchThreshold {
+  value: number;
+  unit: '%' | '°C';
+  direction: 'both';
+  baselineValue: number | null;
+  baselineUnit: string | null;
+  lastNotifiedValue: number | null;
+}
 export interface WatchItem {
   id:string;
   query:string;
@@ -40,6 +56,8 @@ export interface WatchItem {
   lastChange:number|null;
   enabled:boolean;
   alertThreshold:string;
+  /** Optional numeric threshold; absent on legacy text-change watches. */
+  threshold?: WatchThreshold;
   createdAt:number;
   checkCount:number;
   changeCount:number;
@@ -56,6 +74,8 @@ export interface Routine {
   nextRun:number|null;
   runCount:number;
   createdAt:number;
+  lastStatus?: 'never' | 'completed' | 'partial' | 'failed';
+  lastError?: string | null;
 }
 export interface ObservationLog {
   id:string;

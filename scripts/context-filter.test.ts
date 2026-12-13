@@ -15,7 +15,7 @@ if (empty.length) throw new Error('eşleşmeyen sorguya alakasız kişisel kayı
 if (contextKeywords('hangi konuları takip ediyorum?').length) throw new Error('genel takip sorgusu gereksiz anahtar kelime üretti');
 console.log('✓ kişisel bağlam sıralama, tür filtreleri ve genel sorgu temizliği');
 
-for (const q of ['notlara bakar mısın', 'notlarımı özetle', 'görevlerimi değerlendir', 'bugün ne yapmalıyım', 'hatırlatıcılarımı göster', 'takip ettiğim konularda ne değişti', 'rutinlerimi listele', 'araştırmalarımı özetle', 'benim hakkımda ne biliyorsun']) {
+for (const q of ['notlara bakar mısın', 'notlarıma bakar mısın', 'notlarımı özetle', 'görevlerimi değerlendir', 'kayıtlarımı incele', 'bugün ne yapmalıyım', 'hatırlatıcılarımı göster', 'takip ettiğim konularda ne değişti', 'rutinlerimi listele', 'araştırmalarımı özetle', 'benim hakkımda ne biliyorsun']) {
   if (!hasPersonalDomain(q)) throw new Error(`kişisel niyet kaçırıldı: ${q}`);
 }
 for (const q of ['not almak neden önemli', 'hatırlatıcı nedir', 'borsada bugün ne oldu', 'rutin nedir', 'rutinler faydalı mı', 'hatırlatıcılar nasıl çalışır']) {

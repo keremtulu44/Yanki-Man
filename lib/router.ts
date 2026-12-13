@@ -8,7 +8,7 @@ import { hasPersonalDomain } from './context-filter';
  * - ApiWrapper zaten `fleet` içinde sağlayıcıları yönlendiriyor; ikinci bir model çağırmak
  *   aynı işi iki kez yapmak olur (5–10 istek/dk/yuva sınırında kapasiteyi yarıya indirir).
  * - Bu yüzden yönlendirme deterministik ve yerel: sözcük/uzunluk/geçmiş sinyalleri.
- *   Belirsizlikte güvenli varsayım `fleet`; güncel veri sinyali varsa tek çağrıda `web`.
+ *   Belirsizlikte güvenli varsayım `fleet`; web/araştırma yalnız açık kullanıcı isteğinde.
  *
  * Sonuç: cevap için tek HTTP isteği. Gecikme ≈ normal yanıt gecikmesi.
  */
@@ -43,7 +43,7 @@ const WEB_SIGNALS = [
 ];
 
 const DEEP_SIGNALS = [
-  'araştır', 'arastir', 'derinlemesine', 'detaylı', 'detayli', 'kapsamlı', 'kapsamli', 'analiz et',
+  'derinlemesine', 'detaylı', 'detayli', 'kapsamlı', 'kapsamli', 'analiz et',
   'karşılaştır', 'karsilastir', 'rapor', 'strateji', 'plan hazırla', 'plan hazirla', 'derin analiz',
   'artıları', 'eksileri', 'artilari', 'lehte', 'aleyhte', 'uzun uzun', 'makale',
 ];
@@ -120,8 +120,11 @@ export function routeIntent(input: string, opts: RouteOptions = {}): RouteDecisi
   if (/^\/(web|ara|search)\b/.test(t) || /\b(web'?de ara|internette ara|google'?da ara)\b/.test(t)) {
     return mk('web', 0.98, 'Açık web arama komutu');
   }
-  if (/^\/(derin|research)\b/.test(t) || /\b(derin araştır|derin arastir|araştır|arastir)\b/.test(t)) {
-    return mk('deep', 0.95, 'Açık araştırma komutu');
+  if (/^\/(derin)\b/.test(t)) {
+    return mk('deep', 0.95, 'Açık derin analiz komutu');
+  }
+  if (/^\/research\b/.test(t) || /\b(araştır|arastir)\b/.test(t)) {
+    return mk('web', 0.95, 'Açık araştırma komutu');
   }
   if (/\b(kod yaz|fonksiyon yaz|hata alıyorum|debug et)\b/.test(t)) {
     return mk('code', 0.9, 'Kod isteği');
@@ -137,6 +140,8 @@ export function routeIntent(input: string, opts: RouteOptions = {}): RouteDecisi
   // 3) Selamlama / çok kısa sohbet
   if (GREETING.test(t) && len < 30) return mk('quick', 0.9, 'Kısa sohbet');
 
+  // Güncel/taze veri sinyalleri tek başına web erişimini açmaz. Kullanıcı
+  // açıkça "araştır"/"internette ara" demedikçe normal sohbet yanıtı verilir.
   const webScore = hits(t, WEB_SIGNALS) + (hasTimeHint(t) ? 1 : 0);
   const deepScore = hits(t, DEEP_SIGNALS);
   const codeScore = hits(t, CODE_SIGNALS);
@@ -156,8 +161,7 @@ export function routeIntent(input: string, opts: RouteOptions = {}): RouteDecisi
   if (deepScore > 0) return mk('deep', Math.min(0.95, 0.65 + deepScore * 0.12), 'Derin analiz sinyali');
   if (codeScore > 0) return mk('code', Math.min(0.9, 0.6 + codeScore * 0.1), 'Teknik/kod sinyali');
   if (webScore > 0) {
-    const conf = Math.min(0.95, 0.6 + webScore * 0.12);
-    return mk('web', conf, `Güncel veri sinyali (${webScore})`);
+    return mk('general', 0.72, 'Güncel veri sorusu — araştırma açıkça istenmedi; web kapalı');
   }
   if (personalScore > 0) return mk('personal', 0.8, 'Kişisel hafıza sinyali');
 
@@ -194,8 +198,8 @@ function normalizeModel(model: string): 'fast' | 'fleet' | 'deep' | 'web' | 'cod
 const PRESET: Record<IntentKind, Omit<RouteDecision, 'kind' | 'confidence' | 'reason'>> = {
   quick: { model: 'fast', maxTokens: 220, historyLimit: 4, temperature: 0.6, needsFreshData: false, label: 'Hızlı yanıt', eta: ETA.quick, offerDetail: true },
   general: { model: 'fleet', maxTokens: 520, historyLimit: 6, temperature: 0.65, needsFreshData: false, label: 'Kısa yanıt', eta: ETA.general, offerDetail: true },
-  web: { model: 'web', maxTokens: 900, historyLimit: 6, temperature: 0.55, needsFreshData: true, label: 'Canlı web araması', eta: ETA.web, offerDetail: false },
-  deep: { model: 'deep', maxTokens: 2200, historyLimit: 8, temperature: 0.5, needsFreshData: true, label: 'Derin analiz', eta: ETA.deep, offerDetail: false },
+  web: { model: 'web', maxTokens: 900, historyLimit: 6, temperature: 0.55, needsFreshData: true, label: 'Canlı web araması', eta: ETA.web, offerDetail: true },
+  deep: { model: 'deep', maxTokens: 2200, historyLimit: 8, temperature: 0.5, needsFreshData: false, label: 'Derin analiz', eta: ETA.deep, offerDetail: false },
   code: { model: 'code', maxTokens: 1600, historyLimit: 6, temperature: 0.35, needsFreshData: false, label: 'Kod modu', eta: ETA.code, offerDetail: false },
   vision: { model: 'vision', maxTokens: 800, historyLimit: 4, temperature: 0.4, needsFreshData: false, label: 'Görsel analiz', eta: ETA.vision, offerDetail: false },
   personal: { model: 'fleet', maxTokens: 450, historyLimit: 10, temperature: 0.55, needsFreshData: false, label: 'Hafıza ile yanıt', eta: ETA.personal, offerDetail: true },
@@ -209,11 +213,11 @@ function mk(kind: IntentKind, confidence: number, reason: string): RouteDecision
 export function systemAddon(d: RouteDecision): string {
   switch (d.kind) {
     case 'quick':
-      return 'Bu istek hızlı yanıt: en fazla 2 cümle, dolgu yok. Sonunda ek soru/detay teklifi yapma; arayüz "Detaylandır" düğmesi gösterecek.';
+      return 'Bu istek hızlı yanıt: en fazla 2 cümle, dolgu yok. Sonunda ek soru/detay teklifi yapma; arayüz "Detaylandır" düğmesi gösterecek. Canlı web verisi bu turda kullanılmıyor; güncel fiyat, hava veya haber istenirse değer uydurma, doğrulayamadığını açıkça söyle ve kullanıcı araştırma isterse web aramasına geç.';
     case 'web':
       return 'Bu istek güncel bilgi içeriyor. Web araması sonuçlarını kullan; tarih/saat belirt. Sonunda en fazla 2 kaynak adı ver. Bilgi doğrulanamıyorsa açıkça söyle.';
     case 'deep':
-      return 'Bu istek derin analiz: kısa bir özet, ardından madde madde detay. Çelişkileri ve belirsizlikleri belirt. En sonda "Özet" ve "Kaynaklar" bölümü.';
+      return 'Bu istek derin analiz: kısa bir özet, ardından madde madde detay. Çelişkileri ve belirsizlikleri belirt. Canlı web verisi bu turda kullanılmıyor; güncel bilgi veya kaynak uydurma.';
     case 'code':
       return 'Teknik istek: doğrudan çözüm, kısa kod örneği ve dikkat edilecekler. Kod bloğunu 40 satırı geçirme.';
     case 'vision':
@@ -221,7 +225,7 @@ export function systemAddon(d: RouteDecision): string {
     case 'personal':
       return 'Kullanıcının isteğine uygun sağlanan yerel veri ve hafıza bölümlerini kullan. Bunlar sınırlı seçimlerdir; eksik bilgiyi uydurma ve sağlanan kayıtlara erişemediğini söyleme.';
     default:
-      return 'Kısa yanıt: 2-3 cümle, net ve sıcak. Detay teklifi yapma; arayüz soracak.';
+      return 'Kısa yanıt: 2-3 cümle, net ve sıcak. Detay teklifi yapma; arayüz soracak. Kullanıcı açıkça araştırma istemediyse canlı web verisi kullanma; güncel değerleri uydurma ve doğrulayamadığını söyle.';
   }
 }
 

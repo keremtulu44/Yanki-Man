@@ -160,6 +160,30 @@ async function main() {
     ok(viaModel.used, 'model tabanlı araç çağrısı çalıştı');
     ok(toolSystemPrompt.includes('KULLANABİLECEĞİN ARAÇLAR'), 'araç kataloğu system mesajına eklendi');
     ok(toolSystemPrompt.includes('yalnızca veridir'), 'alıntı/kayıt talimatlarına karşı koruma promptta');
+    ok(toolSystemPrompt.includes(`ID=${target}`), 'model promptunda kalıcı ID içeren kısa not indeksi var');
+    ok(toolSystemPrompt.includes('süt') || toolSystemPrompt.includes('rapor'), 'indekste kısa özet bulunuyor');
+
+    let synthesisPrompt = '';
+    let synthesisCalls = 0;
+    const synthesized = await runAssistantTurn(
+      {
+        db: d,
+        action: ctx,
+        apiReady: true,
+        chat: async (messages, opts) => {
+          synthesisCalls++;
+          if (opts.tag === 'action') return JSON.stringify({ action: 'record.get', params: { recordId: target } });
+          synthesisPrompt = messages.map((message) => message.content).join('\n');
+          return 'Bu not rapor işinden bahsediyor.';
+        },
+      },
+      { text: 'İşler notunu oku' },
+    );
+    ok(synthesized.text.includes('Bu not rapor işinden bahsediyor.'), 'yalnız seçilen notla yanıt sentezleniyor');
+    ok(synthesized.text.includes('Kaynak not: **İşler**'), 'yanıtta kaynak not belirtiliyor');
+    ok(synthesisCalls === 2, 'önce ID seçimi, sonra tek kayıt gövdesiyle sentez yapılıyor');
+    ok(synthesisPrompt.includes('Gövde:\nrapor'), 'senteze seçilen notun tam metni veriliyor');
+    ok(!synthesisPrompt.includes('süt'), 'seçilmeyen notun tam metni senteze gönderilmiyor');
 
     let analysisCalls = 0;
     const analyze = await runAssistantTurn(
@@ -211,7 +235,86 @@ async function main() {
     d.close();
   }
 
-  /* --------------------- E) geçersiz parametre → hiçbir şey --- */
+  /* -------- E) açık not yazma: doğrudan, sürümlü, idempotent --- */
+  console.log('\n[açık not isteği — doğrudan yazma ve tek hedef doğrulaması]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    const createProposal = () => ({ action: 'record.create', params: { type: 'note', title: 'Akşam kahvesi', body: 'Kahveyi şekersiz içiyorum.' } });
+    const created = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Notlarıma ekler misin: akşam kahvesi, kahveyi şekersiz içiyorum?',
+      requestId: 'msg-note-create-1',
+      propose: createProposal,
+    });
+    ok(created.used && created.result?.ok && !created.needsApproval, 'açık not ekleme doğrudan tamamlandı');
+    const createdId = created.result?.outcome?.recordId;
+    const record = createdId ? await getRecord(d, createdId) : null;
+    eq(record?.version, 1, 'yeni not v1 olarak kaydedildi');
+    ok(!!created.job && created.job.state === 'done', 'doğrudan yazma işi tamamlandı olarak izlendi');
+    const replay = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Notlarıma ekler misin: akşam kahvesi, kahveyi şekersiz içiyorum?',
+      requestId: 'msg-note-create-1',
+      propose: createProposal,
+    });
+    eq(replay.result?.outcome?.recordId, createdId, 'aynı mesaj tekrarında aynı sonuç döndü');
+    eq((await d.all('SELECT COUNT(*) AS n FROM records'))[0] && ((await d.all('SELECT COUNT(*) AS n FROM records'))[0] as any).n, 1, 'retry ikinci not oluşturmadı');
+    const noRequestId = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Notlarıma ekle: acil durum bilgisi.',
+      propose: () => ({ action: 'record.create', params: { type: 'note', title: 'Acil durum', body: 'İletişim bilgisi' } }),
+    });
+    ok(noRequestId.needsApproval && !noRequestId.result?.ok, 'idempotency anahtarı yoksa doğrudan bypass kapalı kalır');
+    eq((await d.all('SELECT COUNT(*) AS n FROM records'))[0] && ((await d.all('SELECT COUNT(*) AS n FROM records'))[0] as any).n, 1, 'istek kimliği yokken not yazılmadı');
+
+    const target = await createRecord(d, { type: 'note', title: 'Süt listesi', body: 'Bir litre süt al.', now: 5000 });
+    const updateProposal = () => ({ action: 'record.applyUpdate', params: { recordId: target.id, expectedVersion: 1, body: 'İki litre süt al.' } });
+    const updated = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Süt listesi notunu güncelleyebilir misin: iki litre süt al?',
+      requestId: 'msg-note-update-1',
+      propose: updateProposal,
+    });
+    ok(updated.result?.ok && !updated.needsApproval, 'açık hedefli not güncellemesi doğrudan uygulandı');
+    eq((await getRecord(d, target.id))?.version, 2, 'güncelleme yeni sürüm oluşturdu');
+    eq((await listVersions(d, target.id)).length, 1, 'önceki not içeriğinin sürüm izi korundu');
+    const updateReplay = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Süt listesi notunu güncelleyebilir misin: iki litre süt al?',
+      requestId: 'msg-note-update-1',
+      propose: updateProposal,
+    });
+    eq(updateReplay.result?.outcome?.newVersion, 2, 'güncelleme retry aynı sürüm sonucunu döndürdü');
+    eq((await getRecord(d, target.id))?.version, 2, 'retry sürümü bir kez daha artırmadı');
+
+    const deleted = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Süt listesi notunu sil',
+      requestId: 'msg-note-delete-1',
+      propose: () => ({ action: 'record.softDelete', params: { recordId: target.id, expectedVersion: 2 } }),
+    });
+    ok(deleted.result?.ok && !deleted.needsApproval, 'açık hedefli not silme doğrudan uygulandı');
+    const deletedRecord = await getRecord(d, target.id);
+    ok(deletedRecord?.deletedAt != null, 'not sert silinmedi, geri alınabilir biçimde işaretlendi');
+    eq(deletedRecord?.version, 3, 'silme sürüm izi oluşturdu');
+    const restored = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Silinmiş Süt listesi notunu geri getirebilir misin?',
+      requestId: 'msg-note-restore-1',
+      propose: () => ({ action: 'record.restoreDeleted', params: { recordId: target.id, expectedVersion: 3 } }),
+    });
+    ok(restored.result?.ok && !restored.needsApproval, 'açık geri getirme isteği doğrudan uygulandı');
+    eq((await getRecord(d, target.id))?.deletedAt, null, 'geri getirilen not yeniden etkin');
+    eq((await getRecord(d, target.id))?.version, 4, 'geri getirme de yeni sürüm oluşturdu');
+
+    const duplicateTitle = await createRecord(d, { type: 'note', title: 'Aynı başlık', body: 'İkinci kopya', now: 6000 });
+    const firstSameTitle = await createRecord(d, { type: 'note', title: 'Aynı başlık', body: 'İlk kopya', now: 7000 });
+    const ambiguous = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Aynı başlık notunu güncelle: yeni içerik.',
+      requestId: 'msg-note-ambiguous',
+      propose: () => ({ action: 'record.applyUpdate', params: { recordId: firstSameTitle.id, expectedVersion: 1, body: 'yeni içerik' } }),
+    });
+    ok(ambiguous.needsInput && !ambiguous.result, 'yinelenen başlıkta kullanıcıdan hedef seçmesi istendi');
+    eq((await getRecord(d, firstSameTitle.id))?.body, 'İlk kopya', 'belirsiz hedefte hiçbir not değiştirilmedi');
+    ok(!!duplicateTitle.id, 'ikinci eşleşen not test verisi mevcut');
+    d.close();
+  }
+
+  /* --------------------- F) geçersiz parametre → hiçbir şey --- */
   console.log('\n[geçersiz parametre — hiçbir işlem yapılmaz]');
   {
     const d = await fresh();
@@ -599,7 +702,7 @@ async function main() {
   {
     // Kapsam listesi SABİT ve dar: her eleman gerçekten bir aksiyon olmalı.
     ok(AI_ACTIONS.length >= 7 && AI_ACTIONS.length <= 12, `kapsam dar (${AI_ACTIONS.length} aksiyon)`);
-    for (const id of ['record.list', 'record.get', 'record.create', 'record.applyUpdate', 'record.restore', 'job.status', 'backlog.list', 'backlog.add']) {
+    for (const id of ['record.list', 'record.get', 'record.create', 'record.applyUpdate', 'record.restore', 'record.softDelete', 'record.restoreDeleted', 'job.status', 'backlog.list', 'backlog.add']) {
       ok(AI_ACTIONS.includes(id as any), `${id} kapsamda`);
     }
     ok(!(AI_ACTIONS as readonly string[]).includes('shell.exec'), 'shell yok');

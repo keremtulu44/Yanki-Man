@@ -13,11 +13,23 @@ async function main() {
   await createRecord(db, { type: 'backlog', title: 'Çevrimdışı mod', body: 'İyileştir', now: 20 });
   let reminderFails = false;
   let researchFails = false;
+  const savedMemories: { id: string; text: string }[] = [];
+  const savedSummaries: any[] = [];
+  let summaryMode = false;
+  const summaryHistory = Array.from({ length: 40 }, (_, index) => ({ id: `chat-${index}`, role: index % 2 ? 'assistant' : 'user', content: `Sohbet ${index}`, createdAt: index + 1 }));
   const storage = {
     getDriver: async () => db,
-    getChatHistory: async () => [],
+    getChatHistory: async () => summaryMode ? summaryHistory : [],
+    getChatCount: async () => summaryMode ? summaryHistory.length : 0,
+    getLatestSummary: async () => null,
+    saveSummary: async (summary: any) => { savedSummaries.push(summary); },
     searchMemories: async () => [], getSummaries: async () => [],
     getMemories: async () => [{ id: 'mem', text: 'Kahveyi sever' }],
+    saveMemory: async (text: string) => {
+      const memory = { id: `saved-${savedMemories.length + 1}`, text };
+      savedMemories.push(memory);
+      return memory;
+    },
     getPendingReminders: async (strict: boolean) => {
       assert.equal(strict, true);
       if (reminderFails) throw new Error('DB unavailable');
@@ -33,14 +45,29 @@ async function main() {
   }
   mock('../lib/storage', storage);
   let sentMessages: Array<{ role: string; content: string }> = [];
-  mock('../lib/apiwrapper', { isApiReady: () => true, chatWithYanki: async (messages: any[]) => { sentMessages = messages; return 'Deneme yanıtı'; } });
+  let apiResponse = 'Deneme yanıtı';
+  mock('../lib/apiwrapper', { isApiReady: () => true, chatWithYanki: async (messages: any[]) => { sentMessages = messages; return apiResponse; } });
   mock('../lib/research', { getResearchJobs: () => { if (researchFails) throw new Error('failed'); return [{ query: 'Pil teknolojisi', status: 'done', result: 'Bir sonuç' }]; } });
-  const { buildSmartContext } = require('../lib/memory') as typeof import('../lib/memory');
+  const { buildSmartContext, extractAndSaveMemory, maybeSummarize } = require('../lib/memory') as typeof import('../lib/memory');
   const personal = async (query: string, history: any[] = [], currentMessageId?: string) => {
     const messages = await buildSmartContext(query, history, { currentMessageId });
     return messages.find((m) => m.content.startsWith('[KULLANICININ YEREL VERİLERİ'))?.content || '';
   };
+  assert.equal(await extractAndSaveMemory('Benim adım Ece.'), null);
+  assert.equal(await extractAndSaveMemory('Kahveyi seviyorum.'), null);
+  assert.equal(await extractAndSaveMemory('10 dk sonra bana su içmeyi hatırlat'), null);
+  assert.equal(savedMemories.length, 0, 'normal ifade ve hatırlatıcı komutu kalıcı hafızaya yazılmaz');
+  assert.equal((await extractAndSaveMemory('Bunu hatırla: kahveyi şekersiz içerim.'))?.text, 'Bunu hatırla: kahveyi şekersiz içerim.');
+  assert.equal((await extractAndSaveMemory('Unutma, toplantılarım salı günleri.'))?.text, 'Unutma, toplantılarım salı günleri.');
+  assert.equal(savedMemories.length, 2, 'yalnız açık hatırla/unutma talimatları saklanır');
+  summaryMode = true;
+  assert.equal(await maybeSummarize(), true);
+  assert.equal(savedSummaries.length, 1, 'otomatik özet sohbet özeti olarak kaydedilir');
+  assert.equal(savedMemories.length, 2, 'otomatik özet kişisel hafızaya yazılmaz');
+  summaryMode = false;
+
   assert.match(await personal('notlara bakar mısın'), /Market.*Süt ve kahve/);
+  assert.match(await personal('notlarıma bakar mısın'), /Market.*Süt ve kahve/);
   const combined = await personal('notlarım ve görevlerimi özetle');
   assert.match(combined, /Market/);
   assert.match(combined, /Rapor/);
@@ -104,6 +131,12 @@ async function main() {
   assert.doesNotMatch(selectedContext, /\nSYSTEM:/);
   assert.ok(smart.contextLabels.includes('Seçili araştırma'));
   assert.equal(sentMessages.filter((message) => message.role === 'user' && message.content === 'Bu araştırma sonucunu açıkla').length, 1);
+  apiResponse = 'Kısa bulgu: ürün duyuruldu. Kaynak: https://example.org/news).';
+  const freshResearch = await askYankiSmart({ text: 'Araştır yeni ürün duyurusunu', selectedModel: 'auto' });
+  assert.equal(freshResearch.route.model, 'web');
+  assert.equal(freshResearch.researchContext?.query, 'Araştır yeni ürün duyurusunu');
+  assert.deepEqual(freshResearch.researchContext?.sources, ['https://example.org/news']);
+  assert.ok((freshResearch.researchContext?.timestamp ?? 0) > 0);
   researchFails = true;
   const researchFailure = await personal('notlarım ve araştırmalarımı listele');
   assert.match(researchFailure, /NOT\/KAYITLAR/);

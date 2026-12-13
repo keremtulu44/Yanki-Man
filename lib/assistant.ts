@@ -9,6 +9,7 @@ import { buildSmartContext } from './memory';
 import { getChatHistory } from './storage';
 import { resolveModel, systemAddon, RouteDecision } from './router';
 import { ResearchContextSnapshot, researchContextMessage } from './assistant-context';
+import { extractSources } from './research-map';
 
 export interface AskSmartOptions {
   text: string;
@@ -36,6 +37,8 @@ export interface AskSmartResult {
   contextLabels: string[];
   actualModel: string;
   tokens: { input: number; output: number };
+  /** Present for web/research turns so detail actions reuse this answer without searching again. */
+  researchContext?: ResearchContextSnapshot;
 }
 
 export async function askYankiSmart(opts: AskSmartOptions): Promise<AskSmartResult> {
@@ -101,5 +104,14 @@ export async function askYankiSmart(opts: AskSmartOptions): Promise<AskSmartResu
       input: Math.ceil(inputChars / 3.5),
       output: Math.ceil(text.length / 3.5),
     },
+    ...(route.kind === 'web' ? {
+      researchContext: {
+        kind: 'research' as const,
+        query: opts.text,
+        result: text,
+        sources: extractSources(text),
+        timestamp: Date.now(),
+      },
+    } : {}),
   };
 }

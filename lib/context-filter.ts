@@ -52,10 +52,19 @@ export function personalDomains(text: string) {
   const q = text.toLocaleLowerCase('tr-TR');
   const ownedOrRequest = /(benim|bana|notlarım|notlarim|kayıtlarım|kayitlarim|görevlerim|gorevlerim|projelerim|hatırlatıcılarım|hatirlaticilarim|rutinlerim|takiplerim|takip ettiğim|takip ediyorum|neleri takip|araştırmalarım|arastirmalarim|araştırmam|hafızam|hatırlıyor musun|bakar mısın|bakabilir misin|incele|listele|göster|özetle|ne var|neler var)/i.test(q);
   const planning = /(bugün ne yap|yarın ne yap|bugün yapılacak|yarın yapılacak|planım|ajandam|önceliğim|önceliklerim|günlük işlerim|what should i do|my daily plan)/i.test(q);
-  const note = ownedOrRequest && /(^|[^\p{L}])not/u.test(q);
-  const record = ownedOrRequest && /(^|[^\p{L}])(?:kayıt|kayit)/u.test(q);
-  const task = (ownedOrRequest && /(görev|gorev|yapılacak|yapilacak|iş listesi|task)/i.test(q)) || planning;
-  const project = ownedOrRequest && /(^|[^\p{L}])proje/u.test(q);
+  // Turkish noun suffixes attach directly to the stem (notlarıma, görevlerimi,
+  // kayıtlarımda). Match category tokens by their stem instead of requiring a
+  // word boundary after the bare noun. The request/ownership gate still keeps
+  // generic questions such as "not almak neden önemli?" out of personal data.
+  const words = normalizeContextText(q).split(/[^a-z0-9]+/u).filter(Boolean);
+  const hasStem = (...stems: string[]) => words.some((word) => stems.some((stem) =>
+    word === stem || word.startsWith(`${stem}lar`) || word.startsWith(`${stem}ler`) ||
+    (stem === 'not' && /^(?:nota|notu|notum|notuma|notta|nottum|nottuma)/u.test(word))
+  ));
+  const note = ownedOrRequest && hasStem('not');
+  const record = ownedOrRequest && hasStem('kayit');
+  const task = (ownedOrRequest && (hasStem('gorev') || /(yapılacak|yapilacak|iş listesi|task)/i.test(q))) || planning;
+  const project = ownedOrRequest && hasStem('proje');
   const backlog = ownedOrRequest && /(backlog|geliştirme listesi|gelistirme listesi)/i.test(q);
   const reminder = (ownedOrRequest && /(hatırlatıcı|hatirlatici|alarm|randevu|ajanda|takvim|reminder|appointment)/i.test(q)) || planning;
   const watch = ownedOrRequest && /(takip|izlediklerim|gözlem|gozlem|watchlist)/i.test(q);

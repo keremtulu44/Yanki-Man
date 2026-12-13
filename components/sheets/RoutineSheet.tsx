@@ -25,8 +25,8 @@ export function RoutineSheet({
 }) {
   const [name, setName] = useState('');
   const [triggerType, setTriggerType] = useState<'time' | 'interval'>('time');
-  const [time, setTime] = useState('20:00');
-  const [intervalMinutes, setIntervalMinutes] = useState(60);
+  const [time, setTime] = useState('');
+  const [intervalMinutes, setIntervalMinutes] = useState<number | null>(null);
   const [action, setAction] = useState<'notify' | 'speak' | 'summary'>('notify');
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
@@ -37,13 +37,14 @@ export function RoutineSheet({
       setContent('');
       setAction('notify');
       setTriggerType('time');
-      setTime('20:00');
-      setIntervalMinutes(60);
+      setTime('');
+      setIntervalMinutes(null);
       setSaving(false);
     }
   }, [visible]);
 
-  const canSave = name.trim().length > 1 && !saving;
+  const timeValid = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+  const canSave = name.trim().length > 1 && !saving && (triggerType === 'time' ? timeValid : intervalMinutes !== null);
 
   const save = async () => {
     if (!canSave) return;
@@ -52,11 +53,11 @@ export function RoutineSheet({
     const trigger =
       triggerType === 'time'
         ? { type: 'time' as const, time }
-        : { type: 'interval' as const, intervalMinutes };
+        : { type: 'interval' as const, intervalMinutes: intervalMinutes ?? 0 };
     const nextRun =
       triggerType === 'time'
         ? nextOccurrence(time)
-        : now + intervalMinutes * 60 * 1000;
+        : now + (intervalMinutes ?? 0) * 60 * 1000;
 
     const routine: Routine = {
       id: `rt-${now.toString(36)}${Math.random().toString(36).slice(2, 4)}`,
@@ -125,6 +126,7 @@ export function RoutineSheet({
               keyboardType="numbers-and-punctuation"
               maxLength={5}
             />
+            <Text style={styles.note}>Kesin çalışma saati seçilmeden rutin kaydedilmez.</Text>
           </View>
         ) : (
           <View style={styles.chips}>

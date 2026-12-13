@@ -261,23 +261,43 @@ export async function getLatestSummary():Promise<SummaryRecord|null>{ const d=aw
 export async function getTelegramQueue():Promise<any[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<any>('SELECT * FROM telegram_queue ORDER BY createdAt DESC LIMIT 50'); }catch{return [];} }
 
 // --- Faz 7: Watchlist ---
-export async function saveWatchItem(item:WatchItem){
-  const d=await getDB(); if(!d) return;
+export async function saveWatchItem(item:WatchItem, strict=false){
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return; }
   try{
-    await d.runAsync('INSERT OR REPLACE INTO watchlist (id, query, source, intervalMinutes, lastCheck, lastValue, lastChange, enabled, alertThreshold, createdAt, checkCount, changeCount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-      [item.id, item.query, item.source, item.intervalMinutes, item.lastCheck, item.lastValue, item.lastChange, item.enabled?1:0, item.alertThreshold, item.createdAt, item.checkCount, item.changeCount]);
-  }catch(e){ console.warn('saveWatchItem',e); }
+    await d.runAsync('INSERT OR REPLACE INTO watchlist (id, query, source, intervalMinutes, lastCheck, lastValue, lastChange, enabled, alertThreshold, createdAt, checkCount, changeCount, thresholdValue, thresholdUnit, thresholdDirection, baselineValue, baselineUnit, lastNotifiedValue) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [item.id, item.query, item.source, item.intervalMinutes, item.lastCheck, item.lastValue, item.lastChange, item.enabled?1:0, item.alertThreshold, item.createdAt, item.checkCount, item.changeCount, item.threshold?.value ?? null, item.threshold?.unit ?? null, item.threshold?.direction ?? 'both', item.threshold?.baselineValue ?? null, item.threshold?.baselineUnit ?? null, item.threshold?.lastNotifiedValue ?? null]);
+  }catch(e){ console.warn('saveWatchItem',e); if(strict) throw e; }
 }
+function watchItemFromRow(r: any): WatchItem {
+  const threshold = r.thresholdValue != null && Number.isFinite(Number(r.thresholdValue)) && Number(r.thresholdValue) > 0 && ['%', '°C'].includes(r.thresholdUnit)
+    ? {
+        value: Number(r.thresholdValue),
+        unit: r.thresholdUnit as '%' | '°C',
+        direction: 'both' as const,
+        baselineValue: r.baselineValue != null && Number.isFinite(Number(r.baselineValue)) ? Number(r.baselineValue) : null,
+        baselineUnit: typeof r.baselineUnit === 'string' ? r.baselineUnit : null,
+        lastNotifiedValue: r.lastNotifiedValue != null && Number.isFinite(Number(r.lastNotifiedValue)) ? Number(r.lastNotifiedValue) : null,
+      }
+    : undefined;
+  return {
+    id:r.id, query:r.query, source:r.source, intervalMinutes:r.intervalMinutes,
+    lastCheck:r.lastCheck, lastValue:r.lastValue, lastChange:r.lastChange,
+    enabled:!!r.enabled, alertThreshold:r.alertThreshold || 'değişirse',
+    ...(threshold ? { threshold } : {}),
+    createdAt:r.createdAt, checkCount:r.checkCount||0, changeCount:r.changeCount||0,
+  };
+}
+
 export async function getWatchlist(enabledOnly=false, strict=false):Promise<WatchItem[]>{
   const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }
   try{
     const rows=await d.getAllAsync<any>(enabledOnly ? 'SELECT * FROM watchlist WHERE enabled=1 ORDER BY createdAt DESC' : 'SELECT * FROM watchlist ORDER BY createdAt DESC');
-    return rows.map(r=>({ id:r.id, query:r.query, source:r.source, intervalMinutes:r.intervalMinutes, lastCheck:r.lastCheck, lastValue:r.lastValue, lastChange:r.lastChange, enabled:!!r.enabled, alertThreshold:r.alertThreshold, createdAt:r.createdAt, checkCount:r.checkCount||0, changeCount:r.changeCount||0 }));
+    return rows.map(watchItemFromRow);
   }catch(error){if(strict) throw error; return [];}
 }
 export async function getWatchItem(id:string):Promise<WatchItem|null>{
   const d=await getDB(); if(!d) return null;
-  try{ const r=await d.getFirstAsync<any>('SELECT * FROM watchlist WHERE id=?',[id]); if(!r) return null; return { id:r.id, query:r.query, source:r.source, intervalMinutes:r.intervalMinutes, lastCheck:r.lastCheck, lastValue:r.lastValue, lastChange:r.lastChange, enabled:!!r.enabled, alertThreshold:r.alertThreshold, createdAt:r.createdAt, checkCount:r.checkCount||0, changeCount:r.changeCount||0 }; }catch{return null;}
+  try{ const r=await d.getFirstAsync<any>('SELECT * FROM watchlist WHERE id=?',[id]); if(!r) return null; return watchItemFromRow(r); }catch{return null;}
 }
 export async function deleteWatchItem(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM watchlist WHERE id=?',[id]); await d.runAsync('DELETE FROM observation_logs WHERE watchId=?',[id]); }catch{} }
 export async function updateWatchAfterCheck(id:string, newValue:string, changed:boolean){
@@ -288,34 +308,55 @@ export async function updateWatchAfterCheck(id:string, newValue:string, changed:
       [Date.now(), newValue, changed?Date.now():item.lastChange, item.checkCount+1, changed?item.changeCount+1:item.changeCount, id]);
   }catch{}
 }
+export async function updateWatchThresholdMeasurement(
+  id:string,
+  displayValue:string,
+  changed:boolean,
+  baselineValue:number,
+  baselineUnit:string,
+  lastNotifiedValue:number|null,
+  strict=false,
+){
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return; }
+  try{
+    const item=await getWatchItem(id); if(!item?.threshold) { if(strict) throw new Error('Takip eşiği bulunamadı; ölçüm baseline yazılmadı.'); return; }
+    const now=Date.now();
+    await d.runAsync(
+      'UPDATE watchlist SET lastCheck=?, lastValue=?, lastChange=?, checkCount=?, changeCount=?, baselineValue=?, baselineUnit=?, lastNotifiedValue=? WHERE id=?',
+      [now, displayValue, changed?now:item.lastChange, item.checkCount+1, changed?item.changeCount+1:item.changeCount, baselineValue, baselineUnit, lastNotifiedValue, id]
+    );
+  }catch(error){ if(strict) throw error; }
+}
 
 // --- Routines ---
 export async function saveRoutine(r:Routine){
   const d=await getDB(); if(!d) return;
   try{
-    await d.runAsync('INSERT OR REPLACE INTO routines (id, name, description, icon, triggerType, triggerTime, triggerInterval, triggerEvent, triggerWatchId, actions, enabled, lastRun, nextRun, runCount, createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      [r.id, r.name, r.description, r.icon, r.trigger.type, r.trigger.time||null, r.trigger.intervalMinutes||null, r.trigger.event||null, r.trigger.watchId||null, JSON.stringify(r.actions), r.enabled?1:0, r.lastRun, r.nextRun, r.runCount, r.createdAt]);
+    await d.runAsync('INSERT OR REPLACE INTO routines (id, name, description, icon, triggerType, triggerTime, triggerInterval, triggerEvent, triggerWatchId, actions, enabled, lastRun, nextRun, runCount, createdAt, lastStatus, lastError) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [r.id, r.name, r.description, r.icon, r.trigger.type, r.trigger.time||null, r.trigger.intervalMinutes||null, r.trigger.event||null, r.trigger.watchId||null, JSON.stringify(r.actions), r.enabled?1:0, r.lastRun, r.nextRun, r.runCount, r.createdAt, r.lastStatus || 'never', r.lastError || null]);
   }catch(e){ console.warn('saveRoutine',e); }
 }
 export async function getRoutines(enabledOnly=false, strict=false):Promise<Routine[]>{
   const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }
   try{
     const rows=await d.getAllAsync<any>(enabledOnly?'SELECT * FROM routines WHERE enabled=1 ORDER BY createdAt DESC':'SELECT * FROM routines ORDER BY createdAt DESC');
-    return rows.map(r=>({ id:r.id, name:r.name, description:r.description, icon:r.icon, trigger:{ type:r.triggerType, time:r.triggerTime||undefined, intervalMinutes:r.triggerInterval||undefined, event:r.triggerEvent||undefined, watchId:r.triggerWatchId||undefined }, actions: JSON.parse(r.actions||'[]'), enabled:!!r.enabled, lastRun:r.lastRun, nextRun:r.nextRun, runCount:r.runCount||0, createdAt:r.createdAt }));
+    return rows.map(r=>({ id:r.id, name:r.name, description:r.description, icon:r.icon, trigger:{ type:r.triggerType, time:r.triggerTime||undefined, intervalMinutes:r.triggerInterval||undefined, event:r.triggerEvent||undefined, watchId:r.triggerWatchId||undefined }, actions: JSON.parse(r.actions||'[]'), enabled:!!r.enabled, lastRun:r.lastRun, nextRun:r.nextRun, runCount:r.runCount||0, createdAt:r.createdAt, lastStatus:r.lastStatus || 'never', lastError:r.lastError || null }));
   }catch(error){if(strict) throw error; return [];}
 }
 export async function getRoutine(id:string):Promise<Routine|null>{
   const d=await getDB(); if(!d) return null;
-  try{ const r=await d.getFirstAsync<any>('SELECT * FROM routines WHERE id=?',[id]); if(!r) return null; return { id:r.id, name:r.name, description:r.description, icon:r.icon, trigger:{ type:r.triggerType, time:r.triggerTime, intervalMinutes:r.triggerInterval, event:r.triggerEvent, watchId:r.triggerWatchId }, actions: JSON.parse(r.actions), enabled:!!r.enabled, lastRun:r.lastRun, nextRun:r.nextRun, runCount:r.runCount, createdAt:r.createdAt }; }catch{return null;}
+  try{ const r=await d.getFirstAsync<any>('SELECT * FROM routines WHERE id=?',[id]); if(!r) return null; return { id:r.id, name:r.name, description:r.description, icon:r.icon, trigger:{ type:r.triggerType, time:r.triggerTime, intervalMinutes:r.triggerInterval, event:r.triggerEvent, watchId:r.triggerWatchId }, actions: JSON.parse(r.actions), enabled:!!r.enabled, lastRun:r.lastRun, nextRun:r.nextRun, runCount:r.runCount, createdAt:r.createdAt, lastStatus:r.lastStatus || 'never', lastError:r.lastError || null }; }catch{return null;}
 }
 export async function deleteRoutine(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM routines WHERE id=?',[id]); }catch{} }
-export async function updateRoutineAfterRun(id:string){
-  const d=await getDB(); if(!d) return;
+export async function updateRoutineAfterRun(id:string, outcome:{status:'completed'|'partial'|'failed'; error?:string|null}={status:'completed'}, strict=false):Promise<void>{
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return; }
   try{
-    const r=await getRoutine(id); if(!r) return;
-    const next = r.trigger.type==='interval' ? Date.now() + (r.trigger.intervalMinutes||60)*60*1000 : r.trigger.type==='time' ? getNextOccurrence(r.trigger.time||'20:00') : null;
-    await d.runAsync('UPDATE routines SET lastRun=?, nextRun=?, runCount=? WHERE id=?',[Date.now(), next, r.runCount+1, id]);
-  }catch{}
+    const r=await getRoutine(id); if(!r) { if(strict) throw new Error('Rutin bulunamadı'); return; }
+    const now=Date.now();
+    const next = r.trigger.type==='interval' ? now + (r.trigger.intervalMinutes||60)*60*1000 : r.trigger.type==='time' ? getNextOccurrence(r.trigger.time||'20:00') : null;
+    const completedCount = outcome.status === 'completed' ? r.runCount + 1 : r.runCount;
+    await d.runAsync('UPDATE routines SET lastRun=?, nextRun=?, runCount=?, lastStatus=?, lastError=? WHERE id=?',[now, next, completedCount, outcome.status, outcome.error?.slice(0,500) ?? null, id]);
+  }catch(error){ if(strict) throw error; }
 }
 function getNextOccurrence(timeStr:string):number{
   const [hh,mm]=timeStr.split(':').map(Number);
@@ -335,9 +376,9 @@ export async function ensureDefaultRoutines(){
 }
 
 // --- Observation Logs ---
-export async function saveObservationLog(log:ObservationLog){
-  const d=await getDB(); if(!d) return;
-  try{ await d.runAsync('INSERT INTO observation_logs (id, watchId, watchQuery, oldValue, newValue, changed, summary, timestamp) VALUES (?,?,?,?,?,?,?,?)',[log.id, log.watchId, log.watchQuery, log.oldValue, log.newValue, log.changed?1:0, log.summary, log.timestamp]); }catch{}
+export async function saveObservationLog(log:ObservationLog, strict=false){
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return; }
+  try{ await d.runAsync('INSERT INTO observation_logs (id, watchId, watchQuery, oldValue, newValue, changed, summary, timestamp) VALUES (?,?,?,?,?,?,?,?)',[log.id, log.watchId, log.watchQuery, log.oldValue, log.newValue, log.changed?1:0, log.summary, log.timestamp]); }catch(error){ if(strict) throw error; }
 }
 export async function getObservationLogs(limit=50, watchId?:string, strict=false):Promise<ObservationLog[]>{
   const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }

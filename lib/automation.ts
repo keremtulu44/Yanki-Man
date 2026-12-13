@@ -89,6 +89,13 @@ async function executeActions(routine:Routine):Promise<string[]>{
  */
 let evaluating=false;
 
+function routineOutcome(logs:string[]):{status:'completed'|'partial'|'failed';error?:string}{
+  const errors=logs.filter((line)=>line.startsWith('error '));
+  if(!logs.length) return {status:'failed',error:'Rutin eylem içermiyor.'};
+  if(!errors.length) return {status:'completed'};
+  return {status:errors.length===logs.length?'failed':'partial',error:errors.join('; ').slice(0,500)};
+}
+
 export async function evaluateRoutines():Promise<Routine[]>{
   if(evaluating) return [];
   evaluating=true;
@@ -100,9 +107,13 @@ export async function evaluateRoutines():Promise<Routine[]>{
     if(shouldRunRoutine(r, now)){
       triggered.push(r);
       try{
-        await executeActions(r);
-        await updateRoutineAfterRun(r.id);
-      }catch(e){ console.warn('routine exec',r.name,e); }
+        const logs=await executeActions(r);
+        await updateRoutineAfterRun(r.id,routineOutcome(logs),true);
+      }catch(e:any){
+        const message=String(e?.message||e).slice(0,500);
+        await updateRoutineAfterRun(r.id,{status:'failed',error:message},true);
+        console.warn('routine exec',r.name,e);
+      }
     }
   }
   return triggered;
@@ -113,7 +124,7 @@ export async function runRoutineNow(id:string):Promise<string[]>{
   const r=await getRoutine(id);
   if(!r) throw new Error('Rutin yok');
   const logs=await executeActions(r);
-  await updateRoutineAfterRun(id);
+  await updateRoutineAfterRun(id,routineOutcome(logs),true);
   return logs;
 }
 
@@ -122,12 +133,12 @@ export async function handleWatchEvent(watchId:string, watchQuery:string, summar
   const routines=await getRoutines(true);
   for(const r of routines){
     if(r.trigger.type==='watch' && r.trigger.watchId===watchId){
-      await executeActions(r);
-      await updateRoutineAfterRun(r.id);
+      const logs=await executeActions(r);
+      await updateRoutineAfterRun(r.id,routineOutcome(logs),true);
     }
     if(r.trigger.type==='event' && r.trigger.event?.includes(watchQuery)){
-      await executeActions(r);
-      await updateRoutineAfterRun(r.id);
+      const logs=await executeActions(r);
+      await updateRoutineAfterRun(r.id,routineOutcome(logs),true);
     }
   }
 }
@@ -139,24 +150,4 @@ export function startRoutinePolling(intervalMs=60*1000){
 }
 export function stopRoutinePolling(){ if(routineTimer){ clearInterval(routineTimer); routineTimer=null; } }
 
-// Doğal dil → Routine
-export function parseRoutineCommand(input:string): Partial<Routine>|null{
-  const lower=input.toLowerCase();
-  if(!lower.includes('rutin') && !lower.includes('otomasyon') && !lower.includes('her ') && !lower.includes('zamanla')) return null;
-  // "her akşam 20:00'da özetle" → time trigger
-  const timeMatch=input.match(/(\d{1,2}):(\d{2})/);
-  let trigger:Routine['trigger']={type:'time', time:'20:00'};
-  if(timeMatch) trigger={type:'time', time:`${timeMatch[1].padStart(2,'0')}:${timeMatch[2]}`};
-  else if(lower.includes('her saat')||lower.includes('saatlik')) trigger={type:'interval', intervalMinutes:60};
-  else if(lower.includes('30 dakika')) trigger={type:'interval', intervalMinutes:30};
-
-  const name=input.replace(/rutin|oluştur|ekle|her|gün|akşam|sabah|saat|dakika/gi,'').trim().slice(0,40) || 'Yeni Rutin';
-  return {
-    name: name || 'Özel Rutin',
-    description: input.slice(0,100),
-    icon:'sparkles',
-    trigger,
-    actions:[{type:'notify', content: input.slice(0,80)}],
-    enabled:true,
-  };
-}
+export { parseRoutineCommand } from './routine-command';

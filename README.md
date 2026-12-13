@@ -89,6 +89,10 @@ ses/metin → yerel router → ilgili hafıza ve kişisel bağlam → API çağr
 
 Ayrıntılı hesap, niyet tablosu ve kota gerçeği: [`docs/MIMARI.md`](docs/MIMARI.md)
 
+Gerçek AI/veri yetenekleri, sınırlamalar ve aşamalı ürün planı: [`docs/URUN-YETENEK-HARITASI-VE-PLAN.md`](docs/URUN-YETENEK-HARITASI-VE-PLAN.md)
+
+AI ürün kararlarından dosya bazlı uygulama fazlarına: [`docs/AI-ENTEGRASYON-UYGULAMA-PLANI.md`](docs/AI-ENTEGRASYON-UYGULAMA-PLANI.md)
+
 | Niyet | Model | Çıktı | Gecikme |
 |---|---|---|---|
 | selam / kısa soru | `fast` | 220 token | ~1 sn |

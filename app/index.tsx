@@ -50,6 +50,7 @@ import {
   SummaryRecord,
   WatchItem,
   WatchSource,
+  WatchThreshold,
 } from '../lib/types';
 import {
   chatWithYanki,
@@ -121,6 +122,9 @@ import {
   syncNativeReminderQueue,
 } from '../lib/reminders';
 import { buildSmartContext, extractAndSaveMemory, maybeSummarize } from '../lib/memory';
+import { splitReminderRequest } from '../lib/reminder-time';
+import { rotateVoiceGreeting } from '../lib/voice-greeting';
+import { runVoiceGreetingTurn } from '../lib/voice-greeting-turn';
 import {
   isTelegramConfigured,
   sendTelegramMessage,
@@ -157,13 +161,20 @@ import {
   stopRoutinePolling,
 } from '../lib/automation';
 import { Prefs, loadPrefs, savePrefs } from '../lib/settings';
+import { parseWatchIntervalReply, parseWatchThreshold, WatchThresholdInput } from '../lib/watch-command';
 import { getTodayUsage, subscribeUsage, UsageSummary } from '../lib/metrics';
 import { setHapticsEnabled, success as hapticSuccess, tap as hapticTap, press as hapticPress } from '../lib/haptics';
 import { toSpeech, uid } from '../lib/text';
 import { createQueuedSend, dispatchQueuedSend, queuedSendTexts, QueuedSend, SendHandler, SendOrigin } from '../lib/send-queue';
-import type { ResearchContextSnapshot } from '../lib/assistant-context';
+import { researchContextMessage, type ResearchContextSnapshot } from '../lib/assistant-context';
 
 type Screen = 'chat' | 'records' | 'observer' | 'reminders' | 'research' | 'extras';
+type PendingWatchSetup = {
+  query: string;
+  intervalMinutes?: number;
+  threshold?: WatchThresholdInput;
+  awaiting: 'interval' | 'threshold';
+};
 
 const MODEL_LABEL: Record<string, string> = {
   auto: 'Otomatik',
@@ -190,6 +201,7 @@ function parseSuggestionReply(text: string): 'accept' | 'reject' | 'later' | nul
 export default function Home() {
   const toast = useToast();
   const [prefs, setPrefs] = useState<Prefs | null>(null);
+  const updatePrefsRef = useRef<((patch: Partial<Prefs>) => Promise<Prefs>) | null>(null);
   const [online, setOnline] = useState<boolean>(() => isApiReady());
 
   const [messages, setMessages] = useState<Message[]>([]);
@@ -209,6 +221,7 @@ export default function Home() {
   const [researchJobs, setResearchJobs] = useState<ResearchJob[]>([]);
   const [researchInput, setResearchInput] = useState('');
   const [watchlist, setWatchlist] = useState<WatchItem[]>([]);
+  const pendingWatchSetupRef = useRef<PendingWatchSetup | null>(null);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [logs, setLogs] = useState<ObservationLog[]>([]);
   const [alerts, setAlerts] = useState<ObservationLog[]>([]);
@@ -293,6 +306,7 @@ export default function Home() {
   const [stoppedJobNote, setStoppedJobNote] = useState<string | null>(null);
   const lastRouteModelRef = useRef<string | undefined>(undefined);
   const speechTokenRef = useRef(0);
+  const voiceGreetingTriggerRef = useRef(0);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -571,7 +585,7 @@ export default function Home() {
           setMode('idle');
           modeRef.current = 'idle';
         }
-        return;
+        return false;
       }
       const clean = toSpeech(text);
       if (!clean.trim()) {
@@ -580,7 +594,7 @@ export default function Home() {
           setMode('idle');
           modeRef.current = 'idle';
         }
-        return;
+        return false;
       }
 
       const token = ++speechTokenRef.current;
@@ -614,11 +628,10 @@ export default function Home() {
       if (voiceSession) {
         // Durdurma/ hata/ TTS kapalıysa helper oturumu kapatır; yalnız başarıda
         // replyFinished() çağırıp ayarlı takip penceresini başlatır.
-        await completeVoiceReply(voiceSession, speakText);
-      } else {
-        // Metin sohbeti ve elle tekrar okutma hiçbir zaman mikrofonu açmaz.
-        await speakText();
+        return await completeVoiceReply(voiceSession, speakText);
       }
+      // Metin sohbeti ve elle tekrar okutma hiçbir zaman mikrofonu açmaz.
+      return await speakText();
     },
     [prefs?.tts, prefs?.rate, prefs?.pitch, prefs?.voiceId, prefs?.naturalVoice, toast]
   );
@@ -808,17 +821,65 @@ export default function Home() {
           return;
         }
 
+        const pendingWatch = pendingWatchSetupRef.current;
+        if (pendingWatch) {
+          setInput('');
+          if (/^(iptal|vazgeç|vazgec|hayır|hayir)$/iu.test(text.trim())) {
+            pendingWatchSetupRef.current = null;
+            const message = 'Takip kurulumu iptal edildi; hiçbir takip eklemedim.';
+            pushMessage({ id: uid('w-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Gözlemci' });
+            speakForTurn(message).catch(() => {});
+            return;
+          }
+          if (pendingWatch.awaiting === 'interval') {
+            const minutes = parseWatchIntervalReply(text);
+            if (minutes === undefined) {
+              const message = `Aralığı dakika olarak belirtir misin? En az ${MIN_OBSERVER_MINUTES} dakika (ör. 30 dakika).`;
+              pushMessage({ id: uid('w-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Gözlemci · bilgi gerekli' });
+              speakForTurn(message).catch(() => {});
+              return;
+            }
+            if (minutes < MIN_OBSERVER_MINUTES) {
+              const message = `En kısa kontrol aralığı ${MIN_OBSERVER_MINUTES} dakika. Daha uzun bir aralık belirtir misin?`;
+              pushMessage({ id: uid('w-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Gözlemci · aralık sınırı' });
+              speakForTurn(message).catch(() => {});
+              return;
+            }
+            pendingWatch.intervalMinutes = minutes;
+            pendingWatch.awaiting = 'threshold';
+            const message = `Hangi değişimde haber vereyim? Bir yüzde veya sıcaklık eşiği belirt (ör. %2 ya da 1 °C).`;
+            pushMessage({ id: uid('w-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Gözlemci · eşik gerekli' });
+            speakForTurn(message).catch(() => {});
+            return;
+          }
+          const threshold = parseWatchThreshold(text);
+          if (!threshold) {
+            const message = 'Eşiği birimle belirtir misin? Örneğin %2 veya 1 °C.';
+            pushMessage({ id: uid('w-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Gözlemci · eşik gerekli' });
+            speakForTurn(message).catch(() => {});
+            return;
+          }
+          pendingWatch.threshold = threshold;
+          pendingWatchSetupRef.current = pendingWatch;
+          await createWatchFromText(`${pendingWatch.intervalMinutes} dakika ${threshold.value}${threshold.unit} ${pendingWatch.query} takip et`);
+          return;
+        }
+
         if (parseWatchCommand(text)) {
           const ok = await createWatchFromText(text);
           if (ok) setInput('');
           return;
         }
 
-        if (isReminderIntent(text)) {
+        const reminderParts = splitReminderRequest(text);
+        const reminderText = reminderParts?.reminder ?? text;
+        if (isReminderIntent(reminderText)) {
           busyRef.current = true;
+          let createdReminder = false;
           try {
-            const r = await createReminderFromNaturalLanguage(text);
+            const r = await createReminderFromNaturalLanguage(reminderText);
             if (r) {
+              createdReminder = true;
               setInput('');
               await loadReminders();
               hapticSuccess();
@@ -844,10 +905,20 @@ export default function Home() {
               pushMessage(msg);
               if (telegramOk) sendTelegramMessage(`⏰ ${r.text}`).catch(() => {});
               speakForTurn(confirmation).catch(() => {});
-              return;
             }
           } finally {
             releaseBusy();
+          }
+          if (createdReminder) {
+            // Route a compound request's independent question through normal chat
+            // only after the local reminder path has released its busy lock.
+            if (reminderParts) {
+              setTimeout(() => {
+                const handler = sendRef.current;
+                if (handler) void handler(reminderParts.followUp, false, 'typed', researchContext);
+              }, 0);
+            }
+            return;
           }
         }
 
@@ -986,11 +1057,12 @@ export default function Home() {
               const actionHistory = looksLikeAction(text)
                 ? (await getChatHistory(4)).map((m) => ({ role: m.role, content: m.content }))
                 : [];
-              const turn = await runAssistantTurnLive(d, ctx, { text, history: actionHistory });
+              const actionMessageId = uid('u-');
+              const turn = await runAssistantTurnLive(d, ctx, { text, history: actionHistory, requestId: actionMessageId });
               if (turn.used) {
                 setInput('');
                 pushMessage({
-                  id: uid('u-'),
+                  id: actionMessageId,
                   role: 'user',
                   content: text,
                   timestamp: Date.now(),
@@ -1145,6 +1217,7 @@ export default function Home() {
             routeLabel: `${res.contextLabels.length ? `Yerel: ${res.contextLabels.join(' · ')}` : res.route.label}${res.actualModel !== res.route.model ? ` · İstek modeli: ${res.actualModel}` : ''}`,
             expandable: res.route.offerDetail,
             sourceQuestion: text,
+            researchContext: res.researchContext,
             streaming: false,
           };
           setMessages((prev) => prev.map((m) => (m.id === assistantId ? final : m)));
@@ -1162,7 +1235,10 @@ export default function Home() {
             })
             .catch(() => {});
           if (telegramOk) sendTelegramMessage(`${text}\n\n→ ${res.text.slice(0, 900)}`).catch(() => {});
-          await speakForTurn(res.text, !chatSuggestion).catch(() => {});
+          const spokenAnswer = res.researchContext
+            ? res.text.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim().slice(0, 700)
+            : res.text;
+          await speakForTurn(spokenAnswer, !chatSuggestion).catch(() => {});
 
           /* ÖNERİ: yanıttan SONRA, kısa ve tek. Kullanıcı yanıt verirse
            * (kabul / gerek yok / sonra) `handleSuggestionReply` işler. */
@@ -1441,14 +1517,18 @@ export default function Home() {
         { id, role: 'assistant', content: '', timestamp: Date.now(), streaming: true, model: 'fleet', routeLabel: 'Detay' },
       ]);
       try {
-        const history = await getChatHistory(200);
-        const context = await buildSmartContext(m.sourceQuestion, history, { keepRecent: 6 });
+        const context = m.researchContext
+          ? []
+          : await buildSmartContext(m.sourceQuestion, await getChatHistory(200), { keepRecent: 6 });
         let detailModel = 'fleet';
         const text = await chatWithYanki(
           [
-            { role: 'system', content: 'Detay isteği: tekrar etme, doğrudan açıkla. Türkçe, madde madde, somut örnekle.' },
+            { role: 'system', content: 'Detay isteği: tekrar etme, doğrudan açıkla. Türkçe, madde madde, somut örnekle. Yeni web araması yapma; yalnız verilen araştırma bağlamını kullan ve belirsizliği açıkla.' },
             ...context,
-            { role: 'user', content: detailInstruction(m.sourceQuestion, m.content) },
+            ...(m.researchContext ? [{ role: 'system' as const, content: researchContextMessage(m.researchContext) }] : []),
+            { role: 'user', content: m.researchContext
+              ? 'Kullanıcı önceki kısa araştırma yanıtını detaylandırmanı istiyor. Yukarıdaki seçili araştırma bağlamına dayan; yeni web araması başlatma. Soruyu 5-8 kısa maddeyle genişlet, kaynaklar bağımsız doğrulanmadığı için kesinlik iddiasında bulunma.'
+              : detailInstruction(m.sourceQuestion, m.content) },
           ],
           {
             model: 'fleet',
@@ -1467,6 +1547,7 @@ export default function Home() {
           model: detailModel,
           routeLabel: detailModel === 'fleet' ? 'Detay' : `Detay · İstek modeli: ${detailModel}`,
           detailOf: m.id,
+          researchContext: m.researchContext,
           streaming: false,
         };
         setMessages((prev) => prev.map((x) => (x.id === id ? final : x)));
@@ -1605,6 +1686,7 @@ export default function Home() {
    */
   const micPress = useCallback(async () => {
     if (modeRef.current === 'listening') {
+      voiceGreetingTriggerRef.current += 1;
       // The user is explicitly submitting the partial transcript. Abort the
       // native recognizer so a later final event cannot submit it a second time.
       await cancelListening();
@@ -1621,6 +1703,7 @@ export default function Home() {
       return;
     }
     if (modeRef.current === 'speaking') {
+      voiceGreetingTriggerRef.current += 1;
       speechTokenRef.current += 1;
       const session = voiceSessionRef.current;
       if (session && session.getState().phase !== 'ended') session.cancel();
@@ -1630,11 +1713,14 @@ export default function Home() {
       return;
     }
     if (modeRef.current === 'thinking') return;
+    const triggerGeneration = ++voiceGreetingTriggerRef.current;
+    const isCurrentTrigger = () => voiceGreetingTriggerRef.current === triggerGeneration;
     if (!online) {
       toast('Sesli soru için bağlantı gerekli. Yazabilirsin.', 'error');
       return;
     }
     const ok = await isSpeechAvailable();
+    if (!isCurrentTrigger()) return;
     if (!ok) {
       toast('Konuşma tanıma servisi bulunamadı. Speech Recognition & Synthesis uygulamasını etkinleştir veya güncelle; klavyeden de yazabilirsin.', 'error');
       return;
@@ -1645,8 +1731,39 @@ export default function Home() {
     try {
       await stopSpeaking();
     } catch {}
-    await listenOnce('first');
-  }, [online, send, toast, listenOnce]);
+    if (!isCurrentTrigger()) return;
+
+    // A new headset/button turn speaks the local greeting completely before
+    // opening the recognizer. A stale trigger or failed/cancelled TTS fails closed.
+    let greetingText = '';
+    if (prefs?.tts && prefs.voiceGreetingEnabled && prefs.voiceGreetingPool.length > 0) {
+      const greeting = rotateVoiceGreeting({
+        greetings: prefs.voiceGreetingPool,
+        vocatives: prefs.voiceVocatives,
+        count: prefs.voiceGreetingCount,
+        lastGreeting: prefs.voiceGreetingLast,
+        lastVocative: prefs.voiceGreetingLastVocative,
+      });
+      greetingText = greeting.text;
+      await updatePrefsRef.current?.({
+        voiceGreetingCount: greeting.count,
+        voiceGreetingLast: greeting.lastGreeting,
+        voiceGreetingLastVocative: greeting.lastVocative,
+      }).catch(() => {});
+      if (!isCurrentTrigger()) return;
+    }
+    const started = await runVoiceGreetingTurn({
+      greeting: greetingText,
+      isCurrent: isCurrentTrigger,
+      speak: async (text) => {
+        setMode('speaking');
+        modeRef.current = 'speaking';
+        return speakReply(text);
+      },
+      listen: () => listenOnce('first'),
+    });
+    if (!started) return;
+  }, [online, send, toast, listenOnce, prefs?.tts, prefs?.voiceGreetingEnabled, prefs?.voiceGreetingPool, prefs?.voiceVocatives, prefs?.voiceGreetingCount, prefs?.voiceGreetingLast, prefs?.voiceGreetingLastVocative, speakReply]);
 
   /**
    * KULAKLIK ÜÇLÜ BAŞIŞ köprüsü — `yankiMediaKey` olayı her zaman güncel
@@ -1825,29 +1942,53 @@ export default function Home() {
   const createWatchFromText = useCallback(
     async (text: string): Promise<boolean> => {
       const parsed = parseWatchCommand(text);
-      const query = (parsed?.query || text).trim();
-      if (!query || query.length < 2) return false;
-      const minutes = Math.max(MIN_OBSERVER_MINUTES, parsed?.intervalMinutes || 60);
-      if (parsed?.source && parsed.source !== 'web') {
+      if (!parsed) return false;
+      const query = parsed.query.trim();
+      if (query.length < 2) {
+        toast('Neyi takip edeceğimi açıkça yazar mısın?', 'error');
+        return false;
+      }
+      if (parsed.source !== 'web') {
         toast('Yalnızca web takibi destekleniyor; bu kaynak henüz kullanılamıyor.', 'error');
         return false;
       }
+      const pending: PendingWatchSetup = { query, intervalMinutes: parsed.intervalMinutes, threshold: parsed.threshold, awaiting: 'interval' };
+      if (pending.intervalMinutes === undefined) {
+        pendingWatchSetupRef.current = pending;
+        pushMessage({ id: uid('w-'), role: 'assistant', content: `“${query}” için kontrol aralığı kaç dakika olsun? En az ${MIN_OBSERVER_MINUTES} dakika.`, timestamp: Date.now(), routeLabel: 'Gözlemci · bilgi gerekli' });
+        setInput('');
+        return true;
+      }
+      if (pending.intervalMinutes < MIN_OBSERVER_MINUTES) {
+        pending.intervalMinutes = undefined;
+        pendingWatchSetupRef.current = pending;
+        pushMessage({ id: uid('w-'), role: 'assistant', content: `Gözlemci en az ${MIN_OBSERVER_MINUTES} dakikada bir kontrol edebilir. Uygun aralığı dakika olarak yazar mısın?`, timestamp: Date.now(), routeLabel: 'Gözlemci · aralık sınırı' });
+        setInput('');
+        return true;
+      }
+      if (!pending.threshold) {
+        pending.awaiting = 'threshold';
+        pendingWatchSetupRef.current = pending;
+        pushMessage({ id: uid('w-'), role: 'assistant', content: `Hangi değişimde haber vereyim? Bir yüzde veya sıcaklık eşiği belirt (ör. %2 ya da 1 °C).`, timestamp: Date.now(), routeLabel: 'Gözlemci · eşik gerekli' });
+        setInput('');
+        return true;
+      }
       try {
-        const item = await createWatchItem(query, (parsed?.source as WatchSource) || 'web', minutes);
+        const threshold: WatchThreshold = { ...pending.threshold, baselineValue: null, baselineUnit: null, lastNotifiedValue: null };
+        const item = await createWatchItem(query, parsed.source, pending.intervalMinutes, threshold);
+        pendingWatchSetupRef.current = null;
         await loadObserver();
         hapticSuccess();
         pushMessage({
-          id: uid('w-'),
-          role: 'assistant',
-          content: `👁️ Takibe aldım: **${item.query}**\n${minutes} dakikada bir kontrol edeceğim. Anlamlı bir değişim olursa müziği kesip haber veririm.`,
-          timestamp: Date.now(),
-          routeLabel: 'Yerel · gözlemci',
+          id: uid('w-'), role: 'assistant',
+          content: `👁️ Takibe aldım: **${item.query}**\n${pending.intervalMinutes} dakikada bir kontrol edeceğim; ${threshold.value}${threshold.unit} artış veya düşüş eşiğinde haber vereceğim. İlk geçerli ölçüm başlangıç değeri olacak.`,
+          timestamp: Date.now(), routeLabel: 'Yerel · gözlemci',
         });
         setScreen('observer');
         setInput('');
         return true;
       } catch (e: any) {
-        toast('Takip eklenemedi', 'error');
+        toast(e?.message || 'Takip eklenemedi', 'error');
         return false;
       }
     },
@@ -2056,9 +2197,13 @@ export default function Home() {
       setPrefs(next);
       if (patch.haptics !== undefined) setHapticsEnabled(patch.haptics);
       if (patch.model) lastRouteModelRef.current = undefined;
+      return next;
     },
     []
   );
+  useEffect(() => {
+    updatePrefsRef.current = updatePrefs;
+  }, [updatePrefs]);
 
   const openExtras = useCallback((section: ExtrasSection) => {
     setExtrasSection(section);
@@ -2251,7 +2396,7 @@ export default function Home() {
             onDelete={(id) => deleteResearchJob(id)}
             onAskYanki={(job) => {
               if (job.status !== 'done' || !job.result) return;
-              const context: ResearchContextSnapshot = { kind: 'research', query: job.query, result: job.result };
+              const context: ResearchContextSnapshot = { kind: 'research', query: job.query, result: job.result, sources: job.sources, timestamp: job.createdAt };
               setScreen('chat');
               void send(`Bu araştırma sonucunu açıkla: ${job.query}`, false, 'typed', context);
             }}

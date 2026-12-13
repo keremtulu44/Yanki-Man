@@ -448,6 +448,7 @@ export async function softDeleteRecord(
     const row = await t.one('SELECT * FROM records WHERE id = ?', [id]);
     if (!row) return { ok: false, reason: 'not_found' };
     const rec = toRecord(row);
+    if (rec.deletedAt != null) return { ok: false, reason: 'already_deleted' };
     if (expectedVersion != null && rec.version !== expectedVersion) {
       return { ok: false, reason: 'conflict' };
     }
@@ -464,4 +465,34 @@ export async function softDeleteRecord(
     return upd.changes === 1 ? { ok: true } : { ok: false, reason: 'conflict' };
   });
   return res;
+}
+
+/** Soft-deleted record restore. This is a new version and preserves the deleted snapshot. */
+export async function restoreDeletedRecord(
+  d: SqlDriver,
+  id: string,
+  expectedVersion: number,
+  source = 'manual',
+  now = Date.now()
+): Promise<{ ok: boolean; reason?: 'not_found' | 'not_deleted' | 'conflict'; record?: YankiRecord }> {
+  return d.tx(async (t) => {
+    const row = await t.one('SELECT * FROM records WHERE id = ?', [id]);
+    if (!row) return { ok: false, reason: 'not_found' as const };
+    const rec = toRecord(row);
+    if (rec.deletedAt == null) return { ok: false, reason: 'not_deleted' as const };
+    if (rec.version !== expectedVersion) return { ok: false, reason: 'conflict' as const };
+    await t.run(
+      `INSERT OR REPLACE INTO record_versions (recordId, version, snapshot, at, source)
+       VALUES (?,?,?,?,?)`,
+      [rec.id, rec.version, JSON.stringify(rec), now, `${source}:undelete`]
+    );
+    const result = await t.run(
+      `UPDATE records SET deletedAt = NULL, version = version + 1, updatedAt = ?
+       WHERE id = ? AND version = ? AND deletedAt IS NOT NULL`,
+      [now, rec.id, rec.version]
+    );
+    if (result.changes !== 1) return { ok: false, reason: 'conflict' as const };
+    const updated = await t.one('SELECT * FROM records WHERE id = ?', [id]);
+    return { ok: true, record: toRecord(updated) };
+  });
 }

@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../../lib/theme';
 import { Sheet } from '../ui/Sheet';
 import { Card, Pill, SectionTitle, Segmented, Toggle } from '../ui/kit';
 import { Prefs } from '../../lib/settings';
-import { getTurkishVoices, speakSample, stopSpeaking, VoiceOption } from '../../lib/tts';
+import { getTurkishVoices, speak, speakSample, stopSpeaking, VoiceOption } from '../../lib/tts';
 import { tap as hapticTap } from '../../lib/haptics';
 import { openTtsInstallScreen } from '../../lib/permissions';
 import { ensureMicPermission } from '../../lib/speech';
@@ -32,6 +32,48 @@ export function VoiceSheet({
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [greetingDraft, setGreetingDraft] = useState('');
+  const [vocativeDraft, setVocativeDraft] = useState('');
+
+  useEffect(() => {
+    if (!visible) return;
+    setGreetingDraft(prefs.voiceGreetingPool.join('\n'));
+    setVocativeDraft(prefs.voiceVocatives.join(', '));
+  }, [visible, prefs.voiceGreetingPool, prefs.voiceVocatives]);
+
+  const commitGreetingPool = useCallback(() => {
+    const pool = greetingDraft.split(/\r?\n/).map((item) => item.trim().slice(0, 160)).filter(Boolean).slice(0, 12);
+    onChangePrefs({ voiceGreetingPool: pool });
+  }, [greetingDraft, onChangePrefs]);
+
+  const commitVocatives = useCallback(() => {
+    const vocatives = vocativeDraft.split(',').map((item) => item.trim().slice(0, 32)).filter(Boolean).slice(0, 8);
+    onChangePrefs({ voiceVocatives: vocatives });
+  }, [vocativeDraft, onChangePrefs]);
+
+  const previewGreeting = useCallback(async () => {
+    const firstGreeting = greetingDraft.split(/\r?\n/).map((item) => item.trim()).find(Boolean)
+      ?? prefs.voiceGreetingPool[0];
+    if (!firstGreeting) return;
+    const firstVocative = vocativeDraft.split(',').map((item) => item.trim()).find(Boolean);
+    const text = firstVocative ? `${firstVocative}, ${firstGreeting}` : firstGreeting;
+    hapticTap();
+    setPreviewing('greeting');
+    setPreviewError(null);
+    try {
+      let failureReason = '';
+      const played = await speak(text, {
+        language: 'tr-TR',
+        rate: prefs.rate,
+        pitch: prefs.pitch,
+        preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId,
+        onError: (message) => { failureReason = message; },
+      });
+      if (!played) setPreviewError(failureReason || 'Karşılama örneği okunamadı. Türkçe TTS motorunu kontrol et.');
+    } finally {
+      setPreviewing(null);
+    }
+  }, [greetingDraft, vocativeDraft, prefs.voiceGreetingPool, prefs.rate, prefs.pitch, prefs.naturalVoice, prefs.voiceId]);
 
   const load = useCallback(async () => {
     setVoices(null);
@@ -131,6 +173,52 @@ export function VoiceSheet({
           Hız ve perde, seçili cihaz motorunun desteklediği ölçüde uygulanır.
         </Text>
         {previewError ? <Text style={styles.errorHint}>{previewError}</Text> : null}
+      </Card>
+
+      <Card style={{ gap: 10 }}>
+        <SectionTitle title="Tetikleme karşılaması" icon="chatbubble-ellipses-outline" />
+        <Toggle
+          value={prefs.voiceGreetingEnabled}
+          onChange={(value) => onChangePrefs({ voiceGreetingEnabled: value })}
+          label="Mikrofon açılmadan önce kısa karşıla"
+          hint="Karşılama tamamlanınca tanıma başlar. TTS kapalıysa doğrudan dinleme açılır."
+        />
+        <Text style={styles.hint}>Her satıra bir cümle yaz. Son kullanılan cümle art arda tekrarlanmaz.</Text>
+        <TextInput
+          value={greetingDraft}
+          onChangeText={setGreetingDraft}
+          onBlur={commitGreetingPool}
+          editable={prefs.voiceGreetingEnabled}
+          multiline
+          textAlignVertical="top"
+          placeholder="Buradayım, seni dinliyorum."
+          placeholderTextColor={theme.colors.textDim}
+          style={styles.textArea}
+          accessibilityLabel="Sesli karşılama cümleleri"
+        />
+        <Text style={styles.hint}>Hitaplar (virgülle ayır). Yaklaşık her dört tetiklemede biri eklenir.</Text>
+        <TextInput
+          value={vocativeDraft}
+          onChangeText={setVocativeDraft}
+          onBlur={commitVocatives}
+          editable={prefs.voiceGreetingEnabled}
+          placeholder="Dostum"
+          placeholderTextColor={theme.colors.textDim}
+          style={styles.textInput}
+          accessibilityLabel="Sesli karşılamada kullanılacak hitaplar"
+        />
+        <Pressable
+          onPress={() => void previewGreeting()}
+          disabled={!prefs.voiceGreetingEnabled || !prefs.tts || previewing === 'greeting'}
+          style={[styles.previewGreeting, (!prefs.voiceGreetingEnabled || !prefs.tts) && styles.previewDisabled]}
+          accessibilityRole="button"
+          accessibilityLabel="Karşılama örneğini dinle"
+        >
+          {previewing === 'greeting'
+            ? <ActivityIndicator size="small" color={theme.colors.primary} />
+            : <Ionicons name="play" size={14} color={theme.colors.primary} />}
+          <Text style={styles.moreText}>Karşılamayı dene</Text>
+        </Pressable>
       </Card>
 
       <Card style={{ gap: 8 }}>
@@ -272,6 +360,40 @@ function Row({
 
 const styles = StyleSheet.create({
   hint: { ...theme.type.caption, fontSize: 10.5, color: theme.colors.textDim, lineHeight: 15 },
+  textArea: {
+    minHeight: 86,
+    borderRadius: theme.radii.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+    color: theme.colors.text,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  textInput: {
+    minHeight: 42,
+    borderRadius: theme.radii.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+    color: theme.colors.text,
+    paddingHorizontal: 10,
+    fontSize: 13,
+  },
+  previewGreeting: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    borderRadius: theme.radii.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+  },
+  previewDisabled: { opacity: 0.45 },
   errorHint: { ...theme.type.caption, fontSize: 10.5, color: theme.colors.error, lineHeight: 15 },
   footnote: {
     ...theme.type.caption,

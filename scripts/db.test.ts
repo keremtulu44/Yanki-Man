@@ -72,7 +72,25 @@ async function main() {
     for (const t of ['records', 'record_versions', 'jobs', 'job_items', 'kv', 'chats', 'reminders', 'usage']) {
       ok(names.includes(t), `tablo var: ${t}`);
     }
+    const watchColumns = await d.all<{ name: string }>('PRAGMA table_info(watchlist)');
+    for (const column of ['thresholdValue', 'thresholdUnit', 'thresholdDirection', 'baselineValue', 'baselineUnit', 'lastNotifiedValue']) {
+      ok(watchColumns.some((item) => item.name === column), `watchlist kolonu var: ${column}`);
+    }
     d.close();
+
+    const legacy = createNodeDriver();
+    for (const migration of MIGRATIONS.filter((item) => item.version <= 3)) await legacy.exec(migration.sql);
+    await legacy.exec('PRAGMA user_version = 3');
+    await legacy.run("INSERT INTO watchlist (id, query, source, intervalMinutes, alertThreshold, createdAt) VALUES ('old-watch','dolar','web',60,'değişirse',1)");
+    await legacy.run("INSERT INTO routines (id, name, description, icon, triggerType, actions, createdAt) VALUES ('old-routine','Eski rutin','açıklama','timer','time','[]',1)");
+    await migrate(legacy);
+    const oldWatchColumns = await legacy.all<any>('SELECT * FROM watchlist WHERE id = ?', ['old-watch']);
+    eq(oldWatchColumns[0]?.thresholdValue, null, 'v3 watch eşiksiz/null güvenli varsayılanla korunur');
+    eq(oldWatchColumns[0]?.alertThreshold, 'değişirse', 'v3 metin eşiği korunur');
+    const oldRoutine = await legacy.one<any>('SELECT * FROM routines WHERE id = ?', ['old-routine']);
+    eq(oldRoutine?.lastStatus, 'never', 'v3 rutin geçmişsiz durumla korunur');
+    eq(oldRoutine?.lastError, null, 'v3 rutin hata alanı boş varsayılan');
+    legacy.close();
   }
 
   /* ------------------------------------------------- pendingMigrations --- */

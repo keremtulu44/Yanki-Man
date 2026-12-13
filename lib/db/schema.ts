@@ -6,6 +6,8 @@
  * v1 = mevcut tablolar (chats, reminders, memories, summaries, telegram_queue,
  *      watchlist, routines, observation_logs, usage)
  * v2 = kayıt (records) + sürüm geçmişi (record_versions) + iş (jobs, job_items) + kv
+ * v4 = watchlist sayısal eşik ve baseline alanları
+ * v5 = rutin son çalışma durumu/hata alanları
  *
  * `CREATE TABLE IF NOT EXISTS` YALNIZCA aynı sürümü tekrar uygularken
  * kullanılır (idempotent). Sürüm yükseltmesi ayrı adımdır — böylece yeni bir
@@ -16,7 +18,7 @@
  */
 
 /** Şema sürümü — yeni migrasyon eklerken artır. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
 
 /**
  * v1 — mevcut tablolar. Mevcut kurulumlarda `IF NOT EXISTS` sayesinde zararsız.
@@ -219,10 +221,26 @@ CREATE TABLE IF NOT EXISTS suggestion_events (
 CREATE INDEX IF NOT EXISTS idx_suggestion_events ON suggestion_events(suggestionId, at);
 `;
 
+const V4 = `
+ALTER TABLE watchlist ADD COLUMN thresholdValue REAL;
+ALTER TABLE watchlist ADD COLUMN thresholdUnit TEXT;
+ALTER TABLE watchlist ADD COLUMN thresholdDirection TEXT NOT NULL DEFAULT 'both';
+ALTER TABLE watchlist ADD COLUMN baselineValue REAL;
+ALTER TABLE watchlist ADD COLUMN baselineUnit TEXT;
+ALTER TABLE watchlist ADD COLUMN lastNotifiedValue REAL;
+`;
+
+const V5 = `
+ALTER TABLE routines ADD COLUMN lastStatus TEXT NOT NULL DEFAULT 'never';
+ALTER TABLE routines ADD COLUMN lastError TEXT;
+`;
+
 export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: V1 },
   { version: 2, sql: V2 },
   { version: 3, sql: V3 },
+  { version: 4, sql: V4 },
+  { version: 5, sql: V5 },
 ];
 
 /**

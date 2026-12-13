@@ -35,6 +35,8 @@ import {
   listVersions,
   updateRecord,
   restoreVersion,
+  softDeleteRecord,
+  restoreDeletedRecord,
   RecordChange,
 } from './records';
 import { addBacklogItem } from './backlog';
@@ -480,6 +482,7 @@ export const ACTIONS: Record<string, ActionDef> = {
       const patch: RecordPatch = {};
       if (p.title !== undefined) patch.title = p.title;
       if (p.body !== undefined) patch.body = p.body;
+      const previous = await getRecord(ctx.db, p.recordId);
       const res = await updateRecord(ctx.db, p.recordId, patch, p.expectedVersion, ctx.source, ctx.now);
       if (!res.ok) {
         return {
@@ -493,7 +496,7 @@ export const ACTIONS: Record<string, ActionDef> = {
         recordId: p.recordId,
         previousVersion: p.expectedVersion,
         newVersion: res.record?.version,
-        detail: describeChanges(diffRecord({ ...(res.record as YankiRecord) }, {})) ?? 'uygulandı',
+        detail: (previous ? describeChanges(diffRecord(previous, patch)) : null) ?? 'uygulandı',
       };
     },
     /** Doğrulama: kayıt gerçekten yeni sürümde ve patch uygulanmış mı? */
@@ -511,6 +514,80 @@ export const ACTIONS: Record<string, ActionDef> = {
         return { ok: false, detail: 'gövde uygulanmamış' };
       }
       return { ok: true, detail: `doğrulandı · v${rec.version}` };
+    },
+  },
+
+  'record.softDelete': {
+    id: 'record.softDelete',
+    version: 1,
+    title: 'Notu geri alınabilir biçimde sil',
+    policy: 'required',
+    sideEffect: 'write',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+      expectedVersion: { type: 'number', required: true },
+    },
+    async precheck(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec || rec.type !== 'note') return 'not bulunamadı';
+      if (rec.deletedAt != null) return 'not zaten silinmiş';
+      if (rec.version !== p.expectedVersion) return `not değişmiş (beklenen v${p.expectedVersion}, güncel v${rec.version})`;
+      return null;
+    },
+    async execute(p, ctx) {
+      const deleted = await softDeleteRecord(ctx.db, p.recordId, p.expectedVersion, ctx.now);
+      if (!deleted.ok) return { ok: false, reason: deleted.reason ?? 'silinemedi', recordId: p.recordId };
+      const rec = await getRecord(ctx.db, p.recordId);
+      return {
+        ok: !!rec?.deletedAt,
+        reason: rec?.deletedAt ? undefined : 'silme doğrulanamadı',
+        recordId: p.recordId,
+        previousVersion: p.expectedVersion,
+        newVersion: rec?.version,
+        detail: 'not geri alınabilir biçimde silindi',
+      };
+    },
+    async verify(p, ctx, out) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      return rec?.type === 'note' && rec.deletedAt != null && rec.version === p.expectedVersion + 1
+        ? { ok: true, detail: `silme doğrulandı · v${rec.version}` }
+        : { ok: false, detail: 'not silme durumu doğrulanamadı' };
+    },
+  },
+
+  'record.restoreDeleted': {
+    id: 'record.restoreDeleted',
+    version: 1,
+    title: 'Silinmiş notu geri getir',
+    policy: 'required',
+    sideEffect: 'write',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+      expectedVersion: { type: 'number', required: true },
+    },
+    async precheck(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec || rec.type !== 'note') return 'not bulunamadı';
+      if (rec.deletedAt == null) return 'not silinmiş değil';
+      if (rec.version !== p.expectedVersion) return `not değişmiş (beklenen v${p.expectedVersion}, güncel v${rec.version})`;
+      return null;
+    },
+    async execute(p, ctx) {
+      const restored = await restoreDeletedRecord(ctx.db, p.recordId, p.expectedVersion, 'ai', ctx.now);
+      if (!restored.ok) return { ok: false, reason: restored.reason ?? 'geri getirilemedi', recordId: p.recordId };
+      return {
+        ok: true,
+        recordId: p.recordId,
+        previousVersion: p.expectedVersion,
+        newVersion: restored.record?.version,
+        detail: `not geri getirildi · v${restored.record?.version}`,
+      };
+    },
+    async verify(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      return rec?.type === 'note' && rec.deletedAt == null && rec.version === p.expectedVersion + 1
+        ? { ok: true, detail: `geri getirme doğrulandı · v${rec.version}` }
+        : { ok: false, detail: 'not geri getirme durumu doğrulanamadı' };
     },
   },
 
@@ -596,6 +673,10 @@ export interface RunActionInput {
   actionId: string;
   params: unknown;
   source: JobSource;
+  /** Set only by the validated, explicit note-write path in agent-core. */
+  explicitNoteWrite?: boolean;
+  /** Stable chat message identity for retry-safe explicit note mutations. */
+  requestId?: string;
   /** Çağıranın istediği onay politikası. ZORUNLU: yazma aksiyonlarında
    *  'none' verilse bile aksiyonun kendi policy'si geçerlidir. */
   requestedApproval?: ApprovalPolicy;
@@ -634,6 +715,42 @@ export async function runAction(
   if (!v.ok) return { ok: false, reason: v.error };
   const params = v.params;
   const now = input.now ?? Date.now();
+  const explicitNoteWrite = input.explicitNoteWrite === true &&
+    input.source === 'ai' &&
+    typeof input.requestId === 'string' && input.requestId.trim().length > 0 &&
+    (def.id === 'record.applyUpdate' || def.id === 'record.softDelete' || def.id === 'record.restoreDeleted' ||
+      (def.id === 'record.create' && params.type === 'note'));
+  const idempotentJobId = explicitNoteWrite ? `note-${input.requestId}-${def.id}` : undefined;
+
+  // Aynı sohbet mesajı yeniden işlendiğinde tamamlanmış note mutation'ı tekrar
+  // uygulama. Sonucu yalnız bu scoped action için saklanan JSON'dan kur.
+  if (idempotentJobId) {
+    const existing = await getJob(ctx.db, idempotentJobId);
+    if (existing) {
+      if (existing.params !== JSON.stringify(params)) {
+        return { ok: false, reason: 'aynı istek kimliği farklı parametrelerle kullanıldı', job: existing };
+      }
+      if (existing.state === 'done') {
+        try {
+          const stored = JSON.parse(existing.result ?? 'null');
+          if (stored?.outcome?.ok === true) {
+            return {
+              ok: true,
+              outcome: stored.outcome as ActionOutcome,
+              verify: { ok: true, detail: 'önceki işlem sonucu doğrulandı (tekrar uygulanmadı)' },
+              job: existing,
+            };
+          }
+        } catch {}
+        return { ok: false, reason: 'önceki işlem tamamlandı ancak sonucu doğrulanamadı', job: existing };
+      }
+      return {
+        ok: false,
+        reason: existing.state === 'failed' ? (existing.error || 'önceki işlem başarısız') : 'aynı istek hâlâ işleniyor',
+        job: existing,
+      };
+    }
+  }
 
   // Ön koşul
   if (def.precheck) {
@@ -645,7 +762,7 @@ export async function runAction(
   // Zaman tutarlılığı: grant değerlendirmesi de aynı `now` ile yapılır,
   // aksi halde testte/gecikmeli akışta süre hesabı kayar.
   const grant = needsWrite ? await ctx.hasGrant(def.id, now) : false;
-  const approvalRequired = def.policy === 'required' && !grant;
+  const approvalRequired = def.policy === 'required' && !grant && !explicitNoteWrite;
 
   /* --- Onay gerekiyorsa: hiçbir yazma yapılmadan iş oluştur --- */
   if (approvalRequired && !input.approvedJobId) {
@@ -699,6 +816,7 @@ export async function runAction(
       approval: 'none',
       params,
       now,
+      ...(idempotentJobId ? { id: idempotentJobId } : {}),
     });
   }
   const started = await transitionJob(ctx.db, activeJob.id, 'running', { bumpAttempts: true }, now);
@@ -739,7 +857,10 @@ export async function runAction(
     ctx.db,
     activeJob.id,
     'done',
-    { result: outcome.detail ?? 'tamam', error: verify.detail },
+    {
+      result: explicitNoteWrite ? JSON.stringify({ outcome }) : outcome.detail ?? 'tamam',
+      error: verify.detail,
+    },
     now
   );
 

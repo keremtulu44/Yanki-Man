@@ -274,23 +274,20 @@ export async function maybeSummarize(): Promise<boolean> {
       messageCount: toSummarize.length,
       createdAt: Date.now(),
     };
+    // Summary history may be generated automatically, but it is not personal
+    // memory. Persistent memory writes require an explicit "hatırla/unutma" request.
     await saveSummary(rec);
-    // hafızaya da ekle
-    await saveMemory(`Özet: ${summaryText.slice(0,200)}`, toSummarize.map(m=>m.id));
     return true;
   } catch (e) { console.warn('maybeSummarize', e); return false; }
 }
 
-// Manuel memory ekle (user "hatırla" derse)
-export async function extractAndSaveMemory(userText: string, assistantText?: string): Promise<MemoryRecord|null> {
-  const lower = userText.toLowerCase();
-  const triggers = ['hatırla','unutma','benim ','adım','seviyorum','sevmiyorum','tercihim','doğum günüm','memleketim'];
-  const isMemory = triggers.some(t=>lower.includes(t));
-  if (!isMemory) return null;
-  // Kısa memory: user cümlesi
+// Kalıcı kişisel hafıza yalnız açık "hatırla/unutma" talimatında yazılır.
+export async function extractAndSaveMemory(userText: string, _assistantText?: string): Promise<MemoryRecord|null> {
+  const text = userText.trim();
+  const explicitMemoryDirective = /(?:^|[^\p{L}])(?:lütfen\s+)?(?:(?:bunu|şunu|sunu)\s+)?(?:hatırla|unutma)(?=$|[^\p{L}])/iu.test(text);
+  if (!explicitMemoryDirective) return null;
   try {
-    const text = userText.length > 150 ? userText.slice(0,150) : userText;
-    return await saveMemory(text);
+    return await saveMemory(text.length > 150 ? text.slice(0,150) : text);
   } catch { return null; }
 }
 

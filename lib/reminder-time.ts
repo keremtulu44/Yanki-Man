@@ -1,3 +1,16 @@
+/**
+ * Separate a clearly independent follow-up from an explicit reminder clause.
+ * This deliberately splits only after the reminder verb: "su içmeyi hatırlat ve
+ * notlarıma bak" must not store the note question as reminder text.
+ */
+export function splitReminderRequest(input: string): { reminder: string; followUp: string } | null {
+  const match = input.match(/^(.*?)\bhat[ıi]rlat\s*[,;]?\s*(?:ve|ayrıca|ayrica|bir de|bu arada)\s+([\s\S]+)$/iu);
+  if (!match) return null;
+  const reminder = match[1].trim() + ' hatırlat';
+  const followUp = match[2].trim().replace(/^[,;:.!?\s]+|[,;:.!?\s]+$/g, '');
+  return reminder && followUp ? { reminder, followUp } : null;
+}
+
 /** A read/question about reminders must never create a new one. */
 export function isReminderCreateIntent(text: string): boolean {
   const t = text.toLocaleLowerCase('tr-TR').trim();
@@ -111,9 +124,11 @@ export function parseReminderTime(input: string): { text: string; dueAt: number 
   // Temizle: "hatırlat", "hatirlat", emojiler, fazla boşluk
   remainingText = remainingText
     .replace(/hatırlatma|hatırlat|hatirlat/gi, '')
+    // First-person request wrappers are command syntax, not the reminder body.
+    .replace(/^\s*(?:(?:bana)\s+)?(?:(?:şunu|sunu|bunu)\s*[:,]?\s*)?/iu, '')
     .replace(/^[,\s]*(da|de|için|için:?)\s+/gi, '')
     .replace(/\s+/g, ' ')
-    .replace(/^[,\s.]+|[,\s.]+$/g, '')
+    .replace(/^[,;:.!?\s]+|[,;:.!?\s]+$/g, '')
     .trim();
   // Do not silently turn a time-only request into a reminder whose text is
   // just the original command. Ask for the missing reminder content instead.

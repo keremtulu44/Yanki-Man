@@ -1,10 +1,18 @@
-import { parseReminderTime } from '../lib/reminder-time';
+import { parseReminderTime, splitReminderRequest } from '../lib/reminder-time';
 
 let failures = 0;
 function check(ok: boolean, label: string) {
   console.log(`${ok ? '✓' : '✗'} ${label}`);
   if (!ok) failures++;
 }
+
+const wrappers = parseReminderTime('10 dk sonra bana su içmeyi hatırlat');
+check(wrappers?.text === 'su içmeyi', 'bana gibi komut sarmalayıcıları reminder metninden çıkarılır');
+const pronoun = parseReminderTime('10 dk sonra şunu hatırlat: toplantıya gir');
+check(pronoun?.text === 'toplantıya gir', 'şunu + iki nokta üst üste gövdeye sızmaz');
+const split = splitReminderRequest('10 dk sonra su içmeyi hatırlat, bir de notlarıma bak');
+check(split?.reminder === '10 dk sonra su içmeyi hatırlat' && split.followUp === 'notlarıma bak', 'hatırlatıcı ve ayrı takip isteği bölünür');
+check(splitReminderRequest('10 dk sonra su içmeyi hatırlat') === null, 'tek hatırlatıcı isteği gereksiz bölünmez');
 
 const before = Date.now();
 const medicine = parseReminderTime('10 dakika sonra ilacımı alacağım hatırlat');

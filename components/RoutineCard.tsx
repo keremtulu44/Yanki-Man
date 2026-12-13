@@ -59,7 +59,9 @@ export function RoutineCard({
       <View style={styles.bottomRow}>
         <Text style={styles.next}>
           {routine.nextRun ? `sıradaki ${new Date(routine.nextRun).toLocaleString('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'planlanmadı'}
-          {routine.runCount > 0 ? ` · ${routine.runCount}× çalıştı` : ''}
+          {routine.runCount > 0 ? ` · ${routine.runCount}× tamamlandı` : ''}
+          {routine.lastStatus === 'failed' ? ` · başarısız${routine.lastError ? `: ${routine.lastError}` : ''}` : ''}
+          {routine.lastStatus === 'partial' ? ` · kısmi sonuç${routine.lastError ? `: ${routine.lastError}` : ''}` : ''}
         </Text>
         <Pressable onPress={() => onRun(routine.id)} style={styles.run} accessibilityLabel="Rutini çalıştır">
           <Ionicons name="play" size={10} color={theme.colors.textOnPrimary} />

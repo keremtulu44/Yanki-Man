@@ -61,8 +61,9 @@ export function VoiceSheet({
       setPreviewing(id ?? 'auto');
       setPreviewError(null);
       try {
-        const played = await speakSample(id, prefs.pitch, prefs.naturalVoice);
-        if (!played) setPreviewError('Örnek ses çalınamadı. Android’in Türkçe konuşma motorunu ve medya ses düzeyini kontrol et.');
+        let failureReason = '';
+        const played = await speakSample(id, prefs.pitch, prefs.naturalVoice, (message) => { failureReason = message; });
+        if (!played) setPreviewError(failureReason || 'Örnek ses çalınamadı. Android’in Türkçe konuşma motorunu ve medya ses düzeyini kontrol et.');
       } finally {
         setPreviewing(null);
       }
@@ -77,8 +78,9 @@ export function VoiceSheet({
     try {
       // Bypass Azure and any stale saved voice ID; ask Android for its current
       // configured tr-TR engine voice, even if enumeration is temporarily empty.
-      const played = await speakSample(null, prefs.pitch, false);
-      if (!played) setPreviewError('Android’in varsayılan Türkçe sesi Yankı içinden başlatılamadı.');
+      let failureReason = '';
+      const played = await speakSample(null, prefs.pitch, false, (message) => { failureReason = message; });
+      if (!played) setPreviewError(failureReason || 'Android’in varsayılan Türkçe sesi Yankı içinden başlatılamadı.');
     } finally {
       setPreviewing(null);
     }

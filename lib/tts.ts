@@ -6,7 +6,7 @@
 import * as Speech from 'expo-speech';
 import { Audio, InterruptionModeAndroid, InterruptionModeIOS } from 'expo-av';
 import { Platform } from 'react-native';
-import { validateVoiceId } from './tts-voice-core';
+import { getLocalTtsFallbackSettings, LocalTtsSettings, validateVoiceId } from './tts-voice-core';
 import {
   deleteAzureSpeechFile,
   getAzureTtsConfig,
@@ -56,6 +56,7 @@ const listeners = new Set<(state: TTSState) => void>();
 let runToken = 0;
 let engineWarmed = false;
 let lastVoiceCache: VoiceOption[] | null = null;
+let lastLocalTtsError: string | null = null;
 let activeAzureSound: Audio.Sound | null = null;
 let activeAzureAbort: AbortController | null = null;
 let activeAzureUri: string | null = null;
@@ -234,14 +235,18 @@ export async function warmUpTTS() {
 
 function speakOnce(
   text: string,
-  opts: { language: string; pitch: number; rate: number; voice?: string }
+  opts: LocalTtsSettings
 ): Promise<'done' | 'stopped' | 'error'> {
   return new Promise((resolve) => {
     let settled = false;
+    lastLocalTtsError = null;
     // Android'de motor açılmazsa (veri paketi yok / servis kapalı) hiçbir geri
     // çağrı gelmez ve okuma sonsuza kadar "konuşuyor" kalırdı. Bekçi zaman aşımı
     // bunu hataya çevirir; kullanıcı arayüzde sonsuz "okuyorum" görmez.
-    const watchdog = setTimeout(() => finish('error'), Math.max(9000, text.length * 95));
+    const watchdog = setTimeout(() => {
+      lastLocalTtsError = 'Android konuşma motorundan zamanında tamamlanma yanıtı gelmedi.';
+      finish('error');
+    }, Math.max(9000, text.length * 95));
     function finish(result: 'done' | 'stopped' | 'error') {
       if (settled) return;
       settled = true;
@@ -256,9 +261,14 @@ function speakOnce(
         voice: opts.voice,
         onDone: () => finish('done'),
         onStopped: () => finish('stopped'),
-        onError: () => finish('error'),
+        onError: (error: any) => {
+          const detail = [error?.code, error?.message].filter(Boolean).join(': ');
+          lastLocalTtsError = detail || 'Android konuşma motoru hata callback’i döndürdü.';
+          finish('error');
+        },
       });
-    } catch {
+    } catch (error: any) {
+      lastLocalTtsError = error?.message || 'Android konuşma isteği başlatılamadı.';
       finish('error');
     }
   });
@@ -428,13 +438,17 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<bool
     // Önce Android'in kendi tr-TR varsayılanına dön; ID listesi bozuk olsa da
     // kurulu varsayılan sesle konuşma şansı kalsın.
     if (result === 'error') {
-      await sleep(280);
-      if (token !== runToken) return false;
-      result = await speakOnce(chunks[i], selectedLocalVoice ? { ...localSettings, voice: undefined } : localSettings);
+      for (const fallbackSettings of getLocalTtsFallbackSettings(localSettings)) {
+        await sleep(280);
+        if (token !== runToken) return false;
+        result = await speakOnce(chunks[i], fallbackSettings);
+        if (result !== 'error') break;
+      }
     }
     if (result === 'error') {
       notify('idle');
-      opts.onError?.('Ses motoru yanıt vermedi. Ayarlar’dan Azure Speech bilgilerini veya cihazın Türkçe sesini kontrol et.');
+      const detail = lastLocalTtsError ? ` Ayrıntı: ${lastLocalTtsError}` : '';
+      opts.onError?.(`Android konuşma motoru örneği başlatamadı. Türkçe TTS motoru ve medya sesini kontrol et.${detail}`);
       return false;
     }
     if (result === 'stopped') {
@@ -454,7 +468,12 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<bool
 }
 
 /** Ayarlar → Ses: seçilen sesi tek cümleyle dinlet. */
-export async function speakSample(voiceId?: string | null, pitch?: number, useAzure?: boolean): Promise<boolean> {
+export async function speakSample(
+  voiceId?: string | null,
+  pitch?: number,
+  useAzure?: boolean,
+  onError?: (message: string) => void,
+): Promise<boolean> {
   const isAzureVoice = !!voiceId && AZURE_TTS_VOICES.some((voice) => voice.id === voiceId);
   return speak(SAMPLE, {
     preferVoiceId: isAzureVoice ? null : voiceId,
@@ -462,6 +481,7 @@ export async function speakSample(voiceId?: string | null, pitch?: number, useAz
     useAzure: isAzureVoice || useAzure,
     pitch,
     voice: !isAzureVoice ? voiceId || undefined : undefined,
+    onError,
   });
 }
 

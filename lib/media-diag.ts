@@ -179,7 +179,7 @@ export async function buildDiagnosticReport(): Promise<string> {
     lines.push('', '— ses çıkışı (TTS) —');
     lines.push(
       `sesli yanıt: ${prefs.tts ? 'açık' : '⚠ KAPALI — Ayarlar → Ses aç'} · ` +
-        `doğal ses: ${prefs.naturalVoice ? 'evet' : 'hayır'} · seçili ses: ${prefs.voiceId ?? 'otomatik'}`,
+        `otomatik ses: ${prefs.naturalVoice ? 'evet' : 'hayır'} · seçili ses: ${prefs.voiceId ?? 'otomatik'}`,
     );
     lines.push(
       vs.available

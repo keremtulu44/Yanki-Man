@@ -10,14 +10,7 @@ import { tap as hapticTap } from '../../lib/haptics';
 import { openTtsInstallScreen } from '../../lib/permissions';
 import { ensureMicPermission } from '../../lib/speech';
 import { requestNotificationPermissions } from '../../lib/reminders';
-import { AZURE_TTS_VOICES, getAzureTtsConfig, saveAzureTtsConfig } from '../../lib/azure-tts';
 
-/**
- * Ses sayfası.
- *
- * Azure Speech Neural is the optional online voice provider. If it is not
- * configured or a request fails, speech falls back to the device TTS engine.
- */
 const PITCHES = [
   { id: '1.06', label: 'Doğal', value: 1.06 },
   { id: '0.98', label: 'Sıcak', value: 0.98 },
@@ -38,16 +31,11 @@ export function VoiceSheet({
   const [voices, setVoices] = useState<VoiceOption[] | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const [azureVoice, setAzureVoice] = useState<string>(AZURE_TTS_VOICES[0].id);
-  const [azureReady, setAzureReady] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setVoices(null);
-    const [list, azure] = await Promise.all([getTurkishVoices(), getAzureTtsConfig()]);
-    setVoices(list);
-    setAzureVoice(azure.voice);
-    setAzureReady(!!azure.key && !!azure.region);
+    setVoices(await getTurkishVoices());
   }, []);
 
   useEffect(() => {
@@ -62,13 +50,13 @@ export function VoiceSheet({
       setPreviewError(null);
       try {
         let failureReason = '';
-        const played = await speakSample(id, prefs.pitch, prefs.naturalVoice, (message) => { failureReason = message; });
+        const played = await speakSample(id, prefs.pitch, (message) => { failureReason = message; });
         if (!played) setPreviewError(failureReason || 'Örnek ses çalınamadı. Android’in Türkçe konuşma motorunu ve medya ses düzeyini kontrol et.');
       } finally {
         setPreviewing(null);
       }
     },
-    [prefs.pitch, prefs.naturalVoice]
+    [prefs.pitch]
   );
 
   const previewDeviceDefault = useCallback(async () => {
@@ -76,10 +64,10 @@ export function VoiceSheet({
     setPreviewing('device-default');
     setPreviewError(null);
     try {
-      // Bypass Azure and any stale saved voice ID; ask Android for its current
+      // Bypass online speech and any stale saved voice ID; ask Android for its current
       // configured tr-TR engine voice, even if enumeration is temporarily empty.
       let failureReason = '';
-      const played = await speakSample(null, prefs.pitch, false, (message) => { failureReason = message; });
+      const played = await speakSample(null, prefs.pitch, (message) => { failureReason = message; }, true);
       if (!played) setPreviewError(failureReason || 'Android’in varsayılan Türkçe sesi Yankı içinden başlatılamadı.');
     } finally {
       setPreviewing(null);
@@ -99,7 +87,7 @@ export function VoiceSheet({
   const visibleVoices = voices ? (showAll ? voices : voices.slice(0, 5)) : [];
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="Ses" subtitle="Azure Neural veya cihazındaki Türkçe sesler">
+    <Sheet visible={visible} onClose={onClose} title="Ses" subtitle="Cihazın Türkçe konuşma motoru">
       <Card style={{ gap: 10 }}>
         <SectionTitle title="Okuma" icon="volume-medium-outline" />
         <Toggle
@@ -131,24 +119,6 @@ export function VoiceSheet({
             hint="Açıkken zamanı gelen hatırlatıcıyı Yankı okur ve görünür servis bildirimiyle en fazla 5 sn yanıt dinler. Android mikrofon göstergesi görünür."
           />
         ) : null}
-        <Toggle
-          value={prefs.naturalVoice}
-          onChange={(v) => onChangePrefs({ naturalVoice: v })}
-          label="Azure’ı kullan, gerekirse cihaz sesine dön"
-          hint="Kapalıysa seçili yerel Türkçe ses kullanılır"
-        />
-        <Text style={styles.hint}>Azure Neural sesi · {azureReady ? 'çevrimiçi hazır' : 'önce Ayarlar’dan anahtar ve bölge gir'}</Text>
-        <Segmented
-          options={AZURE_TTS_VOICES.map((voice) => ({
-            id: voice.id,
-            label: voice.id.includes('Ahmet') ? 'Ahmet' : 'Emel',
-          }))}
-          value={azureVoice}
-          onChange={(id) => {
-            setAzureVoice(id);
-            saveAzureTtsConfig({ voice: id }).catch(() => {});
-          }}
-        />
         <Segmented
           options={PITCHES.map((p) => ({ id: p.id, label: p.label }))}
           value={PITCHES.some((p) => p.id === currentPitch) ? currentPitch : '0.98'}
@@ -158,7 +128,7 @@ export function VoiceSheet({
           }}
         />
         <Text style={styles.hint}>
-          Hız ve perde Azure Neural sesine SSML üzerinden uygulanır; yerel yedek seste de cihaz motorunun desteklediği ölçüde kullanılır.
+          Hız ve perde, seçili cihaz motorunun desteklediği ölçüde uygulanır.
         </Text>
         {previewError ? <Text style={styles.errorHint}>{previewError}</Text> : null}
       </Card>
@@ -191,17 +161,13 @@ export function VoiceSheet({
               <Text style={styles.moreText}>Ses listesini yeniden dene</Text>
               <Ionicons name="refresh" size={13} color={theme.colors.primary} />
             </Pressable>
-            <Pressable onPress={() => openTtsInstallScreen()} style={styles.moreBtn} accessibilityRole="button">
-              <Text style={styles.moreText}>Android konuşma ayarlarını aç</Text>
-              <Ionicons name="settings-outline" size={13} color={theme.colors.primary} />
-            </Pressable>
           </View>
         ) : (
           <>
             <Row
               title="Otomatik (önerilen)"
-              subtitle="Yankı en doğal sesi seçer"
-              selected={!prefs.voiceId}
+              subtitle="Önce cihazın yerel Türkçe sesi denenir"
+              selected={prefs.naturalVoice || !prefs.voiceId || !voices.some((voice) => voice.id === prefs.voiceId)}
               previewing={previewing === 'auto'}
               onPress={() => select(null)}
               onPreview={() => preview(null)}
@@ -214,15 +180,15 @@ export function VoiceSheet({
                 subtitle={[
                   v.gender !== 'bilinmiyor' ? v.gender : 'Türkçe',
                   /enhanced|high/i.test(v.quality || '') ? 'yüksek kalite' : null,
-                  v.network ? 'çevrimiçi · daha doğal' : 'çevrimdışı',
+                  v.networkStatus === 'local' ? 'motor: yerel' : v.networkStatus === 'network' ? 'motor: ağ gerekli' : 'ağ durumu bilinmiyor',
                 ]
                   .filter(Boolean)
                   .join(' · ')}
-                selected={prefs.voiceId === v.id}
+                selected={!prefs.naturalVoice && prefs.voiceId === v.id}
                 previewing={previewing === v.id}
                 onPress={() => select(v.id)}
                 onPreview={() => preview(v.id)}
-                badge={v.network ? 'doğal' : undefined}
+                badge={v.networkStatus === 'network' ? 'ağ' : undefined}
               />
             ))}
             {!showAll && voices.length > 5 ? (
@@ -233,10 +199,16 @@ export function VoiceSheet({
             ) : null}
           </>
         )}
+        {Platform.OS === 'android' ? (
+          <Pressable onPress={() => openTtsInstallScreen()} style={styles.moreBtn} accessibilityRole="button" accessibilityLabel="Android konuşma motoru ayarlarını aç">
+            <Text style={styles.moreText}>Android konuşma motoru ayarları</Text>
+            <Ionicons name="settings-outline" size={13} color={theme.colors.primary} />
+          </Pressable>
+        ) : null}
       </Card>
 
       <Text style={styles.footnote}>
-        Azure etkinse seçtiğin Neural ses kullanılır. Azure bilgileri eksikse veya bağlantı kurulamazsa cihazın yerel Türkçe konuşma motoru devreye girer.
+        Android’de Google veya kurup seçtiğin HayaiTTS gibi bir motor kullanılabilir. Motor ve Türkçe ses paketi cihaza bağlıdır; bazı sesler internet kullanabilir. Hayai ayrıca kurulur.
       </Text>
     </Sheet>
   );

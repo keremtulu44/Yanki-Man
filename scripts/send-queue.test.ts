@@ -41,6 +41,12 @@ async function main() {
   check(calls[0]?.origin === 'voice', 'ses kaynağı send sınırına kadar korunur');
   check(calls[0]?.fromVoice === false, 'kuyruktan gönderim canlı ses turu / mikrofon açmaz');
 
+  const snapshot = { kind: 'research' as const, query: 'Pil', result: 'Seçili bulgu' };
+  const research = createQueuedSend('araştırmayı açıkla', 'typed', snapshot);
+  let queuedResult = '';
+  await dispatchQueuedSend(research, async (_text, _voice, _origin, context) => { queuedResult = context?.result ?? ''; });
+  check(queuedResult === 'Seçili bulgu', 'kuyruk seçili araştırma içeriğini korur');
+
   console.log(`\n${passed} geçti, ${failed} başarısız`);
   if (failed) process.exit(1);
 }

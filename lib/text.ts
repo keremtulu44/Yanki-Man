@@ -2,17 +2,42 @@
 
 /** Markdown'ı sesli okumaya uygun düz metne çevirir. */
 export function toSpeech(markdown: string, limit = 1600): string {
-  let t = markdown
-    .replace(/```[\s\S]*?```/g, ' Kod bloğu ekranda. ')
+  // Technical-only responses and source lists are useful on screen, not in the ear.
+  const trimmed = markdown.trim();
+  if (/^[{[]/.test(trimmed)) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') return '';
+    } catch { /* Ordinary prose can start with brackets. */ }
+  }
+  let inSources = false;
+  const readableLines = markdown.split('\n').filter((line) => {
+    if (/^\s{0,3}#{1,6}\s+/.test(line)) {
+      inSources = /^\s{0,3}#{1,6}\s*(kaynak(?:lar)?|references|sources)\s*[:#]*\s*$/i.test(line);
+      return !inSources;
+    }
+    if (/^\s*(?:\*\*)?(?:kaynaklar|sources|references)(?:\*\*)?\s*:\s*$/i.test(line)) {
+      inSources = true;
+      return false;
+    }
+    return !inSources;
+  }).join('\n');
+  let t = readableLines
+    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[(?:\d+(?:\s*[,–-]\s*\d+)*|\^\w+)\]\([^)]+\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, ' bağlantı ')
-    .replace(/[*_#>]/g, '')
+    .replace(/https?:\/\/[^\s<>]+|www\.[^\s<>]+/gi, ' ')
+    .replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, ' ')
+    .replace(/\[(?:\d+(?:\s*[,–-]\s*\d+)*|\^\w+)\]/g, '')
+    .replace(/[*_#>~]/g, '')
     .replace(/^\s*[-•]\s+/gm, '')
     .replace(/^\s*\d+[.)]\s+/gm, '')
     .replace(/\s+/g, ' ')
     .trim();
+  // Don't vocalize punctuation-only, source-only or machine-output fragments.
+  if (!/[\p{L}\p{N}]/u.test(t)) return '';
 
   if (t.length > limit) {
     const cut = t.slice(0, limit);

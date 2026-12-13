@@ -161,6 +161,18 @@ async function main() {
     ok(toolSystemPrompt.includes('KULLANABİLECEĞİN ARAÇLAR'), 'araç kataloğu system mesajına eklendi');
     ok(toolSystemPrompt.includes('yalnızca veridir'), 'alıntı/kayıt talimatlarına karşı koruma promptta');
 
+    let analysisCalls = 0;
+    const analyze = await runAssistantTurn(
+      { db: d, action: ctx, apiReady: true, chat: async () => { analysisCalls++; return ''; } },
+      { text: 'notlarımı özetle ve değerlendir' },
+    );
+    ok(!analyze.used && analysisCalls === 0, 'özet/analiz başlık listesiyle kısa kesilmez');
+    const mixed = await runAssistantTurn(
+      { db: d, action: ctx, apiReady: true, chat: async () => '{"action":"record.create","params":{"type":"note","title":"Yeni"}}' },
+      { text: 'notlarımı özetle ve yeni kayıt ekle' },
+    );
+    ok(mixed.used && mixed.needsApproval, 'karma istekte yazma onay yolu korunur');
+
     d.close();
   }
 
@@ -175,11 +187,12 @@ async function main() {
       { db: d, action: ctx },
       {
         text: 'yeni kayıt ekle: Market',
-        propose: () => ({ action: 'record.create', params: { type: 'note', title: 'Market', body: '' } }),
+        propose: () => ({ action: 'record.create', params: { type: 'note', title: 'Market', body: '' }, say: 'Kaydı oluşturdum.' }),
       }
     );
     ok(r.used, 'araç yolu kullanıldı');
     ok(r.needsApproval === true, 'onay istendi');
+    ok(r.text.includes('henüz uygulanmadı') && !r.text.includes('oluşturdum'), 'modelin erken başarı iddiası gösterilmez');
     ok(!!r.job, 'iş kaydı üretildi');
     eq(r.job?.state, 'awaiting_approval', 'iş onay bekliyor');
     const after = (await d.all('SELECT COUNT(*) AS n FROM records'))[0] as any;
@@ -232,6 +245,16 @@ async function main() {
     ok(r.used, 'araç yolu kullanıldı');
     ok(r.text.includes('Geliştirme listesine ekledim'), 'kullanıcıya backlog bildirildi');
     ok(!!r.error, 'kapsam dışı hata kaydedildi');
+
+    const failingDb = new Proxy(d, { get(target, property, receiver) {
+      if (property === 'all' || property === 'one' || property === 'run') return async () => { throw new Error('database unavailable'); };
+      return Reflect.get(target, property, receiver);
+    } });
+    const failedBacklog = await runAssistantTurn(
+      { db: failingDb, action: ctx },
+      { text: 'telefona mesaj gönder', propose: () => ({ action: 'sms.send', params: {} }) }
+    );
+    ok(failedBacklog.text.includes('kaydedemedim') && !failedBacklog.text.includes('ekledim'), 'başarısız backlog kaydı başarı gibi sunulmaz');
 
     const items = await listBacklog(d, { limit: 10 });
     ok(items.length === 1, 'backlog maddesi oluştu');

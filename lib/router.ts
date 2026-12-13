@@ -1,3 +1,5 @@
+import { hasPersonalDomain } from './context-filter';
+
 /**
  * Yankı — İstek yönlendirici (router)
  *
@@ -125,6 +127,10 @@ export function routeIntent(input: string, opts: RouteOptions = {}): RouteDecisi
     return mk('code', 0.9, 'Kod isteği');
   }
 
+  // Kişisel veriler için gün/finans sözcükleri tek başına web aramasına
+  // yönlendirmesin. Kullanıcı açıkça /web isterse yukarıdaki komut kazanır.
+  if (hasPersonalDomain(t)) return mk('personal', 0.9, 'Yerel kişisel veri isteği');
+
   // 2) Görsel
   if (hits(t, VISION_SIGNALS) > 0) return mk('vision', 0.75, 'Görsel analiz sinyali');
 
@@ -213,7 +219,7 @@ export function systemAddon(d: RouteDecision): string {
     case 'vision':
       return 'Görsel analiz isteği. Görsel eklenmemişse kullanıcıdan görsel iste; tahmin yürütme.';
     case 'personal':
-      return 'Kullanıcının geçmiş bilgileri [HAFIZA] bölümünde. Sadece oradaki bilgiye dayan, uydurma.';
+      return 'Kullanıcının isteğine uygun sağlanan yerel veri ve hafıza bölümlerini kullan. Bunlar sınırlı seçimlerdir; eksik bilgiyi uydurma ve sağlanan kayıtlara erişemediğini söyleme.';
     default:
       return 'Kısa yanıt: 2-3 cümle, net ve sıcak. Detay teklifi yapma; arayüz soracak.';
   }

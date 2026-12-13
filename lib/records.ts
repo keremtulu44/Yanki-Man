@@ -203,34 +203,31 @@ export function searchKey(text: string): string {
 export async function searchRecords(
   d: SqlDriver,
   query: string,
-  limit = 20
+  limit = 20,
+  options: { type?: string; includeArchived?: boolean } = {},
 ): Promise<YankiRecord[]> {
-  const q = query.trim();
-  if (!q) return [];
-  const key = searchKey(q);
+  const key = searchKey(query.trim());
   if (!key) return [];
-  const like = `%${key}%`;
-  const norm = (col: string) =>
-    `lower(replace(replace(replace(replace(replace(replace(${col},'İ','i'),'I','i'),'ı','i'),'Ş','s'),'ş','s'),'Ğ','g'))`;
-
-  const rows = await d.all(
-    `SELECT * FROM records
-     WHERE deletedAt IS NULL
-       AND (
-         ${norm('title')} LIKE ? OR
-         ${norm('body')} LIKE ?
-       )
-     ORDER BY updatedAt DESC LIMIT ?`,
-    [like, like, Math.max(1, Math.min(limit, 100))]
-  );
-  // SQL tarafı yalnızca kaba filtre; kesin eşleşmeyi kodda doğrula.
-  // (Bazı karakterler zincirde kalabilir — yanlış negatif olmasın.)
-  const checked = rows.filter(
-    (r: any) =>
-      searchKey(String(r.title ?? '')).includes(key) ||
-      searchKey(String(r.body ?? '')).includes(key)
-  );
-  return (checked.length ? checked : rows).map(toRecord);
+  // Escape LIKE metacharacters: a user's literal % or _ is not a wildcard.
+  const like = `%${key.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+  const norm = (col: string) => {
+    let sql = col;
+    for (const [from, to] of Object.entries(TR_MAP)) {
+      if (from !== to) sql = `replace(${sql},'${from}','${to}')`;
+    }
+    return `lower(${sql})`;
+  };
+  const filters = [
+    'deletedAt IS NULL',
+    ...(options.includeArchived ? [] : ['archived = 0']),
+    ...(options.type ? ['type = ?'] : []),
+    `(${norm('title')} LIKE ? ESCAPE '\\' OR ${norm('body')} LIKE ? ESCAPE '\\')`,
+  ];
+  const params = [...(options.type ? [options.type] : []), like, like, Math.max(1, Math.min(limit, 100))];
+  const rows = await d.all(`SELECT * FROM records WHERE ${filters.join(' AND ')} ORDER BY updatedAt DESC LIMIT ?`, params);
+  return rows.filter((r: any) =>
+    searchKey(String(r.title ?? '')).includes(key) || searchKey(String(r.body ?? '')).includes(key)
+  ).map(toRecord);
 }
 
 /** Değişiklik planı: hangi alanlar değişecek, önce/sonra. */

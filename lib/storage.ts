@@ -225,13 +225,16 @@ export async function saveReminder(r: Reminder): Promise<void> {
     [r.id, r.text, r.dueAt, r.done ? 1 : 0, r.createdAt, r.notificationId || null],
   );
 }
-export async function getReminders(filter:'all'|'pending'|'done'='all'):Promise<Reminder[]>{ const d=await getDB(); if(!d) return []; try{ let rows:any[]; if(filter==='pending') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 ORDER BY dueAt ASC'); else if(filter==='done') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=1 ORDER BY dueAt DESC'); else rows=await d.getAllAsync<any>('SELECT * FROM reminders ORDER BY dueAt ASC'); return rows.map(r=>({id:r.id,text:r.text,dueAt:r.dueAt,done:!!r.done,createdAt:r.createdAt,notificationId:r.notificationId||undefined})); }catch{return [];} }
+export async function getReminders(filter:'all'|'pending'|'done'='all', strict=false):Promise<Reminder[]>{
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }
+  try{ let rows:any[]; if(filter==='pending') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=0 ORDER BY dueAt ASC'); else if(filter==='done') rows=await d.getAllAsync<any>('SELECT * FROM reminders WHERE done=1 ORDER BY dueAt DESC'); else rows=await d.getAllAsync<any>('SELECT * FROM reminders ORDER BY dueAt ASC'); return rows.map(r=>({id:r.id,text:r.text,dueAt:r.dueAt,done:!!r.done,createdAt:r.createdAt,notificationId:r.notificationId||undefined})); }catch(error){if(strict) throw error; return [];}
+}
 export async function updateReminderDueAt(id: string, dueAt: number): Promise<void> {
   const d = await getDB();
   if (!d) throw new Error('Yerel veritabanı açılamadı; erteleme kaydedilmedi.');
   await d.runAsync('UPDATE reminders SET dueAt=?, notificationId=NULL WHERE id=? AND done=0', [dueAt, id]);
 }
-export async function getPendingReminders():Promise<Reminder[]>{ return getReminders('pending'); }
+export async function getPendingReminders(strict=false):Promise<Reminder[]>{ return getReminders('pending', strict); }
 export async function updateReminderDone(id: string, done: boolean): Promise<void> {
   const d = await getDB();
   if (!d) throw new Error('Yerel veritabanı açılamadı; hatırlatıcı durumu kaydedilmedi.');
@@ -248,7 +251,7 @@ export async function clearDoneReminders(){ const d=await getDB(); if(!d) return
 // --- Faz 3 ---
 export interface MemoryRecord { id:string; text:string; sourceChatIds?:string; createdAt:number; }
 export async function saveMemory(text:string, sourceChatIds:string[]=[]):Promise<MemoryRecord>{ const d=await getDB(); if(!d) throw new Error('DB yok'); const rec:MemoryRecord={id:Date.now().toString(36)+Math.random().toString(36).slice(2,5), text, sourceChatIds:sourceChatIds.join(','), createdAt:Date.now()}; await d.runAsync('INSERT INTO memories (id, text, sourceChatIds, createdAt) VALUES (?,?,?,?)',[rec.id,rec.text,rec.sourceChatIds||'',rec.createdAt]); return rec; }
-export async function getMemories(limit=50):Promise<MemoryRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<MemoryRecord>('SELECT * FROM memories ORDER BY createdAt DESC LIMIT ?',[limit]); }catch{return [];} }
+export async function getMemories(limit=50, strict=false):Promise<MemoryRecord[]>{ const d=await getDB(); if(!d){ if(strict) throw new Error('Veritabanı açılamadı'); return []; } try{ return await d.getAllAsync<MemoryRecord>('SELECT * FROM memories ORDER BY createdAt DESC LIMIT ?',[limit]); }catch(error){if(strict) throw error; return [];} }
 export async function searchMemories(q:string,limit=20):Promise<MemoryRecord[]>{ const d=await getDB(); if(!d) return []; try{ return await d.getAllAsync<MemoryRecord>('SELECT * FROM memories WHERE text LIKE ? ORDER BY createdAt DESC LIMIT ?',[`%${q}%`,limit]); }catch{return [];} }
 export async function deleteMemory(id:string){ const d=await getDB(); if(!d) return; try{ await d.runAsync('DELETE FROM memories WHERE id=?',[id]); }catch{} }
 export interface SummaryRecord { id:string; periodStart:number; periodEnd:number; summary:string; messageCount:number; createdAt:number; }
@@ -265,12 +268,12 @@ export async function saveWatchItem(item:WatchItem){
       [item.id, item.query, item.source, item.intervalMinutes, item.lastCheck, item.lastValue, item.lastChange, item.enabled?1:0, item.alertThreshold, item.createdAt, item.checkCount, item.changeCount]);
   }catch(e){ console.warn('saveWatchItem',e); }
 }
-export async function getWatchlist(enabledOnly=false):Promise<WatchItem[]>{
-  const d=await getDB(); if(!d) return [];
+export async function getWatchlist(enabledOnly=false, strict=false):Promise<WatchItem[]>{
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }
   try{
     const rows=await d.getAllAsync<any>(enabledOnly ? 'SELECT * FROM watchlist WHERE enabled=1 ORDER BY createdAt DESC' : 'SELECT * FROM watchlist ORDER BY createdAt DESC');
     return rows.map(r=>({ id:r.id, query:r.query, source:r.source, intervalMinutes:r.intervalMinutes, lastCheck:r.lastCheck, lastValue:r.lastValue, lastChange:r.lastChange, enabled:!!r.enabled, alertThreshold:r.alertThreshold, createdAt:r.createdAt, checkCount:r.checkCount||0, changeCount:r.changeCount||0 }));
-  }catch{return [];}
+  }catch(error){if(strict) throw error; return [];}
 }
 export async function getWatchItem(id:string):Promise<WatchItem|null>{
   const d=await getDB(); if(!d) return null;
@@ -294,12 +297,12 @@ export async function saveRoutine(r:Routine){
       [r.id, r.name, r.description, r.icon, r.trigger.type, r.trigger.time||null, r.trigger.intervalMinutes||null, r.trigger.event||null, r.trigger.watchId||null, JSON.stringify(r.actions), r.enabled?1:0, r.lastRun, r.nextRun, r.runCount, r.createdAt]);
   }catch(e){ console.warn('saveRoutine',e); }
 }
-export async function getRoutines(enabledOnly=false):Promise<Routine[]>{
-  const d=await getDB(); if(!d) return [];
+export async function getRoutines(enabledOnly=false, strict=false):Promise<Routine[]>{
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }
   try{
     const rows=await d.getAllAsync<any>(enabledOnly?'SELECT * FROM routines WHERE enabled=1 ORDER BY createdAt DESC':'SELECT * FROM routines ORDER BY createdAt DESC');
     return rows.map(r=>({ id:r.id, name:r.name, description:r.description, icon:r.icon, trigger:{ type:r.triggerType, time:r.triggerTime||undefined, intervalMinutes:r.triggerInterval||undefined, event:r.triggerEvent||undefined, watchId:r.triggerWatchId||undefined }, actions: JSON.parse(r.actions||'[]'), enabled:!!r.enabled, lastRun:r.lastRun, nextRun:r.nextRun, runCount:r.runCount||0, createdAt:r.createdAt }));
-  }catch{return [];}
+  }catch(error){if(strict) throw error; return [];}
 }
 export async function getRoutine(id:string):Promise<Routine|null>{
   const d=await getDB(); if(!d) return null;
@@ -336,14 +339,14 @@ export async function saveObservationLog(log:ObservationLog){
   const d=await getDB(); if(!d) return;
   try{ await d.runAsync('INSERT INTO observation_logs (id, watchId, watchQuery, oldValue, newValue, changed, summary, timestamp) VALUES (?,?,?,?,?,?,?,?)',[log.id, log.watchId, log.watchQuery, log.oldValue, log.newValue, log.changed?1:0, log.summary, log.timestamp]); }catch{}
 }
-export async function getObservationLogs(limit=50, watchId?:string):Promise<ObservationLog[]>{
-  const d=await getDB(); if(!d) return [];
+export async function getObservationLogs(limit=50, watchId?:string, strict=false):Promise<ObservationLog[]>{
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }
   try{
     let rows:any[];
     if(watchId) rows=await d.getAllAsync<any>('SELECT * FROM observation_logs WHERE watchId=? ORDER BY timestamp DESC LIMIT ?',[watchId, limit]);
     else rows=await d.getAllAsync<any>('SELECT * FROM observation_logs ORDER BY timestamp DESC LIMIT ?',[limit]);
     return rows.map(r=>({ id:r.id, watchId:r.watchId, watchQuery:r.watchQuery, oldValue:r.oldValue, newValue:r.newValue, changed:!!r.changed, summary:r.summary, timestamp:r.timestamp }));
-  }catch{return [];}
+  }catch(error){if(strict) throw error; return [];}
 }
 export async function getRecentAlerts(limit=20):Promise<ObservationLog[]>{
   const d=await getDB(); if(!d) return [];

@@ -22,7 +22,7 @@ export function ResearchCard({
 }: {
   job: ResearchJob;
   onDelete: (id: string) => void;
-  onAskYanki: (q: string) => void;
+  onAskYanki: (job: ResearchJob) => void;
 }) {
   const st = STATUS[job.status] ?? STATUS.idle;
   const working = job.status === 'searching' || job.status === 'analyzing';
@@ -61,7 +61,7 @@ export function ResearchCard({
           <View style={styles.progressRow}>
             <ActivityIndicator size="small" color={theme.colors.primary} />
             <Text style={styles.progressText}>
-              {job.status === 'searching' ? 'Exa web araması · kaynaklar toplanıyor' : 'Deep sentez · yanıt yazılıyor'}
+              {job.status === 'searching' ? 'Web modeli · bulgular isteniyor' : 'Deep sentez · yanıt yazılıyor'}
             </Text>
           </View>
         </View>
@@ -69,7 +69,7 @@ export function ResearchCard({
 
       {job.webResults && !working ? (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>🌐 Web bulguları</Text>
+          <Text style={styles.sectionTitle}>🌐 Web modeli bulguları · bağlantılar doğrulanmadı</Text>
           <Text style={styles.webText} numberOfLines={5}>{shortenUrls(job.webResults)}</Text>
           {job.sources && job.sources.length > 0 ? (
             <View style={styles.sources}>
@@ -92,7 +92,7 @@ export function ResearchCard({
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>✨ Yankı analizi</Text>
           <RichText text={job.result} />
-          <Pressable onPress={() => onAskYanki(`Şunu sohbette aç: ${job.query}`)} style={styles.ask} accessibilityLabel="Sohbette sor">
+          <Pressable onPress={() => onAskYanki(job)} style={styles.ask} accessibilityLabel="Sohbette sor">
             <Ionicons name="chatbubble-ellipses-outline" size={12} color={theme.colors.primary} />
             <Text style={styles.askText}>Sohbette sor</Text>
           </Pressable>

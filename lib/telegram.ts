@@ -5,8 +5,8 @@
  * - Outbound: Yankı → Telegram (hatırlatıcı, özet, sorular)
  * - Inbound: Telegram getUpdates poll → Yankı'ya sor
  */
-import { getSecure, saveSecure, getChatHistory, saveChatMessage } from './storage';
-import { chatWithYanki } from './apiwrapper';
+import { getSecure, saveSecure, saveChatMessage } from './storage';
+import { askYankiSmart } from './assistant';
 
 export interface TelegramConfig {
   botToken: string;
@@ -40,6 +40,7 @@ export async function getTelegramConfig(): Promise<TelegramConfig> {
  * lib/storage.ts saveSecure), bu yüzden başarısızlık SESSİZ OLAMAZ.
  */
 export async function saveTelegramConfig(cfg: TelegramConfig): Promise<boolean> {
+  stopTelegramPolling(); // revoke the old chat before changing any credentials
   const r = await Promise.all([
     saveSecure(SECURE_BOT_TOKEN, cfg.botToken),
     saveSecure(SECURE_CHAT_ID, cfg.chatId),
@@ -97,6 +98,8 @@ export interface TgUpdate {
 
 let pollOffset = 0;
 let pollTimer: any = null;
+let pollInFlight = false;
+let pollGeneration = 0;
 
 export async function fetchTelegramUpdates(token: string): Promise<TgUpdate[]> {
   const url = `${telegramApiUrl(token, 'getUpdates')}?offset=${pollOffset}&timeout=0`;
@@ -107,69 +110,63 @@ export async function fetchTelegramUpdates(token: string): Promise<TgUpdate[]> {
   return data.result || [];
 }
 
-/**
- * Aynı anda iki kez başlatılmaya karşı kilit.
- *
- * YARIŞ: bu fonksiyon async; `await getTelegramConfig()` noktasında iki
- * çağrı iç içe girerse ikisi de `pollTimer` boş görüp İKİ zamanlayıcı
- * kurardı → her 15 sn'de Telegram iki kez yoklanır (kota + çift yanıt).
- * `starting` kilidi bunu engeller.
- */
-let starting = false;
-
+/** Replacing or stopping a pending start invalidates its generation. */
 export async function startTelegramPolling(onMessage: (text: string, chatId: string) => Promise<string | void>, intervalMs = 15000): Promise<void> {
-  if (starting) return; // zaten kuruluyor
-  starting = true;
-  try {
+  stopTelegramPolling();
+  const generation = pollGeneration;
   const cfg = await getTelegramConfig();
-  if (!cfg.enabled || !cfg.botToken) return;
-  if (pollTimer) clearInterval(pollTimer);
+  if (generation !== pollGeneration || !cfg.enabled || !cfg.botToken || !cfg.chatId.trim()) return;
 
   // load offset from storage?
   const storedOffset = await getSecure('telegram_poll_offset');
+  if (generation !== pollGeneration) return;
   if (storedOffset) pollOffset = parseInt(storedOffset, 10) || 0;
 
   pollTimer = setInterval(async () => {
+    if (pollInFlight || generation !== pollGeneration) return;
+    pollInFlight = true;
     try {
       const updates = await fetchTelegramUpdates(cfg.botToken);
+      if (generation !== pollGeneration) return;
       for (const u of updates) {
+        if (generation !== pollGeneration) return;
+        if (u.update_id < pollOffset) continue;
         pollOffset = u.update_id + 1;
         await saveSecure('telegram_poll_offset', String(pollOffset));
+        if (generation !== pollGeneration) return;
         const msg = u.message;
-        if (!msg?.text) continue;
+        // A bot can receive messages from anyone who discovers it. Only the
+        // explicitly configured chat can invoke the assistant or see context.
+        if (!msg?.text || String(msg.chat?.id) !== cfg.chatId.trim()) continue;
         const text = msg.text.trim();
         if (!text) continue;
         // ignore commands like /start
         if (text.startsWith('/')) continue;
 
-        // Yanıt üret: son sohbet + hafıza bağlamıyla
+        // Same intent-gated personal context as the local chat. Telegram is
+        // a read-only chat surface: it does not execute write actions.
         let reply = '';
         try {
-          const history = await getChatHistory(20);
-          const ctx = history.map(h=>({ role: h.role as 'user'|'assistant', content: h.content }));
-          ctx.push({ role:'user' as const, content: text });
-          reply = await chatWithYanki(ctx, { model: 'fleet' });
+          const result = await askYankiSmart({ text, selectedModel: 'auto', tag: 'telegram' });
+          reply = result.text;
         } catch (e:any) { reply = `Hata: ${e.message}`; }
+        if (generation !== pollGeneration) return;
 
         // Telegram'a gönder
-        try { await sendTelegramMessage(reply); } catch {}
-
-        // Callback (app içinde de göster)
-        try { await onMessage(text, String(msg.chat.id)); } catch {}
+        try { await sendTelegramMessage(reply, cfg); } catch {}
+        if (generation !== pollGeneration) return;
 
         // Yankı'ya kaydet
         await saveChatMessage({ id: `tg-${Date.now()}-${u.update_id}`, role:'user', content:`[Telegram] ${text}`, createdAt: Date.now() });
         await saveChatMessage({ id: `tg-a-${Date.now()}-${u.update_id}`, role:'assistant', content: reply, createdAt: Date.now()+1 });
+        if (generation === pollGeneration) { try { await onMessage(text, String(msg.chat.id)); } catch {} }
       }
-    } catch (e) { console.warn('telegram poll', e); }
+    } catch (e) { console.warn('telegram poll', e); } finally { pollInFlight = false; }
   }, intervalMs);
-  } finally {
-    // Kilit HER durumda serbest bırakılır (ayarlar kapalıysa, hata olursa).
-    starting = false;
-  }
 }
 
 export function stopTelegramPolling() {
+  pollGeneration++;
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 

@@ -1,3 +1,15 @@
+/** A read/question about reminders must never create a new one. */
+export function isReminderCreateIntent(text: string): boolean {
+  const t = text.toLocaleLowerCase('tr-TR').trim();
+  const readRequest = /(hatırlatıcılar|hatirlaticilar|reminders|hatırlatıcılarım|hatirlaticilarim)/.test(t)
+    && /(göster|goster|listele|bak|oku|neler|hangi|var mı|var mi|özet|ozet|kontrol|kaç|kac)/.test(t);
+  if (readRequest || /hat[ıi]rlatma(?:$|[^\p{L}])/u.test(t) && !/hat[ıi]rlatma\s+(?:kur|ekle|oluştur|olustur|ayarla)(?=$|[^\p{L}])/u.test(t)) return false;
+  if (/(hat[ıi]rlat(?=$|[^\p{L}]|[ıi]r\s|abilir)|hat[ıi]rlatma (?:kur|ekle|oluştur|olustur|ayarla)(?=$|[^\p{L}])|hat[ıi]rlat[ıi]c[ıi].*(?:kur|ekle|oluştur|olustur|ayarla)(?=$|[^\p{L}])|reminder.*(?:set|create))/u.test(t)) return true;
+  // Keep the existing terse "30 dk sonra çay" shorthand, but not questions.
+  return /\d+\s*(dakika|dk|saat)\s*sonra/.test(t) && t.length < 80 &&
+    !/(\?|\bne\b|neler|hangi|var mı|var mi|kaç|kac|yapacağım|yapacagim)/.test(t);
+}
+
 /** Pure Turkish natural-language reminder date/time parsing. */
 // --- TR zaman ayrıştırıcı ---
 // Desteklenenler:

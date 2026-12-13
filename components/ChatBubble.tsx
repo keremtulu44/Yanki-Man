@@ -119,7 +119,7 @@ function StreamCursor({ hasText }: { hasText: boolean }) {
   }, [blink]);
   return (
     <View style={styles.cursorRow}>
-      {!hasText ? <Text style={styles.cursorHint}>düşünüyor…</Text> : null}
+      {!hasText ? <Text style={styles.cursorHint}>İsteğini değerlendiriyorum…</Text> : null}
       <Animated.View style={[styles.cursor, { opacity: blink }]} />
     </View>
   );

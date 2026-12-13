@@ -68,9 +68,9 @@ console.log('\n[telegram — çift zamanlayıcı yarışı]');
 {
   const fs = require('fs');
   const src = fs.readFileSync('lib/telegram.ts', 'utf8');
-  ok(/let starting = false/.test(src), 'başlatma kilidi var');
-  ok(/if \(starting\) return/.test(src), 'ikinci eşzamanlı çağrı yok sayılır');
-  ok(/finally \{[\s\S]{0,120}starting = false;/.test(src), 'kilit her durumda bırakılır');
+  ok(/const generation = pollGeneration/.test(src), 'başlatmada nesil yakalanır');
+  ok(/generation !== pollGeneration/.test(src), 'eski asenkron başlatma geçersiz kılınır');
+  ok(/pollInFlight/.test(src), 'örtüşen ağ yoklaması engellenir');
   ok(/stopTelegramPolling[\s\S]{0,120}clearInterval\(pollTimer\)/.test(src), 'durdurma zamanlayıcıyı temizler');
 }
 

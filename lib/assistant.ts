@@ -8,15 +8,21 @@ import { ChatMessage, chatWithYanki, isApiReady } from './apiwrapper';
 import { buildSmartContext } from './memory';
 import { getChatHistory } from './storage';
 import { resolveModel, systemAddon, RouteDecision } from './router';
-import { cacheKey, getCached, isCacheable, setCached } from './cache';
+import { ResearchContextSnapshot, researchContextMessage } from './assistant-context';
 
 export interface AskSmartOptions {
   text: string;
   /** 'auto' | 'fast' | 'fleet' | 'deep' | 'web' */
   selectedModel: string;
   previousModel?: string;
+  /** Prevent the asynchronously persisted current message being sent twice. */
+  currentMessageId?: string;
+  /** Explicitly selected research card; no action is executed from its content. */
+  researchContext?: ResearchContextSnapshot;
   onDelta?: (chunk: string, full: string) => void;
   onRoute?: (route: RouteDecision) => void;
+  /** Bu turda modele gönderilen yerel veri kategorileri (içerik değil). */
+  onContext?: (labels: string[]) => void;
   signal?: AbortSignal;
   /** Ölçüm etiketi */
   tag?: string;
@@ -27,6 +33,8 @@ export interface AskSmartResult {
   route: RouteDecision;
   ms: number;
   cached: boolean;
+  contextLabels: string[];
+  actualModel: string;
   tokens: { input: number; output: number };
 }
 
@@ -38,30 +46,38 @@ export async function askYankiSmart(opts: AskSmartOptions): Promise<AskSmartResu
   const route = resolveModel(opts.selectedModel, opts.text, opts.previousModel);
   opts.onRoute?.(route);
 
-  // Önbellek: aynı soru kısa sürede tekrar sorulduysa hiç istek atmadan dön.
-  if (isCacheable(route)) {
-    const hit = getCached(cacheKey(route, opts.text));
-    if (hit) {
-      // UI aynı şekilde dolsun diye tek parça halinde gönderilir
-      opts.onDelta?.(hit.text, hit.text);
-      return { text: hit.text, route, ms: 0, cached: true, tokens: { input: 0, output: 0 } };
-    }
-  }
-
+  // Yanıt geçmişe ve değişebilen yerel verilere bağlıdır. Yalnız soru metniyle
+  // önbellek kullanmak bayat veya başka bağlama ait cevaplara yol açar.
   const all = await getChatHistory(200);
   const light = route.kind === 'quick';
   const context = await buildSmartContext(opts.text, all, {
     light,
     keepRecent: route.historyLimit,
+    currentMessageId: opts.currentMessageId,
   });
+
+  const personal = context.find((item) => item.role === 'system' && item.content.startsWith('[KULLANICININ YEREL VERİLERİ'))?.content || '';
+  const contextLabels = [
+    ['NOT/KAYITLAR', 'Kayıtlar'], ['GÖREV/PROJE KAYITLARI', 'Görevler'],
+    ['NOT/GÖREV KAYITLARI', 'Kayıtlar'], ['BEKLEYEN HATIRLATICILAR', 'Hatırlatıcılar'],
+    ['ETKİN TAKİPLER', 'Takipler'], ['ETKİN RUTİNLER', 'Rutinler'],
+    ['ARAŞTIRMA GEÇMİŞİ', 'Araştırmalar'], ['KAYITLI HAFIZA', 'Hafıza'],
+  ].filter(([marker]) => personal.includes(marker)).map(([, label]) => label);
+  if (context.some((item) => item.role === 'system' && item.content.startsWith('[HAFIZA'))) contextLabels.push('Hafıza');
+  if (context.some((item) => item.role === 'system' && /^\[(?:ÖZETLER|ESKİ SOHBET|İLGİLİ GEÇMİŞ)/.test(item.content))) contextLabels.push('Sohbet özeti');
+  if (context.some((item) => item.role === 'user' || item.role === 'assistant')) contextLabels.push('Sohbet geçmişi');
+  if (opts.researchContext) contextLabels.push('Seçili araştırma');
+  opts.onContext?.([...new Set(contextLabels)]);
 
   const messages: ChatMessage[] = [
     { role: 'system', content: systemAddon(route) },
     ...context,
+    ...(opts.researchContext ? [{ role: 'system' as const, content: researchContextMessage(opts.researchContext) }] : []),
     { role: 'user', content: opts.text },
   ];
 
   const t0 = Date.now();
+  let actualModel: string = route.model;
   const text = await chatWithYanki(messages, {
     model: route.model,
     max_tokens: route.maxTokens,
@@ -70,15 +86,17 @@ export async function askYankiSmart(opts: AskSmartOptions): Promise<AskSmartResu
     onDelta: opts.onDelta,
     signal: opts.signal,
     tag: opts.tag || route.kind,
+    onModel: (model) => { actualModel = model; },
   });
 
   const inputChars = messages.map((m) => m.content).join(' ').length;
-  setCached(cacheKey(route, opts.text), text, route);
   return {
     text,
     route,
     ms: Date.now() - t0,
     cached: false,
+    actualModel,
+    contextLabels: [...new Set(contextLabels)],
     tokens: {
       input: Math.ceil(inputChars / 3.5),
       output: Math.ceil(text.length / 3.5),

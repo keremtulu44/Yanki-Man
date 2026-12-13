@@ -82,7 +82,7 @@ günlük istek kapasitesini yarıya indirir (≈266 → ≈133). Yankı bunun ye
 **yerel, deterministik bir router** kullanır: 0 ms, 0 ek istek, cevap için tek API çağrısı.
 
 ```
-ses/metin → yerel router → önbellek → hafıza bağlamı → TEK API çağrısı (akış) → yanıt
+ses/metin → yerel router → ilgili hafıza ve kişisel bağlam → API çağrısı (akış) → yanıt
                                                         ↓ kullanıcı isterse
                                                     “Detaylandır” (1 istek)
 ```
@@ -226,7 +226,7 @@ GitHub → Settings → Secrets and variables → Actions:
 
 - **React Native / Expo SDK 52**, Expo Router 4, TypeScript strict
 - **STT:** `expo-speech-recognition` (cihazın Google tanıyıcısı, TR/EN)
-- **TTS:** `expo-speech` — cihazdaki Türkçe sesler arasından seçim, örnek dinleme, perde/hız
+- **TTS:** `expo-speech` ile cihazda seçili Türkçe konuşma motoru kullanılır. Google veya ayrıca kurulan HayaiTTS seçilebilir; motor ve Türkçe ses paketi APK içinde değildir. Yerel bir ses seçilmesi çevrimdışı kullanım için gereklidir; bazı motorlar internete erişebilir. [Ayrıntılar](docs/AI-BAGLAM-VE-EDGE-TTS.md) · [Yerleşik motor araştırması](docs/SES-MOTORU-ARASTIRMASI.md)
 - **Veri:** `expo-sqlite` (geçmiş, hafıza, kullanım) + `expo-secure-store` (anahtar, tercih)
 - **UI:** RN Animated, LinearGradient, Manrope, Ionicons
 - **CI:** GitHub Actions → imzalı APK + artifact + release (EAS yok)

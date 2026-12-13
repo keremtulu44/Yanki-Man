@@ -10,7 +10,6 @@ import { getApiConfig, setApiConfig, probeApiCapabilities, ApiCapabilities } fro
 import { UsageSummary, DAILY_BUDGET_TOKENS } from '../../lib/metrics';
 import { openAppSettings, openExactAlarmSettings, openTtsInstallScreen, requestNotifications, openNotificationListenerSettings, openSamsungBatterySettings } from '../../lib/permissions';
 import { FOLLOWUP_MAX_MS, FOLLOWUP_MIN_MS } from '../../lib/voice-session';
-import { clearAzureTtsKey, getAzureTtsConfig, saveAzureTtsConfig } from '../../lib/azure-tts';
 import { buildDiagnosticReport } from '../../lib/media-diag';
 import * as Device from 'expo-device';
 import * as Clipboard from 'expo-clipboard';
@@ -62,11 +61,6 @@ export function SettingsSheet({
   const [caps, setCaps] = useState<ApiCapabilities | null>(null);
   const [diag, setDiag] = useState<string | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
-  const [azureKeyInput, setAzureKeyInput] = useState('');
-  const [azureRegion, setAzureRegion] = useState('');
-  const [azureConfigured, setAzureConfigured] = useState(false);
-  const [azureSaving, setAzureSaving] = useState(false);
-  const [azureMessage, setAzureMessage] = useState<string | null>(null);
 
   /* --- tuş atama (dosya köprüsü) --- */
   const [keymap, setKeymap] = useState<Keymap>(DEFAULT_KEYMAP);
@@ -153,16 +147,6 @@ export function SettingsSheet({
       const c = getApiConfig();
       setUrl(c.url);
       setKey(c.key);
-      setAzureKeyInput('');
-      getAzureTtsConfig()
-        .then((azure) => {
-          setAzureRegion(azure.region);
-          setAzureConfigured(!!azure.key && !!azure.region);
-        })
-        .catch(() => {
-          setAzureRegion('');
-          setAzureConfigured(false);
-        });
       onRefreshUsage();
     }
   }, [visible]);
@@ -194,41 +178,6 @@ export function SettingsSheet({
       setEditing(false);
     } finally {
       setSaving(false);
-    }
-  };
-
-  const saveAzure = async () => {
-    setAzureSaving(true);
-    setAzureMessage(null);
-    try {
-      const patch: { key?: string; region: string } = { region: azureRegion.trim() };
-      if (azureKeyInput.trim()) patch.key = azureKeyInput.trim();
-      const saved = await saveAzureTtsConfig(patch);
-      setAzureKeyInput('');
-      setAzureConfigured(!!saved.key && !!saved.region);
-      setAzureMessage(saved.key && saved.region
-        ? prefs.naturalVoice
-          ? 'Azure Speech kaydedildi; Neural ses kullanıma hazır.'
-          : 'Azure Speech kaydedildi. Kullanmak için Ayarlar → Ses bölümünde Azure seçeneğini aç.'
-        : 'Bölge kaydedildi. Anahtarı ekleyince Azure sesi etkinleşir.');
-    } catch {
-      setAzureMessage('Kaydedilemedi. Anahtarı ve bölgeyi yeniden kontrol et.');
-    } finally {
-      setAzureSaving(false);
-    }
-  };
-
-  const removeAzureKey = async () => {
-    setAzureSaving(true);
-    try {
-      await clearAzureTtsKey();
-      setAzureKeyInput('');
-      setAzureConfigured(false);
-      setAzureMessage('Azure anahtarı cihazdan silindi; yerel ses kullanılacak.');
-    } catch {
-      setAzureMessage('Anahtar silinemedi. Tekrar dene.');
-    } finally {
-      setAzureSaving(false);
     }
   };
 
@@ -335,61 +284,6 @@ export function SettingsSheet({
         ) : null}
       </Card>
 
-      {/* Azure Speech TTS */}
-      <Card style={{ gap: 10 }}>
-        <SectionTitle title="Doğal Türkçe ses · Azure Speech" icon="volume-high-outline" />
-        <View style={styles.row}>
-          <Pill
-            size="sm"
-            tone={azureConfigured ? 'teal' : 'neutral'}
-            label={
-              !azureConfigured
-                ? 'Yerel ses kullanılacak'
-                : prefs.naturalVoice
-                  ? 'Azure Neural hazır · çevrimiçi'
-                  : 'Azure kayıtlı · cihaz sesi seçili'
-            }
-          />
-        </View>
-        <TextInput
-          value={azureKeyInput}
-          onChangeText={setAzureKeyInput}
-          placeholder={azureConfigured ? 'Kayıtlı anahtar korunuyor · değiştirmek için yenisini gir' : 'Azure Speech resource key'}
-          placeholderTextColor={theme.colors.textDim}
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-          style={styles.input}
-          accessibilityLabel="Azure Speech resource key"
-        />
-        <TextInput
-          value={azureRegion}
-          onChangeText={setAzureRegion}
-          placeholder="Azure bölgesi · ör. eastus, westeurope"
-          placeholderTextColor={theme.colors.textDim}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={styles.input}
-          accessibilityLabel="Azure Speech bölgesi"
-        />
-        <View style={styles.row}>
-          <Pressable onPress={saveAzure} disabled={azureSaving} style={styles.primaryBtn}>
-            {azureSaving ? <ActivityIndicator size="small" color={theme.colors.textOnPrimary} /> : <Text style={styles.primaryBtnText}>Azure ayarlarını kaydet</Text>}
-          </Pressable>
-          {azureConfigured ? (
-            <Pressable onPress={removeAzureKey} disabled={azureSaving} style={styles.ghostBtn}>
-              <Text style={styles.ghostBtnText}>Anahtarı sil</Text>
-            </Pressable>
-          ) : null}
-        </View>
-        {azureMessage ? <Text style={styles.hint}>{azureMessage}</Text> : null}
-        <Text style={styles.hint}>
-          Resource key ve bölgeyi Azure portalındaki Speech kaynağından al. Anahtar yalnızca cihazın SecureStore alanında saklanır; APK’ya veya veritabanına yazılmaz.
-          {'\n'}Not: istek cihazdan Azure’a giderken anahtar ağ erişimi olan istemci ortamında kullanılır. Daha güçlü sır koruması için arka uç proxy gerekir.
-          {'\n'}Azure kullanılamazsa Yankı otomatik olarak cihazın yerel konuşma motoruna döner. Çevrimiçi kullanım kota ve hizmet koşullarına tabidir.
-        </Text>
-      </Card>
-
       {/* İzinler */}
       <Card style={{ gap: 10 }}>
         <SectionTitle title="Sistem izinleri" icon="shield-checkmark-outline" />
@@ -488,7 +382,7 @@ export function SettingsSheet({
           <View style={{ flex: 1, gap: 1 }}>
             <Text style={styles.value}>Ses ve ton</Text>
             <Text style={styles.hint}>
-              {prefs.naturalVoice || !prefs.voiceId ? 'Otomatik · en doğal ses' : 'Seçili ses'} · perde{' '}
+              {prefs.naturalVoice || !prefs.voiceId ? 'Otomatik · cihaz sesi' : 'Seçili ses'} · perde{' '}
               {prefs.pitch.toFixed(2)} · hız {prefs.rate.toFixed(2)}
             </Text>
           </View>

@@ -1,19 +1,11 @@
 /**
- * Yankı — Azure Neural TTS first, with an Expo Speech local fallback.
- * Azure keys remain in SecureStore; if credentials/network/playback fail, the
- * answer continues through the device speech engine. One playback at a time.
+ * Yankı — Android/iOS cihaz konuşma motoru. Aynı anda tek okuma.
  */
 import * as Speech from 'expo-speech';
-import { Audio, InterruptionModeAndroid, InterruptionModeIOS } from 'expo-av';
-import { Platform } from 'react-native';
-import { getLocalTtsFallbackSettings, LocalTtsSettings, validateVoiceId } from './tts-voice-core';
-import {
-  deleteAzureSpeechFile,
-  getAzureTtsConfig,
-  isAzureTtsConfigured,
-  synthesizeAzureSpeech,
-  AZURE_TTS_VOICES,
-} from './azure-tts';
+import { toSpeech } from './text';
+import { chunkText } from './tts-chunks';
+export { chunkText } from './tts-chunks';
+import { getLocalTtsFallbackSettings, voiceNetworkStatus, LocalTtsSettings, validateVoiceId } from './tts-voice-core';
 
 export type TTSState = 'idle' | 'speaking' | 'paused';
 
@@ -26,8 +18,8 @@ export interface VoiceOption {
   language: string;
   quality: string;
   gender: VoiceGender;
-  /** true → çevrimiçi (network/cloud) ses; daha doğal ama internet ister */
-  network: boolean;
+  /** Motorun bildirdiği bilgi; eski sürümler veya diğer platformlarda bilinmeyebilir. */
+  networkStatus: 'local' | 'network' | 'unknown';
 }
 
 export interface SpeakOptions {
@@ -35,17 +27,13 @@ export interface SpeakOptions {
   pitch?: number;
   rate?: number;
   voice?: string;
-  /** Kullanıcının seçtiği cihaz sesi; bu seçim Azure Neural’ı devre dışı bırakır. */
+  /** Kullanıcının seçtiği cihaz sesi. */
   preferVoiceId?: string | null;
-  /** Azure örnek dinlemesinde anlık Neural voice override */
-  azureVoice?: string;
-  /** Azure’ı açıkça devre dışı bırakıp cihaz TTS’ini kullan */
-  useAzure?: boolean;
+  /** Android’in seçili motorunun varsayılan sesini dene. */
+  systemDefault?: boolean;
   onDone?: () => void;
   onStopped?: () => void;
   onError?: (err: string) => void;
-  /** Informational fallback notice; the answer may still finish successfully. */
-  onNotice?: (message: string) => void;
 }
 
 const DEFAULT_LANGUAGE = 'tr-TR';
@@ -57,10 +45,13 @@ let runToken = 0;
 let engineWarmed = false;
 let lastVoiceCache: VoiceOption[] | null = null;
 let lastLocalTtsError: string | null = null;
-let activeAzureSound: Audio.Sound | null = null;
-let activeAzureAbort: AbortController | null = null;
-let activeAzureUri: string | null = null;
-let cancelAzurePlayback: (() => void) | null = null;
+let cancelLocal: (() => void) | null = null;
+// A delayed stop must not overtake a later speak/stop call.
+let stopQueue: Promise<void> = Promise.resolve();
+function stopDeviceSpeech(): Promise<void> {
+  stopQueue = stopQueue.then(async () => { try { await Speech.stop(); } catch {} });
+  return stopQueue;
+}
 
 /* ------------------------------------------------------------------ durum --- */
 function notify(state: TTSState) {
@@ -90,9 +81,6 @@ function guessGender(id: string, name: string): VoiceGender {
   return 'bilinmiyor';
 }
 
-function isNetworkVoice(id: string, name: string): boolean {
-  return /(network|cloud|online|-x-)/i.test(`${id} ${name}`);
-}
 
 /**
  * Cihazdaki Türkçe sesler.
@@ -120,7 +108,7 @@ export async function getVoicesList(): Promise<VoiceOption[]> {
             language: lang,
             quality: String((v as any).quality ?? ''),
             gender: guessGender(v.identifier, v.name || ''),
-            network: isNetworkVoice(v.identifier, v.name || ''),
+            networkStatus: voiceNetworkStatus(v.identifier, v.name || '', (v as typeof v & { requiresNetwork?: boolean }).requiresNetwork),
           };
         });
         const turkish = options.filter((v) => /^tr(?:-|$)/i.test(v.language));
@@ -157,8 +145,9 @@ function scoreVoice(v: VoiceOption): number {
   // erkek ses öncelikli: kullanıcı "kadın ve kötü" dedi
   if (v.gender === 'erkek') score -= 4;
   if (v.gender === 'kadın') score += 2;
-  // doğal ağ sesi cihazdaki sentetik sesten çok daha iyi
-  if (v.network) score -= 3;
+  // Ücretsiz/yerel kullanıma öncelik ver; motor bildirimi garanti değildir.
+  if (v.networkStatus === 'local') score -= 100;
+  else if (v.networkStatus === 'network') score += 100;
   if (/enhanced|high/i.test(v.quality)) score -= 2;
   return score;
 }
@@ -183,36 +172,6 @@ export async function voiceSupport(language = DEFAULT_LANGUAGE): Promise<{
 }
 
 /* ------------------------------------------------------------ metin dilimi --- */
-
-/** Uzun yanıtı cümlelere böl: tek tek okununca monotonluk ve takılma azalır. */
-export function chunkText(text: string, maxLen = 190): string[] {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  if (clean.length <= maxLen) return [clean];
-
-  const parts = clean.match(/[^.!?…;:]+[.!?…;:]?/g) ?? [clean];
-  const chunks: string[] = [];
-  let buf = '';
-
-  for (const raw of parts) {
-    const piece = raw.trim();
-    if (!piece) continue;
-    if ((buf + ' ' + piece).trim().length > maxLen && buf) {
-      chunks.push(buf.trim());
-      buf = piece;
-    } else {
-      buf = (buf + ' ' + piece).trim();
-    }
-  }
-  if (buf.trim()) chunks.push(buf.trim());
-
-  // Noktalama yoksa düz kes
-  if (chunks.length === 1 && chunks[0].length > maxLen) {
-    const long = chunks.pop() as string;
-    for (let i = 0; i < long.length; i += maxLen - 10) chunks.push(long.slice(i, i + maxLen - 10));
-  }
-  return chunks.filter(Boolean);
-}
 
 /* --------------------------------------------------------------- motor --- */
 
@@ -251,8 +210,11 @@ function speakOnce(
       if (settled) return;
       settled = true;
       clearTimeout(watchdog);
+      if (cancelLocal === cancel) cancelLocal = null;
       resolve(result);
     }
+    const cancel = () => finish('stopped');
+    cancelLocal = cancel;
     try {
       Speech.speak(text, {
         language: opts.language,
@@ -262,6 +224,7 @@ function speakOnce(
         onDone: () => finish('done'),
         onStopped: () => finish('stopped'),
         onError: (error: any) => {
+          if (settled) return;
           const detail = [error?.code, error?.message].filter(Boolean).join(': ');
           lastLocalTtsError = detail || 'Android konuşma motoru hata callback’i döndürdü.';
           finish('error');
@@ -276,97 +239,14 @@ function speakOnce(
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function resolveVoiceId(voices: VoiceOption[], prefer?: string | null, explicit?: string): string | undefined {
+function resolveVoiceId(voices: VoiceOption[], prefer?: string | null, explicit?: string, offlineFirst = false): string | undefined {
   // Saved IDs can become stale after a Google TTS update or package refresh.
   // Only pass an ID currently reported by Android; otherwise let Android pick
   // its configured tr-TR default instead of failing the entire utterance.
   const requested = explicit || prefer;
   const valid = validateVoiceId(voices.map((voice) => voice.id), requested);
   if (valid) return valid;
-  return pickBestVoice(voices)?.id;
-}
-
-async function stopAzurePlayback() {
-  activeAzureAbort?.abort();
-  activeAzureAbort = null;
-  cancelAzurePlayback?.();
-  cancelAzurePlayback = null;
-  const sound = activeAzureSound;
-  if (sound) {
-    try {
-      await sound.stopAsync();
-    } catch {}
-  }
-}
-
-async function speakAzureChunk(
-  text: string,
-  token: number,
-  rate: number,
-  pitch: number,
-  voiceOverride?: string | null,
-): Promise<'done' | 'stopped'> {
-  const config = await getAzureTtsConfig();
-  if (!isAzureTtsConfigured(config)) throw new Error('Azure Speech anahtarı veya bölgesi eksik.');
-  if (voiceOverride && AZURE_TTS_VOICES.some((voice) => voice.id === voiceOverride)) {
-    config.voice = voiceOverride;
-  }
-  const controller = new AbortController();
-  activeAzureAbort = controller;
-  const uri = await synthesizeAzureSpeech(text, config, controller.signal, { rate, pitch });
-  activeAzureUri = uri;
-  if (token !== runToken) {
-    await deleteAzureSpeechFile(uri);
-    activeAzureUri = null;
-    return 'stopped';
-  }
-
-  const sound = new Audio.Sound();
-  activeAzureSound = sound;
-  await Audio.setAudioModeAsync({
-    allowsRecordingIOS: false,
-    interruptionModeIOS: InterruptionModeIOS.DoNotMix,
-    playsInSilentModeIOS: true,
-    staysActiveInBackground: Platform.OS === 'android',
-    interruptionModeAndroid: InterruptionModeAndroid.DuckOthers,
-    shouldDuckAndroid: true,
-    playThroughEarpieceAndroid: false,
-  });
-
-  let result: 'done' | 'stopped' | 'error' = 'error';
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const finished = new Promise<'done' | 'stopped' | 'error'>((resolve) => {
-      let settled = false;
-      const finish = (value: 'done' | 'stopped' | 'error') => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        resolve(value);
-      };
-      cancelAzurePlayback = () => finish('stopped');
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) finish('done');
-        else if (!status.isLoaded && status.error) finish('error');
-      });
-      timer = setTimeout(() => finish('error'), Math.max(12_000, text.length * 100));
-    });
-    await sound.loadAsync({ uri }, { shouldPlay: true });
-    result = await finished;
-  } finally {
-    if (timer) clearTimeout(timer);
-    sound.setOnPlaybackStatusUpdate(null);
-    try {
-      await sound.unloadAsync();
-    } catch {}
-    if (activeAzureSound === sound) activeAzureSound = null;
-    if (activeAzureAbort === controller) activeAzureAbort = null;
-    if (activeAzureUri === uri) activeAzureUri = null;
-    cancelAzurePlayback = null;
-    await deleteAzureSpeechFile(uri);
-  }
-  if (result === 'error') throw new Error('Azure Speech ses dosyası oynatılamadı.');
-  return result;
+  return pickBestVoice(offlineFirst ? voices.filter((voice) => voice.networkStatus !== 'network') : voices)?.id;
 }
 
 /**
@@ -374,63 +254,32 @@ async function speakAzureChunk(
  * Aynı anda tek okuma: yeni çağrı öncekini iptal eder.
  */
 export async function speak(text: string, opts: SpeakOptions = {}): Promise<boolean> {
-  if (!text?.trim()) return false;
+  text = toSpeech(text || '');
+  if (!text) return false;
 
   const token = ++runToken;
-  // Önceki okumayı bitir (Azure oynatımı, ağ isteği ve yerel TTS birlikte).
-  await stopAzurePlayback();
-  try {
-    await Speech.stop();
-  } catch {}
+  // Önceki çağrıyı yerel callback gelmese bile tamamla.
+  cancelLocal?.();
+  if (token !== runToken) return false;
+  await stopDeviceSpeech();
+  if (token !== runToken) return false;
 
   const rate = clamp(opts.rate ?? parseFloat(process.env.EXPO_PUBLIC_TTS_RATE || '0.97'), 0.5, 1.5);
   const pitch = clamp(opts.pitch ?? parseFloat(process.env.EXPO_PUBLIC_TTS_PITCH || '0.88'), 0.6, 1.4);
   const language = opts.language || DEFAULT_LANGUAGE;
-  const isAzureVoice = (id?: string | null) => !!id && AZURE_TTS_VOICES.some((voice) => voice.id === id);
-  const localVoice = isAzureVoice(opts.voice) ? undefined : opts.voice;
-  const localPreference = isAzureVoice(opts.preferVoiceId) ? null : opts.preferVoiceId;
-  const availableLocalVoices = await getVoicesList();
-  const selectedLocalVoice = resolveVoiceId(availableLocalVoices, localPreference, localVoice);
-  const localSettings = { language, pitch, rate, voice: selectedLocalVoice };
+  const localVoice = opts.voice;
+  const localPreference = opts.preferVoiceId;
   if (token !== runToken) return false;
-
-  await warmUpTTS();
   notify('speaking');
 
-  let localText = text;
-  const azureConfig = await getAzureTtsConfig();
+  const availableLocalVoices = await getVoicesList();
+  const selectedLocalVoice = opts.systemDefault ? undefined : resolveVoiceId(availableLocalVoices, localPreference, localVoice, true);
+  const localSettings = { language, pitch, rate, voice: selectedLocalVoice };
   if (token !== runToken) return false;
-  const azureVoice = opts.azureVoice || (isAzureVoice(opts.voice) ? opts.voice : isAzureVoice(opts.preferVoiceId) ? opts.preferVoiceId : undefined);
-  const useAzure = opts.useAzure !== false && isAzureTtsConfigured(azureConfig) &&
-    (!opts.preferVoiceId || isAzureVoice(opts.preferVoiceId) || !!opts.azureVoice || isAzureVoice(opts.voice));
-  if (useAzure) {
-    const azureChunks = chunkText(text, 1100);
-    let nextFallbackChunk = 0;
-    try {
-      for (let i = 0; i < azureChunks.length; i++) {
-        if (token !== runToken) return false;
-        const result = await speakAzureChunk(azureChunks[i], token, rate, pitch, azureVoice);
-        if (result === 'stopped') return false;
-        nextFallbackChunk = i + 1;
-      }
-      if (token !== runToken) return false;
-      notify('idle');
-      opts.onDone?.();
-      return true;
-    } catch (e: any) {
-      await stopAzurePlayback();
-      if (token !== runToken) return false;
-      localText = azureChunks.slice(nextFallbackChunk).join(' ').trim();
-      if (!localText) localText = text;
-      const rawMessage = String(e?.message || '');
-      const friendlyMessage = /network|fetch|socket|internet/i.test(rawMessage)
-        ? 'Azure Speech’e bağlanılamadı.'
-        : rawMessage || 'Azure Speech kullanılamıyor.';
-      opts.onNotice?.(`${friendlyMessage} Yanıt cihazın yerel sesiyle sürüyor.`);
-    }
-  }
+  await warmUpTTS();
+  if (token !== runToken) return false;
 
-  const chunks = chunkText(localText);
+  const chunks = chunkText(text);
   for (let i = 0; i < chunks.length; i++) {
     if (token !== runToken) return false;
     let result = await speakOnce(chunks[i], localSettings);
@@ -438,6 +287,10 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<bool
     // Önce Android'in kendi tr-TR varsayılanına dön; ID listesi bozuk olsa da
     // kurulu varsayılan sesle konuşma şansı kalsın.
     if (result === 'error') {
+      if (token !== runToken) return false;
+      // A watchdog error may leave the engine speaking; stop before retry.
+      await stopDeviceSpeech();
+      if (token !== runToken) return false;
       for (const fallbackSettings of getLocalTtsFallbackSettings(localSettings)) {
         await sleep(280);
         if (token !== runToken) return false;
@@ -471,41 +324,21 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<bool
 export async function speakSample(
   voiceId?: string | null,
   pitch?: number,
-  useAzure?: boolean,
   onError?: (message: string) => void,
+  systemDefault = false,
 ): Promise<boolean> {
-  const isAzureVoice = !!voiceId && AZURE_TTS_VOICES.some((voice) => voice.id === voiceId);
-  return speak(SAMPLE, {
-    preferVoiceId: isAzureVoice ? null : voiceId,
-    azureVoice: isAzureVoice ? voiceId : undefined,
-    useAzure: isAzureVoice || useAzure,
-    pitch,
-    voice: !isAzureVoice ? voiceId || undefined : undefined,
-    onError,
-  });
+  return speak(SAMPLE, { preferVoiceId: voiceId, pitch, voice: voiceId || undefined, onError, systemDefault });
 }
 
 export async function stopSpeaking() {
-  runToken += 1;
-  await stopAzurePlayback();
-  try {
-    await Speech.stop();
-  } catch {}
-  notify('idle');
+  const token = ++runToken;
+  cancelLocal?.();
+  await stopDeviceSpeech();
+  if (token === runToken) notify('idle');
 }
 
 export async function isSpeakingAsync(): Promise<boolean> {
-  if (activeAzureSound) {
-    try {
-      const status = await activeAzureSound.getStatusAsync();
-      if (status.isLoaded && status.isPlaying) return true;
-    } catch {}
-  }
-  try {
-    return await Speech.isSpeakingAsync();
-  } catch {
-    return false;
-  }
+  try { return await Speech.isSpeakingAsync(); } catch { return false; }
 }
 
 export async function getVoices() {

@@ -28,6 +28,9 @@ export function VoiceOverlay({
 }) {
   const insets = useSafeAreaInsets();
   const listening = state === 'listening';
+  const guidance = listening
+    ? 'Mikrofon açık · Konuşmayı bitirince devam edeceğim'
+    : state === 'thinking' ? 'İsteğini hazırlıyorum' : state === 'speaking' ? 'Yanıtını seslendiriyorum' : 'Söylediklerini düzenleyebilirsin';
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel} statusBarTranslucent>
@@ -44,6 +47,10 @@ export function VoiceOverlay({
           <Text style={styles.state}>
             {listening ? 'DİNLİYORUM' : state === 'thinking' ? 'DÜŞÜNÜYORUM' : state === 'speaking' ? 'OKUYORUM' : 'HAZIR'}
           </Text>
+          <View style={styles.statusPill} accessibilityLiveRegion="polite">
+            <View style={[styles.statusDot, !listening && styles.statusDotMuted]} />
+            <Text style={styles.statusHint}>{guidance}</Text>
+          </View>
         </View>
 
         <View style={styles.center}>
@@ -55,7 +62,7 @@ export function VoiceOverlay({
           <View style={styles.transcriptCard}>
             {listening ? (
               <Text style={styles.transcript} numberOfLines={5}>
-                {transcript || 'Seni dinliyorum…'}
+                {transcript || 'Seni dinliyorum. Ne yapmak istersin?'}
               </Text>
             ) : (
               <TextInput
@@ -115,6 +122,10 @@ const styles = StyleSheet.create({
   top: { alignItems: 'center', gap: 2, paddingHorizontal: 24 },
   brand: { ...theme.type.overline, color: theme.colors.textDim, letterSpacing: 4 },
   state: { ...theme.type.label, color: theme.colors.primary, letterSpacing: 2.6, fontSize: 11 },
+  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 12, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 99, borderWidth: 1, borderColor: 'rgba(53,224,191,0.20)', backgroundColor: 'rgba(53,224,191,0.07)' },
+  statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.colors.primary },
+  statusDotMuted: { opacity: 0.45 },
+  statusHint: { ...theme.type.caption, color: theme.colors.textMuted, fontSize: 11 },
   center: { alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   wave: { marginTop: -6 },
   transcriptCard: {

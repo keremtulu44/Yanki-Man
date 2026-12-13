@@ -219,7 +219,7 @@ export const ACTIONS: Record<string, ActionDef> = {
       const limit = Math.max(1, Math.min(Number(p.limit) || 10, 20));
       const q = String(p.query ?? '').trim();
       const rows = q
-        ? await searchRecords(ctx.db, q, limit)
+        ? await searchRecords(ctx.db, q, limit, { type: p.type ? String(p.type) : undefined })
         : await listRecords(ctx.db, {
             ...(p.type ? { type: p.type } : {}),
             limit,

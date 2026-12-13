@@ -35,6 +35,7 @@ import {
   validateParams,
 } from './actions';
 import { getRecord, listRecords, searchRecords, YankiRecord } from './records';
+import { hasPersonalDomain } from './context-filter';
 import { Job, getJob, listJobs, isActiveState } from './jobs';
 import { recordUnsupported } from './backlog';
 import {
@@ -239,6 +240,14 @@ export async function runAssistantTurn(
     }
   }
 
+  // Yalnız başlıkları listeleyen araç cevabı, analiz/özet isteğinin yerine
+  // geçmemeli. Yazma sinyali varsa bu kestirme yapılmaz: onay yolu korunur.
+  const analysisRequest = /(analiz|özet|ozet|değerlendir|degerlendir|karşılaştır|karsilastir|yorumla|incele)/i.test(text);
+  const mutationRequest = /(ekle|oluştur|olustur|kaydet|güncelle|guncelle|değiştir|degistir|düzelt|duzelt|sil|uygula|geri al|geri dön)/i.test(text);
+  if (!opts.propose && hasPersonalDomain(text) && analysisRequest && !mutationRequest) {
+    return { used: false, text: '' };
+  }
+
   // 1) Ucuz ön sinyal — değilse sohbet yolu (ekstra istek harcanmaz).
   if (!opts.propose && !looksLikeAction(text)) return { used: false, text: '' };
 
@@ -266,6 +275,7 @@ export async function runAssistantTurn(
     // SOMUT bir işlem istendi ama araç yok → geliştirme listesine yaz.
     // Her başarısız sohbet buraya düşmez: yalnız model gerçek bir aksiyon
     // önerdiğinde. Düz sohbet cevabı backlog'a dönüşmez.
+    let recorded = false;
     try {
       await recordUnsupported(ctx.db, {
         istek: text.slice(0, 200),
@@ -273,6 +283,7 @@ export async function runAssistantTurn(
         neden: 'bu işlem için tanımlı bir araç yok',
         eksik: `aksiyon: ${proposal.action}`,
       });
+      recorded = true;
     } catch {
       // Backlog yazımı başarısız olsa da kullanıcıya cevabı ver.
     }
@@ -280,7 +291,7 @@ export async function runAssistantTurn(
       used: true,
       text:
         `Bunu henüz yapamıyorum ("${proposal.action}" tanımlı bir işlem değil). ` +
-        'Geliştirme listesine ekledim, sonraki sürümde bakarım.',
+        (recorded ? 'Geliştirme listesine ekledim.' : 'Geliştirme listesine kaydedemedim.'),
       error: `kapsam dışı aksiyon: ${proposal.action}`,
     };
   }
@@ -310,7 +321,7 @@ export async function runAssistantTurn(
   if (res.needsApproval && res.job) {
     return {
       used: true,
-      text: proposal.say || res.preview?.summary || 'Onayını bekliyorum.',
+      text: 'Önizleme hazır. İşlem henüz uygulanmadı; onayını bekliyorum.',
       job: res.job,
       preview: res.preview?.summary,
       needsApproval: true,
@@ -427,7 +438,7 @@ export async function enrichReadOutcome(
   if (actionId === 'record.list') {
     const q = String(params.query ?? '').trim();
     const rows = q
-      ? await searchRecords(db, q, Math.min(Number(params.limit) || 10, 20))
+      ? await searchRecords(db, q, Math.min(Number(params.limit) || 10, 20), { type: params.type ? String(params.type) : undefined })
       : await listRecords(db, {
           ...(params.type ? { type: params.type } : {}),
           limit: Math.min(Number(params.limit) || 10, 20),

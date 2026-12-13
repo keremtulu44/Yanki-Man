@@ -29,7 +29,7 @@ export interface Prefs {
   pitch: number;
   /** İlk açılış tanıtımı bitti mi */
   onboarded: boolean;
-  /** Sesli yanıt için "en doğal sesi" otomatik seç (varsayılan) */
+  /** Sesli yanıt için cihazın sesini otomatik seç (varsayılan) */
   naturalVoice: boolean;
   /**
    * SESLİ TAKİP PENCERESİ (ms).

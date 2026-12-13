@@ -131,15 +131,17 @@ export function ChatScreen({
           />
           <View style={styles.heroBadge}>
             <View style={styles.heroBadgeDot} />
-            <Text style={styles.heroBadgeText}>GECE RADYOSU · HAZIR</Text>
+            <Text style={styles.heroBadgeText}>{mode === 'listening' ? 'MİKROFON AÇIK · DİNLİYORUM' : mode === 'thinking' ? 'YANIT HAZIRLANIYOR' : mode === 'speaking' ? 'YANIT SESLENDİRİLİYOR' : 'GECE RADYOSU · HAZIR'}</Text>
           </View>
           <Orb state={mode} size={188} onPress={onMic} accessibilityLabel="Dokun ve konuş" />
           <View style={styles.heroText}>
             <Text style={styles.heroGreeting}>{greeting()}</Text>
             <Text style={styles.heroSub}>
               {mode === 'listening'
-                ? 'Seni dinliyorum — konuşmayı bitirince kendim gönderirim.'
-                : 'Dokun ve konuş, ya da yaz. Yankı güncel sorularda kendi karar verir.'}
+                ? 'Seni dinliyorum. Konuşmayı bitirince isteğini göndereceğim.'
+                : mode === 'thinking' ? 'İsteğini değerlendiriyorum; birazdan yanıtlayacağım.'
+                : mode === 'speaking' ? 'Yanıtını seslendiriyorum.'
+                : 'Dokun ve konuş, ya da yaz. Yankı seninle birlikte düşünsün.'}
             </Text>
           </View>
           <Waveform active={mode !== 'idle'} height={26} color={mode === 'speaking' ? theme.colors.accent : theme.colors.primary} />
@@ -157,7 +159,7 @@ export function ChatScreen({
             ))}
           </View>
           <Text style={styles.heroFoot}>
-            Yerel yönlendirme · her soru için tek istek · “detaylandır” ile uzat
+            Notların, planların ve merak ettiklerin için buradayım
           </Text>
         </View>
       ) : loading ? (
@@ -197,7 +199,7 @@ export function ChatScreen({
                 <View style={styles.listeningRow}>
                   <Ionicons name="mic" size={12} color={theme.colors.primary} />
                   <Text style={styles.listeningText} numberOfLines={1}>
-                    {partialText || 'Seni dinliyorum…'}
+                    {partialText || 'Mikrofon açık · Seni dinliyorum…'}
                   </Text>
                 </View>
               ) : null}

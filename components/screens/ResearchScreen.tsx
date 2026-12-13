@@ -23,7 +23,7 @@ export function ResearchScreen({
   setInput: (t: string) => void;
   onResearch: (q?: string) => void;
   onDelete: (id: string) => void;
-  onAskYanki: (q: string) => void;
+  onAskYanki: (job: ResearchJob) => void;
   online: boolean;
 }) {
   return (
@@ -44,7 +44,7 @@ export function ResearchScreen({
               </View>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={styles.title}>Derin araştırma</Text>
-                <Text style={styles.sub}>Web araması + derin sentez, kaynaklı</Text>
+                <Text style={styles.sub}>Web modeli + derin sentez; kaynakları kontrol et</Text>
               </View>
               <Pill size="sm" tone="teal" label="web → deep" />
             </View>
@@ -93,7 +93,7 @@ export function ResearchScreen({
 
           {jobs.length === 0 ? (
             <Card padded={false} style={{ marginTop: 10 }}>
-              <EmptyState icon="compass-outline" title="Henüz araştırma yok" body="Bir konu yaz; Yankı web’de arayıp kaynaklarla sentezler." />
+              <EmptyState icon="compass-outline" title="Henüz araştırma yok" body="Bir konu yaz; Yankı web modelinin bulgularını sentezler. Bağlantılar bağımsız doğrulanmaz." />
               <View style={styles.demoRow}>
                 {DEMOS.map((d) => (
                   <Pressable key={d} onPress={() => onResearch(d)} style={styles.demo}>

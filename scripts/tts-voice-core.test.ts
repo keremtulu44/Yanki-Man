@@ -1,6 +1,11 @@
-import { getLocalTtsFallbackSettings, validateVoiceId } from '../lib/tts-voice-core';
+import { getLocalTtsFallbackSettings, isNetworkVoice, voiceNetworkStatus, validateVoiceId } from '../lib/tts-voice-core';
 
 const checks: Array<[boolean, string]> = [
+  [voiceNetworkStatus('x-local', '', true) === 'network', 'native network flag overrides misleading name'],
+  [voiceNetworkStatus('x-network', '', false) === 'local', 'native local flag overrides misleading name'],
+  [voiceNetworkStatus('voice-1', 'Türkçe') === 'unknown', 'unknown metadata is not claimed offline'],
+  [!isNetworkVoice('tr-tr-x-abc-local', 'Türkçe'), 'Google local suffix is not mistaken for an online voice'],
+  [isNetworkVoice('tr-tr-x-abc-network', 'Türkçe'), 'Google network suffix is recognized'],
   [validateVoiceId(['google-tr-1', 'google-en-1'], 'google-tr-1') === 'google-tr-1', 'keeps a currently available selected voice'],
   [validateVoiceId(['google-tr-2'], 'google-tr-1') === undefined, 'rejects a stale ID so the system default can be used'],
   [validateVoiceId([], 'google-tr-1') === undefined, 'uses the Android configured default when enumeration is empty'],

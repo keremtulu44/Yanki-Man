@@ -62,8 +62,8 @@ ses/metin
    │   • devam sorusu → önceki modeli koru
    │   • “önce kısa” ilkesi (quick/general)
    ▼
-[2] Önbellek (lib/cache.ts)                ← 0 istek
-   │   web 3 dk · deep 30 dk · quick 2 saat
+[2] Sohbet yanıt önbelleği KAPALI
+   │   aynı soru değişen geçmiş ve yerel veriye farklı cevap gerektirebilir
    ▼
 [3] Hafıza bağlamı (lib/memory.ts)
    │   light modda 4 mesaj + 2 anı (daha az ön-token → daha hızlı ilk kelime)
@@ -115,7 +115,7 @@ v1.1’de:
 - Uygulama arka plandayken polling durur (`AppState`).
 - Değişim karşılaştırması önce **yerel benzerlik** ile yapılır; LLM’e yalnızca sınırda
   (%72–%96 benzer) durumlarda sorulur. Çoğu kontrolde 0 ek istek.
-- Aynı web sorusu 3 dakika içinde tekrarlanırsa **önbellekten** döner.
+- Sohbet yanıtları artık yalnız soru metnine göre önbelleklenmez; bağlam değişebilir.
 - “Önce kısa” ilkesi çıktı tokenını düşürür (220 vs 1.000), aynı kotayla daha çok soru.
 
 Kaba hesap: 8 saatlik kullanımda 30 dk aralık = 16 tarama × ~1,2 istek ≈ 19 istek
@@ -146,3 +146,5 @@ Kaba hesap: 8 saatlik kullanımda 30 dk aralık = 16 tarama × ~1,2 istek ≈ 19
    otomatik kullanır (kod hazır, `probeApiCapabilities` ile doğrulanır).
 4. **Çok adımlı görevler:** “şunu takip et + her akşam özetle” gibi birleşik istekler için
    yönetici model ancak **nadir** durumlarda (günde birkaç kez) devreye alınmalı.
+
+Güncel kişisel bağlam sınırları ve cihaz TTS değerlendirmesi: [AI bağlamı ve cihaz TTS](AI-BAGLAM-VE-EDGE-TTS.md).

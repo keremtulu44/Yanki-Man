@@ -1,3 +1,4 @@
+import { isReminderCreateIntent } from './reminder-time';
 /**
  * Yankı — Hatırlatıcılar
  *
@@ -120,14 +121,7 @@ export async function notificationsVisible(): Promise<boolean> {
 }
 
 export function isReminderIntent(text: string): boolean {
-  const l = text.toLowerCase();
-  return (
-    l.includes('hatırlat') ||
-    l.includes('hatirlat') ||
-    l.includes('reminder') ||
-    l.startsWith('hatırla') ||
-    (/(\d+)\s*(dakika|dk|saat)\s*sonra/.test(l) && l.length < 80)
-  );
+  return isReminderCreateIntent(text);
 }
 
 export function formatDueAt(ts: number): string {

@@ -54,5 +54,71 @@ replaceExactlyOnce(
   'TTS engine assignment'
 );
 
+// BCP-47 values such as tr-TR must not be passed to Locale(String) as a
+// single language code; Android then falls back to the device's locale.
+replaceExactlyOnce(
+  `      val locale = Locale(it)`,
+  `      val locale = Locale.forLanguageTag(it.replace('_', '-'))`,
+  'BCP-47 language parsing'
+);
+
+// Serialize queue mutation with the initialization callback. A stopped request
+// must never be drained later when a slow TTS service becomes ready.
+replaceExactlyOnce(
+  `    AsyncFunction<Unit>("stop") {
+      textToSpeech.stop()
+    }`,
+  `    AsyncFunction<Unit>("stop") {
+      synchronized(this@SpeechModule) {
+        while (delayedUtterances.isNotEmpty()) {
+          val utterance = delayedUtterances.remove()
+          sendEvent(speakingStoppedEvent, idToMap(utterance.id))
+        }
+        _textToSpeech?.stop()
+      }
+    }`,
+  'stop pending utterances'
+);
+replaceExactlyOnce(
+  `      if (isTextToSpeechReady) {
+        speakOut(id, text, options)
+      } else {
+        delayedUtterances.add(Utterance(id, text, options))
+
+        // init TTS, speaking will be available only after onInit
+        textToSpeech
+      }`,
+  `      synchronized(this@SpeechModule) {
+        if (isTextToSpeechReady) {
+          speakOut(id, text, options)
+        } else {
+          delayedUtterances.add(Utterance(id, text, options))
+          textToSpeech
+        }
+      }`,
+  'synchronized utterance enqueue'
+);
+replaceExactlyOnce(
+  `          language = LanguageUtils.getISOCode(it.locale)
+`,
+  `          language = LanguageUtils.getISOCode(it.locale),
+          requiresNetwork = it.isNetworkConnectionRequired
+`,
+  'native voice network metadata'
+);
+
+const recordFile = path.join(packageRoot, 'android/src/main/java/expo/modules/speech/VoiceRecord.kt');
+let record = fs.readFileSync(recordFile, 'utf8');
+const oldRecord = `  @Field val language: String
+`;
+const newRecord = `  @Field val language: String,
+  @Field val requiresNetwork: Boolean
+`;
+if (!record.includes(newRecord)) {
+  if (record.split(oldRecord).length !== 2) throw new Error('Expected exactly one VoiceRecord language field');
+  record = record.replace(oldRecord, newRecord);
+  fs.writeFileSync(recordFile, record);
+}
+
 fs.writeFileSync(file, source);
 console.log('[postinstall] expo-speech Android TTS engine rebind patch applied');

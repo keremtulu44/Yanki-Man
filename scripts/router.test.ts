@@ -56,6 +56,9 @@ expectModel('bunu biraz aç', 'deep', { previousModel: 'deep' });
 // Elle seçim her zaman kazanır
 expectModel('bugün borsa nasıl', 'fast', { forced: 'fast' });
 
+expectTrue('kişisel plan web aramasına yönelmez', resolveModel('auto', 'bugün ne yapmalıyım').kind === 'personal');
+expectTrue('kişisel borsa takibi web aramasına yönelmez', resolveModel('auto', 'borsa takiplerimi göster').kind === 'personal');
+
 // Otomatik mod
 expectTrue('otomatik: web sinyali', resolveModel('auto', 'bugün dolar kaç').model === 'web');
 expectTrue('otomatik: kısa selam', resolveModel('auto', 'selam').model === 'fast');

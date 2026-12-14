@@ -341,7 +341,7 @@ jobs:
           Not: bu APK test imzasıyla üretildi; Play Store'a yüklenmez."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "out/$ASSET" --clobber
-            gh release edit "$TAG" --notes "$NOTES"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
           else
             gh release create "$TAG" "out/$ASSET" --title "$TITLE" --notes "$NOTES" $PRE
           fi
@@ -392,16 +392,20 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
           script: |
-            set -euo pipefail
+            set -eu
+            : > emulator-smoke.txt
             APK=$(find downloaded -name '*.apk' | head -1)
             test -n "$APK"
             adb wait-for-device
             adb shell input keyevent 82
-            adb install -r "$APK" | tee emulator-smoke.txt
+            adb install -r "$APK" > emulator-smoke.txt
+            cat emulator-smoke.txt
+            grep -q 'Success' emulator-smoke.txt
             adb shell pm grant com.yanki.app android.permission.RECORD_AUDIO
             adb shell pm grant com.yanki.app android.permission.POST_NOTIFICATIONS
             adb logcat -c
-            adb shell am start -W -n com.yanki.app/.MainActivity | tee -a emulator-smoke.txt
+            adb shell am start -W -n com.yanki.app/.MainActivity >> emulator-smoke.txt
+            cat emulator-smoke.txt
             PID=''
             for i in $(seq 1 15); do
               PID=$(adb shell pidof com.yanki.app | tr -d '\r')

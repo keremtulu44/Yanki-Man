@@ -1,11 +1,12 @@
 /** Split only independently explicit feature clauses; never split a subject containing “ve”. */
 import { isRoutineSetupIntent } from './routine-command';
+import { isExplicitWebRequest } from './web-intent';
 
 export type FeatureIntent = 'reminder' | 'record' | 'observer' | 'routine' | 'research';
 
 export function explicitFeatureIntent(text: string): FeatureIntent | null {
   const lower = text.toLocaleLowerCase('tr-TR').trim();
-  if (/\b(?:kalıcı\s+|kalici\s+)?(?:araştırma|arastirma)(?:\s+i[şs]i)?\s+(?:başlat|baslat)\b/u.test(lower) || /^(?:lütfen\s+|lutfen\s+)?ara[şs]t[ıi]r\s+\S/u.test(lower)) return 'research';
+  if (isExplicitWebRequest(text)) return 'research';
   if (/\bhat[ıi]rlat(?:ma\s+(?:kur|ekle|oluştur|olustur|ayarla))?(?=$|[^\p{L}])|\bhat[ıi]rlat[ıi]c[ıi]\s+(?:kur|ekle|oluştur|olustur|ayarla)\b/u.test(lower)) return 'reminder';
   if (isRoutineSetupIntent(lower)) return 'routine';
   if (/\b(?:takip\s+et|gözlemle|gozlemle)\b/u.test(lower)) return 'observer';

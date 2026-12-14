@@ -19,6 +19,8 @@ async function main() {
     calls.push({ messages, opts });
     if (mode === 'fail') throw new Error('web kullanılamıyor');
     if (mode === 'empty-web' && opts.model === 'web') return '  ';
+    if (mode === 'refusal' && opts.model === 'web') return 'Güncel veriye erişimim yok.';
+    if (mode === 'no-source' && opts.model === 'web') return 'Genel bir araştırma özeti.';
     if (mode === 'empty-deep' && opts.model === 'deep') return '  ';
     if (opts.model === 'web') return 'Bulgu: deneme https://example.org/kaynak';
     return 'Bağlantılar bağımsız doğrulanmadı.';
@@ -32,9 +34,14 @@ async function main() {
   await assert.rejects(observer.checkWatchItem(item), /web kullanılamıyor/);
   assert.equal(writes, 0, 'failure must preserve observation and last value');
   assert.equal(notifications, 0, 'failure must not be an alert');
+  mode = 'refusal';
+  await assert.rejects(observer.checkWatchItem(item), /canlı kaynak doğrulayamadı/);
+  assert.equal(writes, 0, 'web refusal must not update observer data');
+  assert.equal(notifications, 0);
+  mode = 'fail';
   await assert.rejects(observer.createWatchItem('mesaj', 'telegram'), /destekleniyor/);
   await assert.rejects(observer.checkWatchItem({...item, source:'notification'}), /desteklenmiyor/);
-  assert.equal(calls.length, 1, 'unsupported source must not masquerade as web');
+  assert.equal(calls.length, 2, 'unsupported source must not add a web request');
   const research = require('../lib/research') as typeof import('../lib/research');
   const awaitCompletion = () => new Promise<any>((resolve) => {
     let unsub = () => {};
@@ -61,6 +68,16 @@ async function main() {
   const emptyWeb = awaitCompletion();
   await research.createResearchJob('örnek');
   assert.equal((await emptyWeb).status, 'error', 'empty web output cannot complete research');
+  assert.deepEqual(calls.map(c => c.opts.model), ['web']);
+  research.clearResearchJobs(); mode = 'refusal'; calls = [];
+  const refusal = awaitCompletion();
+  await research.createResearchJob('örnek');
+  assert.equal((await refusal).status, 'error', 'refusal is not a successful search');
+  assert.deepEqual(calls.map(c => c.opts.model), ['web']);
+  research.clearResearchJobs(); mode = 'no-source'; calls = [];
+  const noSource = awaitCompletion();
+  await research.createResearchJob('örnek');
+  assert.equal((await noSource).status, 'error', 'persistent research requires source links');
   assert.deepEqual(calls.map(c => c.opts.model), ['web']);
   research.clearResearchJobs(); mode = 'empty-deep'; calls = [];
   const emptyDeep = awaitCompletion();

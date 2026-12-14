@@ -81,12 +81,13 @@ ses/metin
 |---|---|---|---|---|
 | quick (selam, kısa soru) | `fast` | 220 token | ✅ | ~1 sn |
 | general (varsayılan) | `fleet` | 520 token | ✅ | ~1–2 sn |
-| web (fiyat, hava, haber, “bugün”) | `web` (Exa + LLM) | 900 token | — | ~2–4 sn |
-| deep (araştır, karşılaştır, plan) | `deep` | 2.200 token | — | ~4–8 sn |
+| web (somut canlı fiyat, hava, haber, kur; açık “araştır”) | `web` (Exa + LLM) | 900 token | ✅ | ~2–4 sn |
+| deep (analiz, karşılaştır, plan; araştırma komutu olmadan) | `deep` | 2.200 token | — | ~4–8 sn |
 | code (hata, fonksiyon) | `code` | 1.600 token | — | ~2–4 sn |
-| personal (“hatırlıyor musun”) | `fleet` + hafıza | 450 token | ✅ | ~1–2 sn |
+| personal (“hatırlıyor musun”, kişisel plan) | `fleet` + hafıza | 450 token | ✅ | ~1–2 sn |
+| local (saat/tarih) | `local` (API yok) | 0 | — | 0 sn |
 
-Kurallar `lib/router.ts` içinde; davranış `npm run test:router` ile 23 senaryoda doğrulanıyor.
+Kurallar `lib/router.ts` içinde; davranış `npm run test:router` ve `npm run test:web-routing` ile doğrulanıyor. İkinci test 20 gerçekçi Türkçe isteğin rota/API alias, ekran ve TTS çıktısını mock sağlayıcıyla denetler. Web, `web` dışında modele düşmez; JSON yanıtı tek seferde işlenir.
 Kritik ayrıntı: kısa kelimeler **kelime sınırıyla** aranır — yoksa “bugün” içindeki “bug”
 yüzünden her güncel soru kod moduna düşer (v1.0’da bu hata vardı, test yakaladı).
 

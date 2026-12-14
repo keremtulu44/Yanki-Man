@@ -30,12 +30,14 @@ function expectTrue(name: string, cond: boolean, detail = '') {
   }
 }
 
-// Güncel veri sözcükleri tek başına web aramasını açmaz
-expectModel('Hey Yankı bugün borsa gündemi nasıl?', 'fleet');
-expectModel('dolar kuru kaç TL oldu', 'fleet');
-expectModel('hava durumu Malatya', 'fleet');
-expectModel('son dakika haber var mı', 'fleet');
-expectModel('bitcoin fiyatı ne', 'fleet');
+// Concrete current facts open web; generic mentions and concepts do not.
+expectModel('Hey Yankı bugün borsa gündemi nasıl?', 'web');
+expectModel('dolar kuru kaç TL oldu', 'web');
+expectModel('hava durumu Malatya', 'web');
+expectModel('son dakika haber var mı', 'web');
+expectModel('bitcoin fiyatı ne', 'web');
+expectModel('dolar nedir', 'fast');
+expectModel('hava nasıl oluşur', 'fast');
 
 // Araştırma yalnız açık kullanıcı isteğinde web'e gider
 expectModel('yapay zekâ trendlerini araştır', 'web');
@@ -59,15 +61,17 @@ expectModel('peki ya yarın', 'fleet', { previousModel: 'web' });
 expectTrue('web devamında yeni arama açılmaz', !routeIntent('peki ya yarın', { previousModel: 'web' }).needsFreshData);
 expectModel('bunu biraz aç', 'deep', { previousModel: 'deep' });
 
-// Elle seçim her zaman kazanır
-expectModel('bugün borsa nasıl', 'fast', { forced: 'fast' });
+// Manual selection applies to ordinary requests; live facts and explicit research stay web.
+expectModel('kısa bir şiir yaz', 'fast', { forced: 'fast' });
+expectModel('bugün borsa nasıl', 'web', { forced: 'fast' });
+expectModel('Kayseri hava durumunu araştırır mısın', 'web', { forced: 'fast' });
 
 expectTrue('kişisel plan web aramasına yönelmez', resolveModel('auto', 'bugün ne yapmalıyım').kind === 'personal');
 expectTrue('ekli Türkçe not eki kişisel yönlendirmeyi korur', resolveModel('auto', 'notlarıma bakar mısın').kind === 'personal');
 expectTrue('kişisel borsa takibi web aramasına yönelmez', resolveModel('auto', 'borsa takiplerimi göster').kind === 'personal');
 
 // Otomatik mod
-expectTrue('otomatik: taze veri sinyali web aramasını açmaz', resolveModel('auto', 'bugün dolar kaç').model === 'fleet');
+expectTrue('otomatik: somut taze veri web aramasını açar', resolveModel('auto', 'bugün dolar kaç').model === 'web');
 expectTrue('otomatik: açık araştırma web aramasını açar', resolveModel('auto', 'doları araştır').model === 'web');
 expectTrue('otomatik: kısa selam', resolveModel('auto', 'selam').model === 'fast');
 
@@ -79,7 +83,7 @@ const web = routeIntent('araştır bugün hava nasıl');
 expectTrue('araştırma cevabı kaynaklı detay sunar', web.offerDetail === true);
 expectTrue('web en fazla 1000 token', web.maxTokens <= 1000, `(${web.maxTokens})`);
 expectTrue('araştır web taze veri ister', web.needsFreshData === true);
-expectTrue('araştır istemeyen güncel soru taze veri istemez', routeIntent('bugün hava nasıl').needsFreshData === false);
+expectTrue('araştır istemeyen somut hava sorusu da taze veri ister', routeIntent('bugün hava nasıl').needsFreshData === true);
 expectTrue('kaynak URL listesi noktalama işaretlerini temizler ve tekilleştirir', JSON.stringify(extractSources('Kaynak https://example.org/a). ve https://example.org/a.')) === JSON.stringify(['https://example.org/a']));
 expectTrue('bozuk URL metni kaynak olarak gösterilmez', extractSources('https://[bozuk').length === 0);
 const deep = routeIntent('detaylı karşılaştır');

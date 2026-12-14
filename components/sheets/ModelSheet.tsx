@@ -9,7 +9,7 @@ const OPTIONS = [
     id: 'auto',
     title: 'Otomatik',
     subtitle: 'Yerel yönlendirme · önerilen',
-    detail: 'Kısa soruda hızlı, güncel soruda web, “araştır” dediğinde derin. Ek istek yok, ek gecikme yok.',
+    detail: 'Kısa soruda hızlı; hava, kur, fiyat ve haber sorusunda web. “Araştır” da web’e gider; ayrıntılı analiz için derin model. Ek yönetici istek yok.',
     icon: 'sparkles' as const,
   },
   {

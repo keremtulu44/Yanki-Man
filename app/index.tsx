@@ -59,7 +59,8 @@ import {
   isApiReady,
 } from '../lib/apiwrapper';
 import { askYankiSmart } from '../lib/assistant';
-import { detailInstruction } from '../lib/router';
+import { detailInstruction, formatRouteLabel } from '../lib/router';
+import { localFactIntent } from '../lib/local-facts';
 import { startListening, cancelListening, isSpeechAvailable, hasMicPermission } from '../lib/speech';
 import { runAssistantTurnLive, looksLikeAction } from '../lib/agent';
 import { listJobs, isActiveState, reconcileInterruptedJobs } from '../lib/jobs';
@@ -168,7 +169,7 @@ import { Prefs, loadPrefs, savePrefs } from '../lib/settings';
 import { parseWatchIntervalReply, parseWatchThreshold, WatchThresholdInput } from '../lib/watch-command';
 import { getTodayUsage, subscribeUsage, UsageSummary } from '../lib/metrics';
 import { setHapticsEnabled, success as hapticSuccess, tap as hapticTap, press as hapticPress } from '../lib/haptics';
-import { toSpeech, uid } from '../lib/text';
+import { speechForReply, toSpeech, uid } from '../lib/text';
 import { createQueuedSend, dispatchQueuedSend, queuedSendTexts, QueuedSend, SendHandler, SendOrigin } from '../lib/send-queue';
 import { observerContextMessage, resolveResearchFollowUp, researchContextMessage, type ResearchContextSnapshot } from '../lib/assistant-context';
 
@@ -318,6 +319,7 @@ export default function Home() {
   /** "Dur" ile kesilen işin bilgisi */
   const [stoppedJobNote, setStoppedJobNote] = useState<string | null>(null);
   const lastRouteModelRef = useRef<string | undefined>(undefined);
+  const lastRouteLabelRef = useRef<string | undefined>(undefined);
   const speechTokenRef = useRef(0);
   const voiceGreetingTriggerRef = useRef(0);
 
@@ -587,7 +589,7 @@ export default function Home() {
   const speakReply = useCallback(
     async (
       text: string,
-      options: { voiceSession?: ReturnType<typeof createVoiceSession> } = {}
+      options: { voiceSession?: ReturnType<typeof createVoiceSession>; research?: boolean } = {}
     ) => {
       const voiceSession = options.voiceSession;
       const closeVoiceSession = () => {
@@ -601,7 +603,7 @@ export default function Home() {
         }
         return false;
       }
-      const clean = toSpeech(text);
+      const clean = speechForReply(text, options.research === true);
       if (!clean.trim()) {
         closeVoiceSession();
         if (voiceSession) {
@@ -654,13 +656,14 @@ export default function Home() {
   const send = useCallback(
     async (raw?: string, fromVoice = false, origin: SendOrigin = fromVoice ? 'voice' : 'typed', researchContext?: ResearchContextSnapshot) => {
       const text = (raw ?? input).trim();
+      const previousAssistantText = [...messages].reverse().find((message) => message.role === 'assistant' && !message.streaming)?.content;
       const voiceSession = fromVoice ? voiceSessionRef.current : null;
       let voiceTurn = false;
       let voiceReplyStarted = false;
-      const speakForTurn = (reply: string, finishVoiceTurn = true) => {
+      const speakForTurn = (reply: string, finishVoiceTurn = true, research = false) => {
         const replySession = voiceTurn && finishVoiceTurn ? voiceSession : null;
         if (replySession) voiceReplyStarted = true;
-        const pending = speakReply(reply, replySession ? { voiceSession: replySession } : {});
+        const pending = speakReply(reply, { ...(replySession ? { voiceSession: replySession } : {}), research });
         if (!replySession) return pending;
         return pending.catch((e: any) => {
           if (replySession.getState().phase !== 'ended') replySession.cancel();
@@ -779,16 +782,6 @@ export default function Home() {
         if (lower.startsWith('/temizle')) {
           setInput('');
           confirmClear();
-          return;
-        }
-        if (lower.startsWith('/araştır') || lower.startsWith('/arastir') || lower.startsWith('/ara')) {
-          const q = text.replace(/^\/(araştır|arastir|ara)\s*/i, '').trim();
-          setInput('');
-          if (q) startResearch(q);
-          else {
-            setScreen('research');
-            toast('Araştırma sorusunu yaz', 'info');
-          }
           return;
         }
         /* --- İŞ YÖNETİMİ: "ne yapıyorsun", "iptal et", "sonuç ne oldu" --- */
@@ -1154,7 +1147,7 @@ export default function Home() {
          * sınıflandırıcı). Model JSON vermezse aşağıdaki normal sohbet yoluna
          * düşer — kullanıcı farkı hissetmez.
          * ---------------------------------------------------------------- */
-        if (online && !researchContext) {
+        if (online && !researchContext && !localFactIntent(text)) {
           const d = await getDriver();
           if (d) {
             busyRef.current = true;
@@ -1298,11 +1291,8 @@ export default function Home() {
           return;
         }
 
-        // --- LLM yanıtı ---
-        if (!online) {
-          toast('Çevrimdışısın — AI yanıtı için bağlantı gerekli.', 'error');
-          return;
-        }
+        // The assistant emits an honest route/error for unavailable API, and handles
+        // local clock or missing-topic/city clarification before checking readiness.
         busyRef.current = true;
         hapticTap();
         const userMsg: Message = { id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin };
@@ -1333,14 +1323,17 @@ export default function Home() {
             currentMessageId: userMsg.id,
             researchContext,
             previousModel: lastRouteModelRef.current,
+            previousAssistantText,
+            weatherLocation: prefs?.weatherLocation,
             tag: 'chat',
             onRoute: (r) => {
               setRouteLabel(r.label);
               lastRouteModelRef.current = r.model;
+              lastRouteLabelRef.current = r.label;
               replaceMessage(assistantId, { routeLabel: r.label, model: r.model });
             },
             onContext: (labels) => {
-              if (labels.length) replaceMessage(assistantId, { routeLabel: `Yerel: ${labels.join(' · ')}` });
+              if (labels.length) replaceMessage(assistantId, { routeLabel: `${lastRouteLabelRef.current ? `${lastRouteLabelRef.current} · ` : ''}Yerel: ${labels.join(' · ')}` });
             },
             onDelta: (_chunk, full) => replaceMessage(assistantId, { content: full }),
           });
@@ -1351,7 +1344,7 @@ export default function Home() {
             content: res.text,
             timestamp: Date.now(),
             model: res.actualModel,
-            routeLabel: `${res.contextLabels.length ? `Yerel: ${res.contextLabels.join(' · ')}` : res.route.label}${res.actualModel !== res.route.model ? ` · İstek modeli: ${res.actualModel}` : ''}`,
+            routeLabel: formatRouteLabel(res.route, res.contextLabels, res.actualModel),
             expandable: res.route.offerDetail,
             sourceQuestion: text,
             researchContext: res.researchContext,
@@ -1366,16 +1359,15 @@ export default function Home() {
           extractAndSaveMemory(text, res.text)
             .then(() => loadMemory())
             .catch(() => {});
-          maybeSummarize()
-            .then((done) => {
-              if (done) loadMemory();
-            })
-            .catch(() => {});
+          if (res.route.kind !== 'web' && res.route.kind !== 'local') {
+            maybeSummarize()
+              .then((done) => {
+                if (done) loadMemory();
+              })
+              .catch(() => {});
+          }
           if (telegramOk) sendTelegramMessage(`${text}\n\n→ ${res.text.slice(0, 900)}`).catch(() => {});
-          const spokenAnswer = res.researchContext
-            ? res.text.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim().slice(0, 700)
-            : res.text;
-          await speakForTurn(spokenAnswer, !chatSuggestion).catch(() => {});
+          await speakForTurn(res.text, !chatSuggestion, !!res.researchContext).catch(() => {});
 
           /* ÖNERİ: yanıttan SONRA, kısa ve tek. Kullanıcı yanıt verirse
            * (kabul / gerek yok / sonra) `handleSuggestionReply` işler. */
@@ -1401,11 +1393,13 @@ export default function Home() {
             content: msg,
             streaming: false,
             isError: true,
-            routeLabel: undefined,
+            routeLabel: lastRouteModelRef.current === 'web' ? 'Canlı web araması · hata' : lastRouteLabelRef.current,
+            model: lastRouteModelRef.current,
           });
           setMode('idle');
           setRouteLabel(undefined);
           toast(msg, 'error');
+          if (lastRouteModelRef.current === 'web' && voiceTurn) await speakForTurn('Web araştırması tamamlanamadı. Tekrar deneyebilirsin.').catch(() => {});
         } finally {
           // Kuyrukta bekleyen varsa işlemeyi tetikle (aşağıdaki effect işler).
           releaseBusy();
@@ -1416,7 +1410,7 @@ export default function Home() {
         }
       }
     },
-    [input, messages, online, prefs?.model, prefs?.tts, prefs?.handsFreeReminderReplies, telegramOk, pendingApproval, chatSuggestion, loadReminders, loadMemory, pushMessage, replaceMessage, releaseBusy, speakReply, toast]
+    [input, messages, online, prefs?.model, prefs?.tts, prefs?.weatherLocation, prefs?.handsFreeReminderReplies, telegramOk, pendingApproval, chatSuggestion, loadReminders, loadMemory, pushMessage, replaceMessage, releaseBusy, speakReply, toast]
   );
 
   /* ------------------------------------------------------------ kuyruk --- */
@@ -1691,7 +1685,7 @@ export default function Home() {
         persist(final);
         setMode('idle');
         hapticSuccess();
-        speakReply(text).catch(() => {});
+        speakReply(text, { research: !!m.researchContext }).catch(() => {});
       } catch (e: any) {
         replaceMessage(id, { content: e?.message || 'Detay alınamadı', streaming: false, isError: true });
         setMode('idle');
@@ -1853,10 +1847,6 @@ export default function Home() {
     if (modeRef.current === 'thinking') return;
     const triggerGeneration = ++voiceGreetingTriggerRef.current;
     const isCurrentTrigger = () => voiceGreetingTriggerRef.current === triggerGeneration;
-    if (!online) {
-      toast('Sesli soru için bağlantı gerekli. Yazabilirsin.', 'error');
-      return;
-    }
     const ok = await isSpeechAvailable();
     if (!isCurrentTrigger()) return;
     if (!ok) {
@@ -1901,7 +1891,7 @@ export default function Home() {
       listen: () => listenOnce('first'),
     });
     if (!started) return;
-  }, [online, send, toast, listenOnce, prefs?.tts, prefs?.voiceGreetingEnabled, prefs?.voiceGreetingPool, prefs?.voiceVocatives, prefs?.voiceGreetingCount, prefs?.voiceGreetingLast, prefs?.voiceGreetingLastVocative, speakReply]);
+  }, [send, toast, listenOnce, prefs?.tts, prefs?.voiceGreetingEnabled, prefs?.voiceGreetingPool, prefs?.voiceVocatives, prefs?.voiceGreetingCount, prefs?.voiceGreetingLast, prefs?.voiceGreetingLastVocative, speakReply]);
 
   /**
    * KULAKLIK ÜÇLÜ BAŞIŞ köprüsü — `yankiMediaKey` olayı her zaman güncel
@@ -2417,7 +2407,7 @@ export default function Home() {
       const next = await savePrefs(patch);
       setPrefs(next);
       if (patch.haptics !== undefined) setHapticsEnabled(patch.haptics);
-      if (patch.model) lastRouteModelRef.current = undefined;
+      if (patch.model) { lastRouteModelRef.current = undefined; lastRouteLabelRef.current = undefined; }
       return next;
     },
     []
@@ -2546,7 +2536,7 @@ export default function Home() {
             onSend={send}
             onMic={micPress}
             onStop={stopSpeakingNow}
-            onSpeak={(t) => speakReply(t)}
+            onSpeak={(t, research) => speakReply(t, { research })}
             onExpand={expand}
             onQuickActions={() => setQuickSheet(true)}
             onSuggestion={(t) => send(t)}

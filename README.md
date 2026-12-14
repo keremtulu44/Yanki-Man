@@ -7,7 +7,7 @@ Aktif saatler: 17:00 – 22:00
 Uyandırma: dokun-konuş (✅) · "Hey Yankı" (planlı)
 Dil: TR + EN karışık
 Tema: gece siyahı · firuze vurgu · sıcak amber
-Sürüm: v1.2.0 (gömülü fontlar · izin rehberi · yenilenen ses · yeni marka)
+Sürüm: v1.3.1 (web yönlendirme · kaynak/TTS filtreleri · yerel saat)
 ```
 
 ---
@@ -33,7 +33,7 @@ Yankı bir sohbet botu değil — **takip eden ve bildiren** asistandır.
 
 En son test APK’sı (bu dal için sabit bağlantı, her push’ta güncellenir):
 
-**https://github.com/keremtulu44/Yanki-Man/releases/download/test-arena-f5e52662-yanki-man/yanki-test.apk**
+**https://github.com/keremtulu44/Yanki-Man/releases/download/test-arena-acb01985-yanki-man/yanki-test.apk**
 
 Tüm sürümler: https://github.com/keremtulu44/Yanki-Man/releases
 
@@ -62,6 +62,7 @@ Kontroller:
 
 ```bash
 npm run test:all          # tüm regresyon testleri (gerçek SQLite + saf JS)
+npm run test:web-routing  # 20 senaryo: rota, API alias, ekran ve TTS (mock)
 npx tsc --noEmit          # tip kontrolü
 npx expo export --platform android   # bundle doğrulama (Android SDK gerekmez)
 ```
@@ -97,9 +98,12 @@ AI ürün kararlarından dosya bazlı uygulama fazlarına: [`docs/AI-ENTEGRASYON
 |---|---|---|---|
 | selam / kısa soru | `fast` | 220 token | ~1 sn |
 | varsayılan | `fleet` | 520 token | ~1–2 sn |
-| güncel veri | `web` | 900 token | ~2–4 sn |
-| araştırma / analiz | `deep` | 2.200 token | ~4–8 sn |
+| güncel veri / açık araştırma | `web` | 900 token | ~2–4 sn |
+| derin analiz / karşılaştırma (araştırma komutu olmadan) | `deep` | 2.200 token | ~4–8 sn |
 | kod | `code` | 1.600 token | ~2–4 sn |
+| saat / tarih | `local` (API çağrısı yok) | 0 | 0 sn |
+
+Web yalnız tek JSON çağrısı yapar; `web` başarısızsa sessizce `fleet`/`fast`’a düşmez. Kaynak URL’leri ekranda kalır, TTS’te okunmaz. Şehir belirtilmeyen hava sorusu sabit şehir tercihini kullanır; şehir yoksa sorar. 20 senaryoluk ayrıntılı rapor: [`docs/WEB-ARASTIRMA-TEST-RAPORU.md`](docs/WEB-ARASTIRMA-TEST-RAPORU.md).
 
 Kota korumaları: 3 dk web önbelleği · gözlemci taban 30 dk + arka planda durur ·
 değişim karşılaştırması önce yerel · “önce kısa” çıktı sınırları · günlük kullanım sayacı.

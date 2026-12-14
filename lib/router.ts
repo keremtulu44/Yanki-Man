@@ -1,23 +1,18 @@
 import { hasPersonalDomain } from './context-filter';
+import { isExplicitWebRequest, isLiveDataRequest, isResearchDetailRequest } from './web-intent';
+import { localFactIntent } from './local-facts';
 
 /**
- * Yankı — İstek yönlendirici (router)
- *
- * Neden ayrı bir "yönetici model" çağırmıyoruz?
- * - Her ek LLM turu 300–1200 ms gecikme + bir istek kotası demek.
- * - ApiWrapper zaten `fleet` içinde sağlayıcıları yönlendiriyor; ikinci bir model çağırmak
- *   aynı işi iki kez yapmak olur (5–10 istek/dk/yuva sınırında kapasiteyi yarıya indirir).
- * - Bu yüzden yönlendirme deterministik ve yerel: sözcük/uzunluk/geçmiş sinyalleri.
- *   Belirsizlikte güvenli varsayım `fleet`; web/araştırma yalnız açık kullanıcı isteğinde.
- *
- * Sonuç: cevap için tek HTTP isteği. Gecikme ≈ normal yanıt gecikmesi.
+ * Yankı — deterministic router. No manager-model request; one API call for the
+ * selected route. Explicit research and concrete live facts use web; generic
+ * mentions, personal data and conceptual questions do not.
  */
 
-export type IntentKind = 'quick' | 'general' | 'web' | 'deep' | 'code' | 'vision' | 'personal';
+export type IntentKind = 'quick' | 'general' | 'web' | 'deep' | 'code' | 'vision' | 'personal' | 'local';
 
 export interface RouteDecision {
   kind: IntentKind;
-  model: 'fast' | 'fleet' | 'deep' | 'web' | 'code' | 'vision';
+  model: 'fast' | 'fleet' | 'deep' | 'web' | 'code' | 'vision' | 'local';
   maxTokens: number;
   historyLimit: number;
   temperature: number;
@@ -31,16 +26,6 @@ export interface RouteDecision {
   /** Yanıttan sonra "Detaylandır" düğmesi gösterilsin mi */
   offerDetail: boolean;
 }
-
-const WEB_SIGNALS = [
-  'bugün', 'bugunku', 'bugünkü', 'güncel', 'guncel', 'son dakika', 'şu an', 'su an', 'şuan', 'şimdi',
-  'haber', 'haberler', 'gündem', 'gundem', 'borsa', 'endeks', 'hisse', 'bist', 'dolar', 'euro', 'kur',
-  'altın', 'altin', 'gram', 'ons', 'bitcoin', 'btc', 'ethereum', 'kripto', 'coin', 'fiyat', 'kaç tl',
-  'kac tl', 'kaç para', 'döviz', 'doviz', 'hava', 'havadurumu', 'hava durumu', 'sıcaklık', 'sicaklik',
-  'yağmur', 'yagmur', 'kar yağ', 'deprem', 'maç', 'mac', 'skor', 'puan durumu', 'kim kazandı',
-  'seçim', 'secim', 'anket', 'sonuçlandı', 'faiz', 'enflasyon', 'zam', 'indirim', 'kampanya',
-  'ne oldu', 'son gelişme', 'son gelisme', 'trend', 'gündemde', 'bugünün', 'şu anda',
-];
 
 const DEEP_SIGNALS = [
   'derinlemesine', 'detaylı', 'detayli', 'kapsamlı', 'kapsamli', 'analiz et',
@@ -89,11 +74,6 @@ function hits(text: string, list: string[]): number {
   return n;
 }
 
-function hasTimeHint(text: string): boolean {
-  // "17:00", "yarın", "dün", "bu hafta" gibi ifadeler güncel veri ihtimalini artırır
-  return /\b(\d{1,2}[:.]\d{2})\b/.test(text) || /\b(yarın|yarin|dün|dun|bu hafta|geçen hafta|gecen hafta|bugün|bugun)\b/.test(text);
-}
-
 const ETA: Record<IntentKind, string> = {
   quick: '~1 sn',
   general: '~1–2 sn',
@@ -102,6 +82,7 @@ const ETA: Record<IntentKind, string> = {
   code: '~2–4 sn',
   vision: '~2–4 sn',
   personal: '~1–2 sn',
+  local: '0 sn',
 };
 
 export interface RouteOptions {
@@ -116,38 +97,24 @@ export function routeIntent(input: string, opts: RouteOptions = {}): RouteDecisi
   const t = norm(raw);
   const len = raw.length;
 
-  // 1) Açık komutlar her şeyi ezer
-  if (/^\/(web|ara|search)\b/.test(t) || /\b(web'?de ara|internette ara|google'?da ara)\b/.test(t)) {
-    return mk('web', 0.98, 'Açık web arama komutu');
-  }
-  if (/^\/(derin)\b/.test(t)) {
-    return mk('deep', 0.95, 'Açık derin analiz komutu');
-  }
-  if (/^\/research\b/.test(t) || /\b(araştır|arastir)\b/.test(t)) {
-    return mk('web', 0.95, 'Açık araştırma komutu');
-  }
-  if (/\b(kod yaz|fonksiyon yaz|hata alıyorum|debug et)\b/.test(t)) {
-    return mk('code', 0.9, 'Kod isteği');
-  }
-
-  // Kişisel veriler için gün/finans sözcükleri tek başına web aramasına
-  // yönlendirmesin. Kullanıcı açıkça /web isterse yukarıdaki komut kazanır.
+  // Explicit research wins, including Turkish inflections and STT variants.
+  if (isExplicitWebRequest(raw)) return mk('web', 0.98, 'Açık web/araştırma komutu');
+  if (localFactIntent(raw)) return mk('local', 0.99, 'Cihaz saati/tarihi; model gerekmiyor');
   if (hasPersonalDomain(t)) return mk('personal', 0.9, 'Yerel kişisel veri isteği');
+  if (opts.previousModel && normalizeModel(opts.previousModel) === 'web' && isResearchDetailRequest(raw)) return mk('general', 0.85, 'Önceki araştırmayı detaylandır — yeni web araması yok');
+  if (isLiveDataRequest(raw)) return mk('web', 0.9, 'Somut güncel veri sorusu — canlı web');
+  if (opts.forcedModel && opts.forcedModel !== 'auto') return { ...mk(intentForModel(opts.forcedModel), 1, 'Kullanıcı seçimi'), model: opts.forcedModel as any };
+  if (/^\/(derin)\b/.test(t)) return mk('deep', 0.95, 'Açık derin analiz komutu');
+  if (/\b(kod yaz|fonksiyon yaz|hata alıyorum|debug et)\b/.test(t)) return mk('code', 0.9, 'Kod isteği');
 
-  // 2) Görsel
   if (hits(t, VISION_SIGNALS) > 0) return mk('vision', 0.75, 'Görsel analiz sinyali');
-
-  // 3) Selamlama / çok kısa sohbet
   if (GREETING.test(t) && len < 30) return mk('quick', 0.9, 'Kısa sohbet');
 
-  // Güncel/taze veri sinyalleri tek başına web erişimini açmaz. Kullanıcı
-  // açıkça "araştır"/"internette ara" demedikçe normal sohbet yanıtı verilir.
-  const webScore = hits(t, WEB_SIGNALS) + (hasTimeHint(t) ? 1 : 0);
   const deepScore = hits(t, DEEP_SIGNALS);
   const codeScore = hits(t, CODE_SIGNALS);
   const personalScore = hits(t, PERSONAL_SIGNALS);
 
-  // 4) Devam sorusu: "peki ya", "bunu", "onun" — önceki modeli koru (web'den önce bakılır)
+  // Devam sorusu: "peki ya", "bunu", "onun" — önceki modeli koru.
   const isFollowUp = len < 80 && /\b(peki|ya|bunu|şunu|sunu|onun|onlar|devam|sonra|bunu biraz|aç|ac)\b/.test(t);
   if (isFollowUp && opts.previousModel) {
     const prev = normalizeModel(opts.previousModel);
@@ -159,13 +126,9 @@ export function routeIntent(input: string, opts: RouteOptions = {}): RouteDecisi
     }
   }
 
-  // 5) Niyet sırası: derin > kod > güncel veri > kişisel
-  //    ("bugün kod yazarken hata alıyorum" → kod; "bugün borsa" → web)
+  // Generic analysis/code are separate from concrete live facts above.
   if (deepScore > 0) return mk('deep', Math.min(0.95, 0.65 + deepScore * 0.12), 'Derin analiz sinyali');
   if (codeScore > 0) return mk('code', Math.min(0.9, 0.6 + codeScore * 0.1), 'Teknik/kod sinyali');
-  if (webScore > 0) {
-    return mk('general', 0.72, 'Güncel veri sorusu — araştırma açıkça istenmedi; web kapalı');
-  }
   if (personalScore > 0) return mk('personal', 0.8, 'Kişisel hafıza sinyali');
 
   // 6) Uzun ve çok sorulu istekler genel/dengeli modele
@@ -183,13 +146,14 @@ function intentForModel(model: string): IntentKind {
     case 'web': return 'web';
     case 'code': return 'code';
     case 'vision': return 'vision';
+    case 'local': return 'local';
     default: return 'general';
   }
 }
 
-function normalizeModel(model: string): 'fast' | 'fleet' | 'deep' | 'web' | 'code' | 'vision' | null {
+function normalizeModel(model: string): 'fast' | 'fleet' | 'deep' | 'web' | 'code' | 'vision' | 'local' | null {
   const m = model.toLowerCase();
-  if (['fast', 'fleet', 'deep', 'web', 'code', 'vision'].includes(m)) return m as any;
+  if (['fast', 'fleet', 'deep', 'web', 'code', 'vision', 'local'].includes(m)) return m as any;
   if (m === 'auto') return null;
   return 'fleet';
 }
@@ -206,6 +170,7 @@ const PRESET: Record<IntentKind, Omit<RouteDecision, 'kind' | 'confidence' | 're
   code: { model: 'code', maxTokens: 1600, historyLimit: 6, temperature: 0.35, needsFreshData: false, label: 'Kod modu', eta: ETA.code, offerDetail: false },
   vision: { model: 'vision', maxTokens: 800, historyLimit: 4, temperature: 0.4, needsFreshData: false, label: 'Görsel analiz', eta: ETA.vision, offerDetail: false },
   personal: { model: 'fleet', maxTokens: 450, historyLimit: 10, temperature: 0.55, needsFreshData: false, label: 'Hafıza ile yanıt', eta: ETA.personal, offerDetail: true },
+  local: { model: 'local', maxTokens: 0, historyLimit: 0, temperature: 0, needsFreshData: false, label: 'Yerel saat/tarih', eta: ETA.local, offerDetail: false },
 };
 
 function mk(kind: IntentKind, confidence: number, reason: string): RouteDecision {
@@ -216,9 +181,11 @@ function mk(kind: IntentKind, confidence: number, reason: string): RouteDecision
 export function systemAddon(d: RouteDecision): string {
   switch (d.kind) {
     case 'quick':
-      return 'Bu istek hızlı yanıt: en fazla 2 cümle, dolgu yok. Sonunda ek soru/detay teklifi yapma; arayüz "Detaylandır" düğmesi gösterecek. Canlı web verisi bu turda kullanılmıyor; güncel fiyat, hava veya haber istenirse değer uydurma, doğrulayamadığını açıkça söyle ve kullanıcı araştırma isterse web aramasına geç.';
+      return 'Bu istek hızlı yanıt: en fazla 2 cümle, dolgu yok. Sonunda ek soru/detay teklifi yapma; arayüz "Detaylandır" düğmesi gösterecek. Canlı web verisi bu turda kullanılmıyor; güncel bir değer istenirse uydurma ve doğrulayamadığını açıkça söyle.';
     case 'web':
-      return 'Bu istek güncel bilgi içeriyor. Web araması sonuçlarını kullan; tarih/saat belirt. Sonunda en fazla 2 kaynak adı ver. Bilgi doğrulanamıyorsa açıkça söyle.';
+      return 'Bu tur canlı web araması gerektirir. Önce web araması yap; yalnız dönen güncel kaynaklara dayan. Türkçe, 2–3 kısa cümle; değer/birim ve varsa kaynak tarihi/saatini belirt. Kaynak URL’lerini sonunda en fazla 2 adet ayrı satırda ver. Kaynak yoksa güncel değer uydurma, açıkça doğrulanamadığını söyle. “Tahmin yapamam” gibi genel ret yerine eksik kaynağı belirt.';
+    case 'local':
+      return 'Bu bilgi cihazdan yerel olarak üretilir; model çağrılmaz.';
     case 'deep':
       return 'Bu istek derin analiz: kısa bir özet, ardından madde madde detay. Çelişkileri ve belirsizlikleri belirt. Canlı web verisi bu turda kullanılmıyor; güncel bilgi veya kaynak uydurma.';
     case 'code':
@@ -228,17 +195,29 @@ export function systemAddon(d: RouteDecision): string {
     case 'personal':
       return 'Kullanıcının isteğine uygun sağlanan yerel veri ve hafıza bölümlerini kullan. Bunlar sınırlı seçimlerdir; eksik bilgiyi uydurma ve sağlanan kayıtlara erişemediğini söyleme.';
     default:
-      return 'Kısa yanıt: 2-3 cümle, net ve sıcak. Detay teklifi yapma; arayüz soracak. Kullanıcı açıkça araştırma istemediyse canlı web verisi kullanma; güncel değerleri uydurma ve doğrulayamadığını söyle.';
+      return 'Kısa yanıt: 2-3 cümle, net ve sıcak. Detay teklifi yapma; arayüz soracak. Bu turda canlı web verisi kullanılmıyor; güncel değerleri uydurma ve doğrulayamadığını söyle.';
   }
 }
 
-/** Kullanıcı elle model seçtiyse onu, 'auto' ise router sonucunu uygular */
+/** Manual selection applies to ordinary requests; explicit research, live facts and clock are deterministic. */
 export function resolveModel(selected: string, text: string, previousModel?: string): RouteDecision {
+  if (isExplicitWebRequest(text)) return mk('web', 0.98, 'Açık web/araştırma komutu');
+  if (localFactIntent(text)) return mk('local', 0.99, 'Cihaz saati/tarihi; model gerekmiyor');
+  if (isResearchDetailRequest(text) && previousModel && normalizeModel(previousModel) === 'web') return mk('general', 0.85, 'Önceki araştırmayı detaylandır — yeni web araması yok');
+  if (hasPersonalDomain(text)) return mk('personal', 0.9, 'Yerel kişisel veri isteği');
+  if (isLiveDataRequest(text) && !isResearchDetailRequest(text)) return mk('web', 0.9, 'Somut güncel veri sorusu — canlı web');
   if (selected && selected !== 'auto') {
     const kind = intentForModel(selected);
     return { ...mk(kind, 1, 'Kullanıcı seçimi'), model: selected as any };
   }
   return routeIntent(text, { previousModel });
+}
+
+export function formatRouteLabel(route: Pick<RouteDecision, 'label' | 'model'>, context: string[] = [], actualModel?: string): string {
+  const modelLabel = actualModel && actualModel !== route.model
+    ? actualModel === 'local' ? 'Model çağrılmadı' : `Rota: ${route.model} · İstek modeli: ${actualModel}`
+    : '';
+  return [route.label, ...(context.length ? [`Yerel: ${context.join(' · ')}`] : []), modelLabel].filter(Boolean).join(' · ');
 }
 
 

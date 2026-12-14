@@ -13,6 +13,7 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { recordUsage, estimateTokens } from './metrics';
 import { syncBackgroundAiConfig } from './tts-native';
+import { appendApiSources, apiSourceLinks, structuredWebText } from './research-map';
 
 export type YankiModel = 'auto' | 'fast' | 'fleet' | 'deep' | 'web' | 'code' | 'vision';
 
@@ -218,11 +219,12 @@ function parseContent(data: any): string {
     choice?.delta?.content ??
     choice?.text ??
     data?.content ??
-    data?.response;
-  if (Array.isArray(content)) {
-    return content.map((p: any) => (typeof p === 'string' ? p : p?.text ?? '')).join('').trim();
-  }
-  return typeof content === 'string' ? content.trim() : '';
+    data?.response ??
+    data?.answer;
+  const text = Array.isArray(content)
+    ? content.map((p: any) => (typeof p === 'string' ? p : p?.text ?? '')).join('').trim()
+    : typeof content === 'string' ? content.trim() : '';
+  return appendApiSources(text || structuredWebText(data), data);
 }
 
 function friendlyError(status: number, raw: string): string {
@@ -316,6 +318,7 @@ function streamOnce(
     let completed = false;
     let invalidStream = false;
     let usage: TokenUsage | undefined;
+    const sourceLinks = new Set<string>();
     const xhr = new XMLHttpRequest();
     let timer: any;
 
@@ -339,6 +342,7 @@ function streamOnce(
       if (payload === '[DONE]') { completed = true; return; }
       try {
         const json = JSON.parse(payload);
+        apiSourceLinks(json).forEach((url) => sourceLinks.add(url));
         const choice = json?.choices?.[0];
         const piece =
           choice?.delta?.content ??
@@ -420,6 +424,12 @@ function streamOnce(
           finish(() => reject(new ApiError('Model yanıtı tamamlanmadan kesildi; kısmi metin doğrulanmadı.', 502, true)));
           return;
         }
+        const withSources = appendApiSources(full, { sources: [...sourceLinks] });
+        if (withSources !== full) {
+          const delta = withSources.slice(full.length);
+          full = withSources;
+          onDelta(delta, full);
+        }
         finish(() => resolve({ text: full, ms: Date.now() - t0, usage }));
       };
 
@@ -484,7 +494,10 @@ export async function chatWithYanki(
         let ms: number;
         let streamed = false;
         let usage: TokenUsage | undefined;
-        if (options.onDelta) {
+        // Exa-style web aliases may reject SSE. A single JSON response is safer;
+        // emit it once so the UI still updates without pretending to stream.
+        const useStream = !!options.onDelta && options.stream !== false && wanted !== 'web';
+        if (useStream) {
           const r = await streamOnce(cfg, body, timeoutMs, (chunk, full) => {
             emittedDelta = true;
             options.onDelta!(chunk, full);
@@ -498,6 +511,7 @@ export async function chatWithYanki(
           text = r.text;
           ms = r.ms;
           usage = r.usage;
+          if (options.onDelta) options.onDelta(text, text);
         }
         recordUsage({
           model,

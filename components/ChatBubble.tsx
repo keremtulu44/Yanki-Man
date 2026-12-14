@@ -11,7 +11,7 @@ import { useToast } from './ui/Toast';
 
 type Props = {
   message: Message;
-  onSpeak?: (text: string) => void;
+  onSpeak?: (text: string, research?: boolean) => void;
   onExpand?: (message: Message) => void;
 };
 
@@ -88,7 +88,7 @@ export function ChatBubble({ message, onSpeak, onExpand }: Props) {
               <Text style={styles.routeText}>{message.routeLabel}</Text>
             </View>
           ) : null}
-          {message.model && message.model !== 'auto' ? <Text style={styles.metaText}>{message.model}</Text> : null}
+          {message.model && message.model !== 'auto' ? <Text style={styles.metaText}>{message.model === 'local' ? 'Yerel' : message.model}</Text> : null}
           <Text style={styles.metaText}>{time}</Text>
         </View>
 
@@ -119,7 +119,7 @@ export function ChatBubble({ message, onSpeak, onExpand }: Props) {
         {!message.streaming && !message.isError ? (
           <View style={styles.actions}>
             <Action icon={copied ? 'checkmark' : 'copy-outline'} label={copied ? 'Kopyalandı' : 'Kopyala'} onPress={copy} />
-            {onSpeak ? <Action icon="volume-medium-outline" label="Dinle" onPress={() => onSpeak(message.content)} /> : null}
+            {onSpeak ? <Action icon="volume-medium-outline" label="Dinle" onPress={() => onSpeak(message.content, !!message.researchContext || message.model === 'web')} /> : null}
             {message.expandable && onExpand ? (
               <Action icon="chevron-down-circle-outline" label="Detaylandır" onPress={() => onExpand(message)} accent />
             ) : null}

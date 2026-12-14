@@ -424,10 +424,10 @@ export function SettingsSheet({
           </Text>
         </View>
         <View style={styles.field}>
-          <Text style={styles.label}>Hava rutini · sabit şehir</Text>
-          <TextInput value={weatherLocation} onChangeText={setWeatherLocation} placeholder="Örn. Kayseri" placeholderTextColor={theme.colors.textDim} style={styles.input} maxLength={80} accessibilityLabel="Hava rutini için sabit şehir" />
+          <Text style={styles.label}>Hava · sabit şehir</Text>
+          <TextInput value={weatherLocation} onChangeText={setWeatherLocation} placeholder="Örn. Kayseri" placeholderTextColor={theme.colors.textDim} style={styles.input} maxLength={80} accessibilityLabel="Hava sohbeti ve rutini için sabit şehir" />
           <Pressable onPress={() => onChangePrefs({ weatherLocation: weatherLocation.trim() })} style={styles.ghostBtn} accessibilityRole="button"><Text style={styles.ghostBtnText}>Şehri kaydet</Text></Pressable>
-          <Text style={styles.hint}>Cihaz konumu otomatik okunmaz. Kaynak: ApiWrapper web; şehir, kaynak URL’si ve güncel zaman doğrulanmadan hava/kıyafet özeti üretilmez.</Text>
+          <Text style={styles.hint}>Şehir belirtmediğin hava sorularında ve hava rutininde kullanılır. GPS okunmaz. Rutin için kaynak URL’si ve güncel zaman doğrulanmadan hava/kıyafet özeti üretilmez.</Text>
         </View>
         <View style={styles.infoRow}>
           <Ionicons name="git-branch-outline" size={14} color={theme.colors.primary} />

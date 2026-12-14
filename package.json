@@ -1,6 +1,6 @@
 {
   "name": "yanki",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
@@ -23,7 +23,7 @@
     "test:router": "tsx scripts/router.test.ts",
     "test:db": "tsx scripts/db.test.ts",
     "test:jobs": "tsx scripts/jobs.test.ts",
-    "test:all": "npm run test:capabilities && npm run test:feature-capabilities && npm run test:feature-runners && npm run test:watch-threshold && npm run test:watch-observer-threshold && npm run test:observer-delivery && npm run test:weather && npm run test:multi-intent && npm run test:routine-command && npm run test:routine-execution && npm run test:assistant-context && npm run test:research-follow-up && npm run test:router && npm run test:db && npm run test:db-compatibility && npm run test:expo-tar-compat && npm run test:expo-speech-lifecycle && npm run test:jobs && npm run test:agent && npm run test:voice && npm run test:voice-greeting && npm run test:voice-greeting-turn && npm run test:send-queue && npm run test:media-diag && npm run test:keymap && npm run test:media-key && npm run test:volume-combo && npm run test:media-cmd && npm run test:context-filter && npm run test:research-delete && npm run test:timers && npm run test:untrusted && npm run test:safe-link && npm run test:reminders && npm run test:reminder-reply && npm run test:reminder-create && npm run test:reminder-time && npm run test:tts-voice-core && npm run test:records-flow && npm run test:conversation-safety && npm run test:personal-context && npm run test:tts-integration && npm run test:telegram-ai && npm run test:api-ai && npm run test:ai-workflows",
+    "test:all": "npm run test:capabilities && npm run test:feature-capabilities && npm run test:feature-runners && npm run test:watch-threshold && npm run test:watch-observer-threshold && npm run test:observer-delivery && npm run test:weather && npm run test:multi-intent && npm run test:routine-command && npm run test:routine-execution && npm run test:assistant-context && npm run test:research-follow-up && npm run test:router && npm run test:web-routing && npm run test:db && npm run test:db-compatibility && npm run test:expo-tar-compat && npm run test:expo-speech-lifecycle && npm run test:jobs && npm run test:agent && npm run test:voice && npm run test:voice-greeting && npm run test:voice-greeting-turn && npm run test:send-queue && npm run test:media-diag && npm run test:keymap && npm run test:media-key && npm run test:volume-combo && npm run test:media-cmd && npm run test:context-filter && npm run test:research-delete && npm run test:timers && npm run test:untrusted && npm run test:safe-link && npm run test:reminders && npm run test:reminder-reply && npm run test:reminder-create && npm run test:reminder-time && npm run test:tts-voice-core && npm run test:records-flow && npm run test:conversation-safety && npm run test:personal-context && npm run test:tts-integration && npm run test:telegram-ai && npm run test:api-ai && npm run test:ai-workflows",
     "test:volume-combo": "tsx scripts/volume-combo.test.ts",
     "test:reminders": "tsx scripts/reminders.test.ts",
     "test:reminder-reply": "tsx scripts/reminder-reply.test.ts",
@@ -56,6 +56,7 @@
     "test:ai-workflows": "tsx scripts/ai-workflows.test.ts",
     "test:routine-execution": "tsx scripts/routine-execution.test.ts",
     "test:research-follow-up": "tsx scripts/research-follow-up.test.ts",
+    "test:web-routing": "tsx scripts/web-routing.test.ts",
     "test:safe-link": "tsx scripts/safe-link.test.ts"
   },
   "dependencies": {

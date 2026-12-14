@@ -88,3 +88,50 @@ export function extractSources(text:string):string[]{
   return urls;
 }
 
+/** Extract only known citation fields; never treat arbitrary model prose as a tool. */
+export function apiSourceLinks(data: unknown): string[] {
+  const urls: string[] = [];
+  const seen = new Set<unknown>();
+  const add = (value: unknown) => {
+    const url = safeWebUrl(value);
+    if (url && !urls.includes(url) && urls.length < 6) urls.push(url);
+  };
+  const visit = (value: unknown) => {
+    if (typeof value === 'string') { add(value); return; }
+    if (!value || typeof value !== 'object' || seen.has(value) || urls.length >= 6) return;
+    seen.add(value);
+    if (Array.isArray(value)) { value.forEach(visit); return; }
+    const obj = value as Record<string, unknown>;
+    for (const key of ['url', 'link', 'href', 'source_url', 'sourceUrl']) add(obj[key]);
+    if (typeof obj.source === 'string') add(obj.source);
+    for (const key of ['citations', 'sources', 'references', 'results', 'search_results', 'web_results', 'annotations', 'url_citation', 'source', 'data', 'choices', 'message', 'delta']) {
+      if (obj[key] && typeof obj[key] === 'object') visit(obj[key]);
+    }
+  };
+  visit(data);
+  return urls;
+}
+
+export function appendApiSources(text: string, data: unknown): string {
+  const existing = extractSources(text);
+  const sources = apiSourceLinks(data).filter((url) => !existing.includes(url));
+  if (!sources.length) return text;
+  return `${text.trim()}\n\n## Kaynaklar\n${sources.map((url) => `- ${url}`).join('\n')}`.trim();
+}
+
+/** Direct Exa-style results are accepted only when no OpenAI content exists. */
+export function structuredWebText(data: unknown): string {
+  if (!data || typeof data !== 'object') return '';
+  const obj = data as Record<string, unknown>;
+  const results = [obj.results, obj.search_results, obj.web_results, (obj.data as any)?.results].find(Array.isArray) as any[] | undefined;
+  if (!results?.length) return '';
+  return results.slice(0, 6).flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    const snippet = typeof item.text === 'string' ? item.text.trim() : typeof item.snippet === 'string' ? item.snippet.trim() : '';
+    const url = safeWebUrl(item.url ?? item.link);
+    if (!title && !snippet && !url) return [];
+    return [`${title ? `${title}: ` : ''}${snippet.slice(0, 400)}${url ? `\n${url}` : ''}`.trim()];
+  }).join('\n\n').slice(0, 4000);
+}
+

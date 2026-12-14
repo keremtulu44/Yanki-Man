@@ -19,7 +19,7 @@ Bu tablo kod tabanındaki kanıtlanabilir ilerlemeyi gösterir; “kısmi” sat
 | 2 — Ses/karşılama | **Yazılım tamamlandı; cihaz açık** | Yerel dönen cümle/hitap, örnek dinletme, karşılama tamamlanmadan STT açılmaması, iptal/generation, native Hayai → Google önceliği, hata/timeout ve hazır görünmeme kapıları var. |
 | 3 — Notlar | **Yazılım tamamlandı** | İlk turda en fazla 40 kısa indeks; doğrudan hedef araması 500 kayıt içinde, sayfalama `limit=5` (1–20), `offset=0…10000`, kalıcı ID doğrulaması ve seçili notun tam gövdesi; sürümlü/idempotent doğrudan yazma, belirsiz hedefte değişiklik yok ve son dört geçmiş turu. |
 | 4 — Hatırlatıcılar | **Yazılım tamamlandı; cihaz açık** | Konu/zaman netleştirme; kayıt önce, OS bildirim teyidi; vade anında yalnız kayıtlı metinle AI, hata veya ağ yoksa local fallback; native 5 sn pencerelerle genel takip, snooze/done ve ack dosyası; sistem bildirimi yedeği. Exact alarm, Android arka planı ve mikrofon gerçek cihazda doğrulanacak. |
-| 5 — Araştırma | **Yazılım tamamlandı** | Açık “araştır” hızlı web sohbeti; güvenli URL/kaynak UI’da, TTS URL okumaz; “detaylandır” seçili sorgu/cevap/kaynak/zamanı taşır ve yeni web araması açmaz; iki yakın araştırma birleştirilir, belirsizlikte soru. |
+| 5 — Araştırma | **Yazılım tamamlandı** | Açık “araştır” ve somut canlı hava/kur/fiyat/haber soruları hızlı `web` sohbeti; kişisel not/plan yerel, saat/tarih `local`, “detaylandır” seçili bağlamı taşır ve yeni arama açmaz. URL/atıf/kod TTS’te okunmaz; web başarısızsa offline modele düşmez. 20 senaryoluk mock raporu: `docs/WEB-ARASTIRMA-TEST-RAPORU.md`. |
 | 6 — Gözlemci | **Yazılım tamamlandı; cihaz açık** | v7 migration; sayısal `%` / `°C`, 30 dk altını reddetme, iki yönlü eşik, ilk ölçüm baseline, `lastNotifiedValue` ve yalnız tamamlanan TTS sonrası `lastSpokenValue`; kaynak/zaman/birim doğrulaması, UI kaynak, özel çıkış, medya pause/resume ve 5 sn takip koruması. Kaynak doğruluğu bağımsız değil; fiziksel teslim ölçülmedi. |
 | 7 — Rutinler | **Yazılım tamamlandı; cihaz açık** | Eksik alanlar tek tek; kulaklıkta ses veya bildirim; özel çıkış doğrulanamazsa bildirim yedeği; sabit şehir ayarı (GPS yok), taze kaynak/zaman/şehir/birim kontrolü; hava rutini kişisel not/hafıza/sohbet göndermez. Kaynak doğruluğu ve cihaz teslimi ayrı doğrulanacak. |
 | 8 — Release/kapsam | **Yazılım, APK ve emülatör tamamlandı; fiziksel cihaz açık** | Kalıcı hafıza yalnız açık “hatırla/unutma”; sohbet özeti otomatik kişisel hafızaya kopyalanmaz. Görev/proje DB’si korunur; Telegram/başka uygulamanın bildirimi kapsam dışı. Yerel/CI testleri, TypeScript, Android export, release APK ve Android 34 emülatör kurulum/açılışı geçti; fiziksel cihaz durumu aşağıda ayrı izlenir. |
@@ -97,8 +97,9 @@ kulaklık / metin
 ### Öğrenme ve araştırma
 
 - Varsayılan: kısa, anlaşılır yanıt.
-- Web/araştırma yalnız kullanıcı “araştır” dediğinde açılır; sıradan soruda güncel kelimesi geçti diye otomatik arama yapılmaz.
-- Araştırma hızlı ve sohbet içinde; görünür URL/kaynak, TTS’te kısa özet. “Detaylandır” son soruyu/yanıtı/URL’leri taşır; belirsiz referans netleştirilir.
+- Açık “araştır” ve somut güncel hava/kur/fiyat/haber soruları `web`’e gider; sıradan kavram tanımları, matematik ve kişisel veri istekleri web’e yönlenmez. “Bugün ne yapmalıyım” kişisel plandır; “bugün dolar kaç” canlı veridir.
+- Hava sorusunda şehir belirtilmediyse sabit şehir tercihi kullanılır; yoksa tek soru sorulur. “Saat kaç” ve tarih yerel cihaz saatinden üretilir; API çağrılmaz.
+- Araştırma hızlı ve sohbet içinde; görünür URL/kaynak, TTS’te kısa özet. “Detaylandır” son soruyu/yanıtı/URL’leri taşır; belirsiz referans netleştirilir. Web hatası offline modele düşmez; kaynak bağlantısı olmayan canlı değer hata sayılır.
 
 ### Gözlemci
 
@@ -193,8 +194,8 @@ kulaklık / metin
 
 **Dosyalar:** `lib/router.ts`, `lib/assistant.ts`, `lib/research.ts`, `lib/research-map.ts`, `lib/assistant-context.ts`, `components/ChatBubble.tsx`, `components/RichText.tsx`, ilgili araştırma testleri.
 
-1. Normal soruda web sinyaliyle otomatik aramayı kapat; açık “araştır” (ve açık araştırma komutu) hızlı kaynaklı sohbet akışına yönlensin. Rutin hava özeti kendi veri ihtiyacını ayrıca tanımlar.
-2. Araştırma yanıtını yapılandırılmış kaynak URL’leri ve kısa cevap olarak UI’a taşı. TTS yalnız kısa cevabı okusun; URL yığını okumasın.
+1. Açık “araştır” (Türkçe ek/ASCII varyantları dahil) ve somut güncel hava/kur/fiyat/haber sorularını hızlı, kaynaklı `web` sohbetine yönlendir. Kavram, matematik ve kişisel veri ayrı kalır. Rutin hava özeti kendi veri ihtiyacını ayrıca tanımlar.
+2. Araştırma yanıtını yapılandırılmış kaynak URL’leri ve kısa cevap olarak UI’a taşı. Web tek JSON yanıtı kullanır; URL, atıf, kaynak listesi, tablo ve kod TTS’te okunmaz. Web hatası offline modele düşmez.
 3. Kısa araştırma cevabında “Detaylandır” sun. Mevcut tur bağlamına `{query, answer, sources, timestamp}` ekle.
 4. “Detaylandır” aynı soruyu ve kaynakları otomatik taşır. Açık yeni arama istenmedikçe yeniden araştırma başlatma. “İkisini birlikte” için iki yakın araştırma turunu birleştir; referans belirsizse tek net soru.
 5. Kaynak metni güvenilmeyen veri olarak sanitize et; URL’nin çıkarılması iddianın doğrulandığı anlamına gelmesin.

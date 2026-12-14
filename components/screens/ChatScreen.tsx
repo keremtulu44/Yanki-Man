@@ -61,7 +61,7 @@ export function ChatScreen({
   onSend: (text?: string) => void;
   onMic: () => void;
   onStop: () => void;
-  onSpeak: (t: string) => void;
+  onSpeak: (t: string, research?: boolean) => void;
   onExpand: (m: Message) => void;
   onQuickActions: () => void;
   onSuggestion: (text: string) => void;

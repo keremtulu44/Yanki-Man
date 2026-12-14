@@ -17,7 +17,7 @@ export interface Prefs {
   tts: boolean;
   /** Gözlemci otomatik tarama aralığı (dakika) — min 30 */
   observerMinutes: number;
-  /** Fixed city for weather routines; empty means do not read location or invent weather. */
+  /** Fixed city for weather chat and routines; empty means ask, never read GPS or invent weather. */
   weatherLocation: string;
   /** Dokunsal geri bildirim */
   haptics: boolean;

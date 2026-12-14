@@ -29,6 +29,28 @@ async function main() {
     assert.deepEqual(calls.map(c => c.model), ['web']);
 
     calls = [];
+    let webDelta = '';
+    global.fetch = (async (_url: any, opts: any) => {
+      calls.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'Kayseri 4 °C.' } }], citations: [{ url: 'https://example.org/weather' }] }) } as Response;
+    }) as typeof fetch;
+    const webText = await chatWithYanki([{ role: 'user', content: 'Kayseri hava durumu' }], { model: 'web', onDelta: (_chunk, full) => { webDelta = full; } });
+    assert.equal(calls[0].stream, false, 'web uses JSON even if UI requests deltas');
+    assert.equal(calls[0].model, 'web', 'HTTP body uses the requested web alias');
+    assert.match(webText, /Kaynaklar/);
+    assert.match(webText, /https:\/\/example.org\/weather/);
+    assert.equal(webDelta, webText, 'web emits the completed JSON once');
+
+    calls = [];
+    global.fetch = (async (_url: any, opts: any) => {
+      calls.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => ({ results: [{ title: 'MGM', text: 'Kayseri 4 °C.', url: 'https://example.org/mgm' }] }) } as Response;
+    }) as typeof fetch;
+    const structured = await chatWithYanki([{ role: 'user', content: 'Kayseri hava' }], { model: 'web' });
+    assert.match(structured, /MGM: Kayseri 4/);
+    assert.match(structured, /https:\/\/example.org\/mgm/);
+
+    calls = [];
     let successfulModel = '';
     global.fetch = (async (_url: any, opts: any) => {
       const body = JSON.parse(opts.body); calls.push(body);

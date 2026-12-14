@@ -1,5 +1,6 @@
 import { sanitizeUntrusted } from './untrusted';
 import { safeWebUrl } from './safe-link';
+import { isResearchDetailRequest } from './web-intent';
 import type { ObserverAlertContext } from './observer-delivery';
 
 /** Snapshot intentionally sent when the user opens a specific research card. */
@@ -61,7 +62,7 @@ export function resolveResearchFollowUp(
       sources: [...new Set([...(first.sources ?? []).slice(0, 3), ...(second.sources ?? []).slice(0, 3)])],
     } };
   }
-  if (!/^(?:(?:bunu|onu|biraz|daha|lütfen|lutfen|biraz daha)\s+)*(?:detaylandır|detaylandir|ayrıntılandır|ayrintilandir|açıkla|acikla|detaylı anlat|detayli anlat)(?:\s+(?:lütfen|lutfen))?[.!?]*$/u.test(text)) return {};
+  if (!isResearchDetailRequest(input)) return {};
   return { context: last.researchContext };
 }
 

@@ -34,6 +34,7 @@ import {
 import { getRecord, listRecords, searchRecords, searchKey, YankiRecord } from './records';
 import { sanitizeUntrusted } from './untrusted';
 import { hasPersonalDomain } from './context-filter';
+import { isExplicitWebRequest, isLiveDataRequest } from './web-intent';
 import { explicitNoteRead, notePaginationRequest, noteReferenceRequest, noteSearchQuery, type SelectedNoteReference } from './note-context';
 import { Job, getJob, listJobs, isActiveState } from './jobs';
 import { recordUnsupported } from './backlog';
@@ -85,9 +86,6 @@ export interface AiTurnResult {
   /** Araç yolu denendi ama başarısızsa sebep */
   error?: string;
 }
-
-/** Araştırma sinyali: "araştır/arastir" gibi açık ifadeler. */
-const RESEARCH_SIGNAL = /\b(ara[şs]t[ıi]r|arastir)\b/i;
 
 /* ------------------------------------------------------- prompt kurulumu --- */
 
@@ -327,7 +325,7 @@ export async function runAssistantTurn(
       return { used: true, text: 'Araştırma başlatılamadı. Bağlantıyı kontrol edip tekrar dene.', error: String(e?.message || e) };
     }
   }
-  if (RESEARCH_SIGNAL.test(text)) return { used: false, text: '' };
+  if (isExplicitWebRequest(text) || (isLiveDataRequest(text) && !hasPersonalDomain(text))) return { used: false, text: '' };
 
   // Yalnız başlıkları listeleyen araç cevabı, analiz/özet isteğinin yerine
   // geçmemeli. Yazma sinyali varsa bu kestirme yapılmaz: onay yolu korunur.

@@ -18,6 +18,7 @@ import { ResearchJob } from './types';
 import { getDriver } from './storage';
 import { createJob, getJob, transitionJob, listJobs } from './jobs';
 import { researchJobFromPersisted, extractSources, researchCompletion } from './research-map';
+import { webFailureMessage, webResponseIssue } from './web-intent';
 import { hideResearchJobForSession } from './research-session';
 import type { SqlDriver } from './db/driver';
 
@@ -105,7 +106,8 @@ async function runResearch(job:ResearchJob, db: SqlDriver | null = null, persist
     } catch (e:any) {
       throw new Error(`Web aşaması başarısız; araştırma ve sentez tamamlanmadı: ${String(e?.message || e)}`);
     }
-    if (!webResults.trim()) throw new Error('Web aşaması boş sonuç döndürdü; araştırma tamamlanmadı.');
+    const issue = webResponseIssue(webResults, true);
+    if (issue) throw new Error(`Web aşaması: ${webFailureMessage(issue)}`);
     job.webResults = webResults;
     job.status='analyzing';
     emit();

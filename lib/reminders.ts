@@ -16,9 +16,9 @@ import * as Device from 'expo-device';
 import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
 import { Reminder } from './types';
-import { saveReminder, deleteReminder, updateReminderDone, updateReminderDueAt, getPendingReminders, getOverdueReminders, getReminders } from './storage';
+import { saveReminder, deleteReminder, updateReminderDone, getPendingReminders, getOverdueReminders, getReminders } from './storage';
 import { requestNotifications } from './permissions';
-import { updateReminderCompletion } from './reminder-lifecycle';
+import { applyReminderSnooze, updateReminderCompletion } from './reminder-lifecycle';
 import { persistThenScheduleReminder } from './reminder-create';
 import { parseReminderTime } from './reminder-time';
 export { parseReminderTime } from './reminder-time';
@@ -80,18 +80,19 @@ export async function reconcileNativeReminderActions(): Promise<void> {
     if (!info.exists) return;
     const parsed = JSON.parse(await FileSystem.readAsStringAsync(path));
     const actions: NativeReminderAction[] = Array.isArray(parsed?.actions) ? parsed.actions : [];
-    const all = await getReminders('all');
     for (const action of actions) {
-      const reminder = all.find((item) => item.id === action.reminderId);
+      // Strict read ensures a transient DB failure does not discard the queue.
+      const reminder = (await getReminders('all', true)).find((item) => item.id === action.reminderId);
       if (!reminder || reminder.done) continue;
       if (action.action === 'done') {
         await updateReminderDone(reminder.id, true);
         await cancelReminderNotification(reminder.notificationId);
       } else if (action.action === 'snooze' && Number.isFinite(action.dueAt) && (action.dueAt as number) > Date.now()) {
-        await updateReminderDueAt(reminder.id, action.dueAt as number);
-        await cancelReminderNotification(reminder.notificationId);
-        // Native service owns the next Android voice prompt; do not schedule a
-        // second Expo alarm that could duplicate the spoken reminder.
+        await applyReminderSnooze(reminder, action.dueAt as number, {
+          save: saveReminder, schedule: scheduleReminderNotification, cancelNotification: cancelReminderNotification,
+        });
+        // Native speech and the system notification are complementary: the
+        // latter remains the fallback if the foreground service is stopped.
       }
     }
     await FileSystem.deleteAsync(path, { idempotent: true });

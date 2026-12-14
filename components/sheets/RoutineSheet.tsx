@@ -29,26 +29,31 @@ export function RoutineSheet({
   const [intervalMinutes, setIntervalMinutes] = useState<number | null>(null);
   const [action, setAction] = useState<'notify' | 'speak' | 'summary'>('notify');
   const [content, setContent] = useState('');
+  const [includePersonalContext, setIncludePersonalContext] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   useEffect(() => {
     if (!visible) {
       setName('');
       setContent('');
+      setIncludePersonalContext(false);
       setAction('notify');
       setTriggerType('time');
       setTime('');
       setIntervalMinutes(null);
       setSaving(false);
+      setSaveError('');
     }
   }, [visible]);
 
   const timeValid = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
-  const canSave = name.trim().length > 1 && !saving && (triggerType === 'time' ? timeValid : intervalMinutes !== null);
+  const canSave = name.trim().length > 1 && !saving && (triggerType === 'time' ? timeValid : intervalMinutes !== null) && (action !== 'summary' || includePersonalContext);
 
   const save = async () => {
     if (!canSave) return;
     setSaving(true);
+    setSaveError('');
     const now = Date.now();
     const trigger =
       triggerType === 'time'
@@ -67,7 +72,7 @@ export function RoutineSheet({
         (action === 'summary' ? 'Sohbet ve hafızadan özet' : triggerType === 'time' ? `Her gün ${time}` : `${intervalMinutes} dakikada bir`),
       icon: 'sparkles',
       trigger,
-      actions: [{ type: action, content: content.trim() || undefined }],
+      actions: [{ type: action, content: content.trim() || undefined, ...(action === 'summary' ? { includePersonalContext: true } : {}) }],
       enabled: true,
       lastRun: null,
       nextRun,
@@ -77,6 +82,8 @@ export function RoutineSheet({
     try {
       await onCreate(routine);
       onClose();
+    } catch {
+      setSaveError('Rutin kaydedilemedi. Lütfen tekrar dene.');
     } finally {
       setSaving(false);
     }
@@ -154,6 +161,11 @@ export function RoutineSheet({
             </Pressable>
           ))}
         </View>
+        {action === 'summary' && (
+          <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: includePersonalContext }} onPress={() => setIncludePersonalContext(!includePersonalContext)} style={[styles.chip, includePersonalContext && styles.chipActive]}>
+            <Text style={styles.chipText}>{includePersonalContext ? '☑' : '☐'} Bu rutin çalıştığında son sohbetlerim ve hafızam özet için AI hizmetine gönderilsin.</Text>
+          </Pressable>
+        )}
         <TextInput
           value={content}
           onChangeText={setContent}
@@ -165,6 +177,7 @@ export function RoutineSheet({
         />
       </View>
 
+      {!!saveError && <Text accessibilityRole="alert" style={styles.note}>{saveError}</Text>}
       <Pressable onPress={save} disabled={!canSave} style={[styles.save, !canSave && { opacity: 0.45 }]}>
         <LinearGradient colors={[...theme.gradients.teal]} style={styles.saveGradient}>
           <Text style={styles.saveText}>{saving ? 'Kaydediliyor…' : 'Rutini oluştur'}</Text>

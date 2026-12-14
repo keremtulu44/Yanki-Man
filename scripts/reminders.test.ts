@@ -2,7 +2,7 @@
  * Pure reminder lifecycle unit tests. These verify call ordering only; they do
  * not exercise Expo notifications or Android delivery.
  */
-import { updateReminderCompletion } from '../lib/reminder-lifecycle';
+import { applyReminderSnooze, updateReminderCompletion } from '../lib/reminder-lifecycle';
 import type { Reminder } from '../lib/types';
 
 let passed = 0;
@@ -42,6 +42,37 @@ async function main() {
     cancelNotification: async (id) => { events.push(`cancel:${id}`); },
   });
   eq(events, ['read', 'update:missing:true'], 'missing reminder does not cancel another notification');
+
+  console.log('[native snooze fallback]');
+  const future = Date.now() + 600_000;
+  let row: Reminder = { ...reminders[0] };
+  let failSchedule = false;
+  let failIdSave = false;
+  const deps = {
+    save: async (value: Reminder) => {
+      events.push(`save:${value.notificationId ?? 'none'}`);
+      if (failIdSave && value.notificationId === 'new-id') throw new Error('disk full');
+      row = { ...value };
+    },
+    schedule: async () => { events.push('schedule'); return failSchedule ? { silent: true, reason: 'permission' } : { silent: false, notificationId: 'new-id' }; },
+    cancelNotification: async (id: string) => { events.push(`cancel:${id}`); },
+  };
+  events.length = 0;
+  await applyReminderSnooze(row, future, deps);
+  eq(events, ['save:none', 'schedule', 'save:new-id', 'cancel:n-1'], 'new alarm is persisted before the previous alarm is canceled');
+  eq(row.notificationId, 'new-id', 'new notification ID is stored');
+  events.length = 0;
+  await applyReminderSnooze(row, future, deps);
+  eq(events, [], 'replayed snooze does not duplicate an already scheduled alarm');
+  row = { ...reminders[0] }; events.length = 0; failSchedule = true;
+  try { await applyReminderSnooze(row, future, deps); } catch { events.push('error'); }
+  eq(events, ['save:none', 'schedule', 'error'], 'failed scheduling leaves persisted snooze and propagates failure for retry');
+  failSchedule = false; events.length = 0;
+  await applyReminderSnooze(row, future, deps);
+  eq(events, ['save:none', 'schedule', 'save:new-id'], 'retry schedules a missing fallback');
+  row = { ...reminders[0] }; failIdSave = true; events.length = 0;
+  try { await applyReminderSnooze(row, future, deps); } catch { events.push('error'); }
+  eq(events, ['save:none', 'schedule', 'save:new-id', 'cancel:new-id', 'error'], 'ID persistence failure cancels orphaned new alarm');
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);

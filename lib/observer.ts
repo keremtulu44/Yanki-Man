@@ -114,9 +114,11 @@ export async function checkWatchItem(item:WatchItem):Promise<ObservationLog>{
     }
     changed = evaluation.triggered;
     const isFirstMeasurement = evaluation.reason === 'baseline';
-    nextBaselineValue = baseline === null || changed ? measurement.value : baseline;
+    // Bir uyarı henüz teslim edilmedi: bildirim planlaması başarısızsa
+    // son başarılı bildirim referansı korunmalı.
+    nextBaselineValue = baseline === null ? measurement.value : baseline;
     nextBaselineUnit = baselineUnit ?? measurement.unit;
-    nextLastNotifiedValue = changed ? measurement.value : threshold.lastNotifiedValue;
+    nextLastNotifiedValue = threshold.lastNotifiedValue;
     const timestamp = new Date(measurement.timestamp).toLocaleString('tr-TR');
     newValue = `${measurement.value} ${measurement.unit} · ${measurement.summary} · ${timestamp} · kaynak (bağımsız doğrulanmadı): ${measurement.sourceUrl}`;
     if (isFirstMeasurement) {
@@ -146,22 +148,34 @@ export async function checkWatchItem(item:WatchItem):Promise<ObservationLog>{
     timestamp: Date.now(),
   };
   await saveObservationLog(log, Boolean(measurement));
+  let notificationError: unknown = null;
+  if (changed) {
+    try {
+      await Notifications.scheduleNotificationAsync({
+        content:{ title:`👁️ ${item.query}`, body: summary, sound:'default', data:{watchId:item.id}, channelId:'yanki-alerts' } as any,
+        trigger: null as any,
+      });
+      // Bu yalnızca sistemin bildirimi planlamayı kabul ettiğini gösterir;
+      // gerçek gösterim veya sesli teslim doğrulaması değildir.
+      if (measurement) {
+        nextBaselineValue = measurement.value;
+        nextLastNotifiedValue = measurement.value;
+      }
+    } catch (error) {
+      notificationError = error;
+    }
+    // Çıkış rotası ve medya durumu doğrulanana kadar otomatik TTS yok.
+  }
+
   if (measurement && item.threshold && nextBaselineValue !== null && nextBaselineUnit) {
     await updateWatchThresholdMeasurement(item.id, newValue, changed, nextBaselineValue, nextBaselineUnit, nextLastNotifiedValue, true);
   } else {
     await updateWatchAfterCheck(item.id, newValue, changed);
   }
-
-  if(changed){
-    try{
-      await Notifications.scheduleNotificationAsync({
-        content:{ title:`👁️ ${item.query}`, body: summary, sound:'default', data:{watchId:item.id}, channelId:'yanki-alerts' } as any,
-        trigger: null as any,
-      });
-    }catch{}
-    // Çıkış rotası ve medya durumu güvenilir native köprüyle doğrulanana
-    // kadar otomatik TTS kullanma: bilinmeyen rota hoparlör olabilir.
-    // Mevcut bildirim yolu korunur; sesli teslim henüz uygulanmış değildir.
+  if (notificationError) {
+    throw new Error(measurement
+      ? 'Takip değişimi algılandı, ancak sistem bildirimi planlanamadı; eşik referansı korundu.'
+      : 'Takip değişimi algılandı, ancak sistem bildirimi planlanamadı.');
   }
   return log;
 }

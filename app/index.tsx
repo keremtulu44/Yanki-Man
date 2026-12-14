@@ -2072,7 +2072,7 @@ export default function Home() {
 
   const createRoutine = useCallback(
     async (routine: Routine) => {
-      await saveRoutine(routine);
+      await saveRoutine(routine, true);
       await loadObserver();
       hapticSuccess();
       toast('Rutin oluşturuldu', 'success');
@@ -2084,11 +2084,15 @@ export default function Home() {
     async (id: string, enabled: boolean) => {
       const item = routines.find((r) => r.id === id);
       if (!item) return;
-      await saveRoutine({ ...item, enabled });
-      await loadObserver();
-      hapticTap();
+      try {
+        await saveRoutine({ ...item, enabled }, true);
+        await loadObserver();
+        hapticTap();
+      } catch {
+        toast('Rutin güncellenemedi', 'error');
+      }
     },
-    [routines, loadObserver]
+    [routines, loadObserver, toast]
   );
 
   const removeRoutine = useCallback(
@@ -2115,6 +2119,8 @@ export default function Home() {
         await loadObserver();
         if (results.some((line) => line.startsWith('error '))) {
           toast('Rutin tamamlanamadı: bazı adımlar başarısız.', 'error');
+        } else if (results.some((line) => line.startsWith('pending '))) {
+          toast('Rutin başlatıldı; araştırma sonucu henüz hazır değil.');
         } else {
           hapticSuccess();
           toast('Rutin çalıştırıldı', 'success');

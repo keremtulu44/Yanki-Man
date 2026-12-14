@@ -64,7 +64,10 @@ async function executeActions(routine:Routine):Promise<string[]>{
         if (/(?:^|[^\p{L}])hava(?:$|[^\p{L}])|sıcaklık|sicaklik|yağmur|yagmur|ne giyeyim|ne giymeliyim|kıyafet|kiyafet/u.test(intent)) {
           throw new Error('Hava kaynağı ve konumu henüz ayarlanmadı; hava özeti üretilemedi.');
         }
-        // günün özeti gibi
+        if (action.includePersonalContext !== true) {
+          throw new Error('Sohbet ve hafıza kullanımına açık izin verilmedi; bu özet çalıştırılmadı.');
+        }
+        // Yalnız bu rutin için açıkça izin verilen kişisel bağlam.
         const chats=await getChatHistory(50);
         const mems=await getMemories(10);
         const data = sanitizeUntrusted(`Sohbet: ${chats.slice(-10).map(c=>c.content).join(' | ')}\nHafıza: ${mems.map(m=>m.text).join(' | ')}`, { maxLength: 8000 });
@@ -76,8 +79,8 @@ async function executeActions(routine:Routine):Promise<string[]>{
         });
         logs.push(`summary: ${summary.slice(0,60)}`);
       } else if(action.type==='research'){
-        await createResearchJob(action.query||action.content||routine.name);
-        logs.push(`research: ${action.query}`);
+        const job = await createResearchJob(action.query||action.content||routine.name);
+        logs.push(`pending research: ${job.id} — araştırma başlatıldı, sonucu henüz doğrulanmadı.`);
       } else if(action.type==='telegram'){
         await sendTelegramMessage(`🤖 Rutin ${routine.name}: ${action.content||routine.description}`);
         logs.push(`telegram: sent`);
@@ -102,6 +105,8 @@ let evaluating=false;
 function routineOutcome(logs:string[]):{status:'completed'|'partial'|'failed';error?:string}{
   const errors=logs.filter((line)=>line.startsWith('error '));
   if(!logs.length) return {status:'failed',error:'Rutin eylem içermiyor.'};
+  const pending=logs.filter((line)=>line.startsWith('pending '));
+  if(pending.length) return {status:'partial',error:[...errors, ...pending].join('; ').slice(0,500)};
   if(!errors.length) return {status:'completed'};
   return {status:errors.length===logs.length?'failed':'partial',error:errors.join('; ').slice(0,500)};
 }

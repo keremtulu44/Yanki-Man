@@ -67,6 +67,7 @@ export interface ResearchCompletion {
 /** Shared completion rule: partial text is not a successful research run. */
 export function researchCompletion(result: string, failures: string[] = []): ResearchCompletion {
   const errors = failures.map((failure) => failure.trim()).filter(Boolean);
+  if (!result.trim() && !errors.length) errors.push('Araştırma sonucu boş.');
   return errors.length
     ? { status: 'error', ok: false, detail: errors.join('; ').slice(0, 500) }
     : { status: 'done', ok: true, detail: result.slice(0, 4000) };

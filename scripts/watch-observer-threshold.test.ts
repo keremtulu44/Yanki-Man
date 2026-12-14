@@ -15,11 +15,12 @@ async function main() {
   const logs: any[] = [];
   const measurements = [100, 101, 102.1, 99.9];
   let notifications = 0;
+  let notificationFails = false;
   let spoken = 0;
   let updates = 0;
   let currentItem = item;
   mock('../lib/storage', {
-    saveObservationLog: async (log: any, strict: boolean) => { assert.equal(strict, logs.length < 4); logs.push(log); },
+    saveObservationLog: async (log: any, strict: boolean) => { assert.equal(strict, Boolean(currentItem.threshold)); logs.push(log); },
     updateWatchAfterCheck: async () => {},
     updateWatchThresholdMeasurement: async (_id: string, display: string, changed: boolean, baseline: number, unit: string, lastNotified: number | null, strict: boolean) => {
       assert.equal(strict, true);
@@ -42,7 +43,7 @@ async function main() {
       sourceUrl: 'https://example.org/rate', summary: 'Kaynakta yayımlanan kur',
     });
   } });
-  mock('expo-notifications', { scheduleNotificationAsync: async () => { notifications++; } });
+  mock('expo-notifications', { scheduleNotificationAsync: async () => { if (notificationFails) throw new Error("notification denied"); notifications++; } });
   mock('../lib/settings', { loadPrefs: async () => ({ tts: false }) });
   mock('../lib/telegram', { isTelegramConfigured: async () => false, sendTelegramMessage: async () => {} });
   mock('../lib/tts', { speak: async () => { spoken++; return true; } });
@@ -78,8 +79,20 @@ async function main() {
   assert.equal(updates, 4, 'invalid sourced measurements do not move the baseline');
   assert.equal(notifications, 2, 'invalid sourced measurements do not create alerts');
 
+  measurements.push(105, 105);
+  notificationFails = true;
+  await assert.rejects(observer.checkWatchItem(currentItem), /bildirimi planlanamadı/);
+  assert.equal(currentItem.threshold.baselineValue, 99.9, 'failed scheduling retains baseline');
+  assert.equal(currentItem.threshold.lastNotifiedValue, 99.9, 'failed scheduling does not claim a notification');
+  notificationFails = false;
+  const retry = await observer.checkWatchItem(currentItem);
+  assert.equal(retry.changed, true, 'next check retries the same threshold change');
+  assert.equal(currentItem.threshold.lastNotifiedValue, 105);
+  assert.equal(notifications, 3);
+
   await assert.rejects(observer.createWatchItem('Dolar', 'web', 15), /en az 30 dakika/);
-  const legacyNoThreshold = await observer.checkWatchItem({ ...currentItem, threshold: undefined });
+  currentItem = { ...currentItem, threshold: undefined };
+  const legacyNoThreshold = await observer.checkWatchItem(currentItem);
   assert.equal(legacyNoThreshold.changed, true, 'legacy text watch remains on its existing comparison path');
 
   console.log('✓ observer numeric thresholds: baseline, both directions, duplicate suppression, source metadata, strict persistence and legacy fallback');

@@ -329,12 +329,12 @@ export async function updateWatchThresholdMeasurement(
 }
 
 // --- Routines ---
-export async function saveRoutine(r:Routine){
-  const d=await getDB(); if(!d) return;
+export async function saveRoutine(r:Routine, strict=false){
+  const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return; }
   try{
     await d.runAsync('INSERT OR REPLACE INTO routines (id, name, description, icon, triggerType, triggerTime, triggerInterval, triggerEvent, triggerWatchId, actions, enabled, lastRun, nextRun, runCount, createdAt, lastStatus, lastError) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       [r.id, r.name, r.description, r.icon, r.trigger.type, r.trigger.time||null, r.trigger.intervalMinutes||null, r.trigger.event||null, r.trigger.watchId||null, JSON.stringify(r.actions), r.enabled?1:0, r.lastRun, r.nextRun, r.runCount, r.createdAt, r.lastStatus || 'never', r.lastError || null]);
-  }catch(e){ console.warn('saveRoutine',e); }
+  }catch(e){ if(strict) throw e; console.warn('saveRoutine',e); }
 }
 export async function getRoutines(enabledOnly=false, strict=false):Promise<Routine[]>{
   const d=await getDB(); if(!d) { if(strict) throw new Error('Veritabanı açılamadı'); return []; }
@@ -360,7 +360,7 @@ export async function updateRoutineAfterRun(id:string, outcome:{status:'complete
 }
 function getNextOccurrence(timeStr:string):number{
   const [hh,mm]=timeStr.split(':').map(Number);
-  const now=new Date(); const next=new Date(); next.setHours(hh||20, mm||0, 0,0);
+  const now=new Date(); const next=new Date(); next.setHours(hh, mm, 0,0);
   if(next.getTime()<=now.getTime()) next.setDate(next.getDate()+1);
   return next.getTime();
 }

@@ -68,7 +68,7 @@ export interface Routine {
   description:string;
   icon:string;
   trigger:{ type:RoutineTriggerType; time?:string; intervalMinutes?:number; event?:string; watchId?:string; };
-  actions:{ type:RoutineActionType; content?:string; query?:string }[];
+  actions:{ type:RoutineActionType; content?:string; query?:string; includePersonalContext?:boolean }[];
   enabled:boolean;
   lastRun:number|null;
   nextRun:number|null;

@@ -35,7 +35,7 @@ export function getResearchJobs():ResearchJob[]{ return [...jobs]; }
  */
 export async function createResearchJob(query:string):Promise<ResearchJob>{
   const now = Date.now();
-  const job:ResearchJob = { id: now.toString(36), query, status:'searching', createdAt: now };
+  const job:ResearchJob = { id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`, query, status:'searching', createdAt: now };
   jobs = [job, ...jobs];
 
   // Kalıcı iz — başarısız olsa bile araştırma RAM'de çalışmaya devam eder.
@@ -77,6 +77,7 @@ async function runResearch(job:ResearchJob, db: SqlDriver | null = null, persist
     } catch (e:any) {
       throw new Error(`Web aşaması başarısız; araştırma ve sentez tamamlanmadı: ${String(e?.message || e)}`);
     }
+    if (!webResults.trim()) throw new Error('Web aşaması boş sonuç döndürdü; araştırma tamamlanmadı.');
     job.webResults = webResults;
     job.status='analyzing';
     emit();
@@ -112,6 +113,7 @@ async function runResearch(job:ResearchJob, db: SqlDriver | null = null, persist
       analysis = webResults + `\n\n[Deep analiz yapılamadı: ${message}]`;
     }
 
+    if (!analysis.trim()) failures.push('Deep analiz boş yanıt döndürdü.');
     const completion = researchCompletion(analysis, failures);
     job.result = analysis;
     job.status = completion.status;

@@ -18,6 +18,8 @@ async function main() {
   mock('../lib/apiwrapper', { chatWithYanki: async (messages: any[], opts: any) => {
     calls.push({ messages, opts });
     if (mode === 'fail') throw new Error('web kullanılamıyor');
+    if (mode === 'empty-web' && opts.model === 'web') return '  ';
+    if (mode === 'empty-deep' && opts.model === 'deep') return '  ';
     if (opts.model === 'web') return 'Bulgu: deneme https://example.org/kaynak';
     return 'Bağlantılar bağımsız doğrulanmadı.';
   } });
@@ -55,6 +57,16 @@ async function main() {
   assert.equal(completed.status, 'done');
   assert.deepEqual(calls.map(c=>c.opts.model), ['web','deep']);
   assert.match(calls[1].messages[1].content, /doğrulanmadığını/);
+  research.clearResearchJobs(); mode = 'empty-web'; calls = [];
+  const emptyWeb = awaitCompletion();
+  await research.createResearchJob('örnek');
+  assert.equal((await emptyWeb).status, 'error', 'empty web output cannot complete research');
+  assert.deepEqual(calls.map(c => c.opts.model), ['web']);
+  research.clearResearchJobs(); mode = 'empty-deep'; calls = [];
+  const emptyDeep = awaitCompletion();
+  await research.createResearchJob('örnek');
+  assert.equal((await emptyDeep).status, 'error', 'empty synthesis cannot complete research');
+  assert.deepEqual(calls.map(c => c.opts.model), ['web', 'deep']);
   console.log('✓ Araştırma ve gözlemci: hata, desteklenmeyen kaynak ve kaynak dürüstlüğü');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

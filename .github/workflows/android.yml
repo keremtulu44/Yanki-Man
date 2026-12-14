@@ -361,7 +361,18 @@ jobs:
         with:
           pattern: yanki-apk-*
           merge-multiple: true
-          path: downloaded
+          path: ${{ github.workspace }}/downloaded
+
+      - name: APK artefakt yolunu doğrula
+        id: apk_path
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE/downloaded" -maxdepth 3 -type f -printf "%p %s bytes\n"
+          APK=$(find "$GITHUB_WORKSPACE/downloaded" -name "yanki-test.apk" -type f | head -1)
+          if [ -z "$APK" ]; then APK=$(find "$GITHUB_WORKSPACE/downloaded" -name "*.apk" -type f | head -1); fi
+          test -n "$APK"
+          echo "path=$APK" >> "$GITHUB_OUTPUT"
+          echo "::notice title=APK::$(basename "$APK")"
 
       - uses: actions/setup-java@v4
         with:
@@ -383,7 +394,10 @@ jobs:
 
       - name: APK kur, aç ve süreç/aktiviteyi doğrula
         uses: ReactiveCircus/android-emulator-runner@v2
+        env:
+          APK_PATH: ${{ steps.apk_path.outputs.path }}
         with:
+          working-directory: ${{ github.workspace }}
           api-level: 34
           target: google_apis
           arch: x86_64
@@ -394,10 +408,16 @@ jobs:
           script: |
             set -eu
             : > emulator-smoke.txt
-            APK=$(find downloaded -name '*.apk' | head -1)
+            trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "::error::Emulator smoke failed ($rc)"; tail -20 emulator-smoke.txt | while IFS= read -r line; do echo "::error::$line"; done; fi' 0
+            echo "workspace=$GITHUB_WORKSPACE" >> emulator-smoke.txt
+            APK=${APK_PATH:-}
+            if [ -z "$APK" ]; then APK=$(find "$GITHUB_WORKSPACE/downloaded" -name '*.apk' -type f | head -1); fi
+            echo "apk=$APK" >> emulator-smoke.txt
             test -n "$APK"
-            adb wait-for-device
-            adb shell input keyevent 82
+            test -f "$APK"
+            adb devices >> emulator-smoke.txt
+            timeout 60 adb wait-for-device
+            adb shell input keyevent 82 || true
             adb install -r "$APK" > emulator-smoke.txt
             cat emulator-smoke.txt
             grep -q 'Success' emulator-smoke.txt

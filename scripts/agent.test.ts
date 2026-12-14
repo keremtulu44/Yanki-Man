@@ -283,6 +283,15 @@ async function main() {
     eq(updateReplay.result?.outcome?.newVersion, 2, 'güncelleme retry aynı sürüm sonucunu döndürdü');
     eq((await getRecord(d, target.id))?.version, 2, 'retry sürümü bir kez daha artırmadı');
 
+    const inventedTarget = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Bu notu sil',
+      history: [{ role: 'assistant', content: 'Süt listesi notu açık.' }],
+      requestId: 'msg-assistant-invented-target',
+      propose: () => ({ action: 'record.softDelete', params: { recordId: target.id, expectedVersion: 2 } }),
+    });
+    ok(inventedTarget.needsInput && !inventedTarget.result, 'asistanın geçmişte söylediği başlık yazma yetkisi sağlamaz');
+    eq((await getRecord(d, target.id))?.deletedAt, null, 'belirsiz hedefli silme veri değiştirmedi');
+
     const deleted = await runAssistantTurn({ db: d, action: ctx }, {
       text: 'Süt listesi notunu sil',
       requestId: 'msg-note-delete-1',

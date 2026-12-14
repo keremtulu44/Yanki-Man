@@ -6,6 +6,7 @@
 import React from 'react';
 import { Linking, StyleSheet, Text, View } from 'react-native';
 import { theme } from '../lib/theme';
+import { safeWebUrl } from '../lib/safe-link';
 
 type Block =
   | { type: 'p'; text: string }
@@ -71,9 +72,10 @@ function inline(text: string, baseStyle: any, keyPrefix: string): React.ReactNod
       nodes.push(<Text key={`${keyPrefix}-c${i++}`} style={[baseStyle, styles.code]}>{token.slice(1, -1)}</Text>);
     } else if (token.startsWith('[')) {
       const mm = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-      if (mm) {
+      const url = mm ? safeWebUrl(mm[2]) : null;
+      if (mm && url) {
         nodes.push(
-          <Text key={`${keyPrefix}-l${i++}`} style={[baseStyle, styles.link]} onPress={() => Linking.openURL(mm[2]).catch(() => {})}>
+          <Text key={`${keyPrefix}-l${i++}`} style={[baseStyle, styles.link]} onPress={() => Linking.openURL(url).catch(() => {})}>
             {mm[1]}
           </Text>
         );
@@ -81,8 +83,11 @@ function inline(text: string, baseStyle: any, keyPrefix: string): React.ReactNod
         nodes.push(<Text key={`${keyPrefix}-l${i++}`} style={baseStyle}>{token}</Text>);
       }
     } else if (token.startsWith('http')) {
-      const url = token.replace(/[).,]+$/, '');
-      nodes.push(
+      const original = token.replace(/[).,]+$/, '');
+      const url = safeWebUrl(original);
+      if (!url) {
+        nodes.push(<Text key={`${keyPrefix}-u${i++}`} style={baseStyle}>{token}</Text>);
+      } else nodes.push(
         <Text key={`${keyPrefix}-u${i++}`} style={[baseStyle, styles.link]} onPress={() => Linking.openURL(url).catch(() => {})}>
           {url.replace(/^https?:\/\//, '')}
         </Text>

@@ -39,3 +39,6 @@ assert.equal(parseNumericObservation('{"value":4,"unit":"C","timestamp":"yesterd
 assert.equal(parseNumericObservation('{"value":4,"unit":"C","timestamp":1765620000000,"sourceUrl":"file:///etc/passwd","summary":"x"}'), null);
 assert.equal(parseNumericObservation('{"value":4,"unit":"C","timestamp":1765620000000,"sourceUrl":"https://example.org","summary":"x","forecast":true}'), null);
 console.log('✓ watch threshold: interval/threshold parsing, two-way numeric checks, baseline/unit guards and source metadata validation');
+assert.equal(parseNumericObservation(JSON.stringify({value: 1, unit: 'TRY', timestamp: 1e20, sourceUrl: 'https://example.org', summary: 'x'})), null, 'invalid Date range is rejected');
+assert.equal(parseNumericObservation(JSON.stringify({value: 1, unit: 'TRY', timestamp: 1, sourceUrl: 'https://user:pass@example.org', summary: 'x'})), null, 'URLs with credentials are rejected');
+assert.equal(parseNumericObservation(JSON.stringify({value: 1, unit: 'TRY', timestamp: 1, sourceUrl: `https://example.org/${'a'.repeat(500)}`, summary: 'x'})), null, 'source URLs are never silently truncated');

@@ -52,10 +52,18 @@ async function executeActions(routine:Routine):Promise<string[]>{
         const text=action.content||routine.description;
         {
           const prefs = await loadPrefs();
-          if (prefs.tts) await speak(text, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId });
+          if (!prefs.tts) throw new Error('Sesli yanıt ayarlarda kapalı.');
+          const spoken = await speak(text, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId });
+          if (!spoken) throw new Error('Sesli yanıt tamamlanamadı.');
         }
         logs.push(`speak: ${text.slice(0,40)}`);
       } else if(action.type==='summary'){
+        // Hava verisi/konumu henüz tanımlı değil. Kişisel geçmişi hava girdisi
+        // yerine AI'a göndermek hem mahremiyet ihlalidir hem tahmin ürettirebilir.
+        const intent = `${routine.name} ${routine.description} ${action.content || ''}`.toLocaleLowerCase('tr-TR');
+        if (/(?:^|[^\p{L}])hava(?:$|[^\p{L}])|sıcaklık|sicaklik|yağmur|yagmur|ne giyeyim|ne giymeliyim|kıyafet|kiyafet/u.test(intent)) {
+          throw new Error('Hava kaynağı ve konumu henüz ayarlanmadı; hava özeti üretilemedi.');
+        }
         // günün özeti gibi
         const chats=await getChatHistory(50);
         const mems=await getMemories(10);
@@ -73,8 +81,10 @@ async function executeActions(routine:Routine):Promise<string[]>{
       } else if(action.type==='telegram'){
         await sendTelegramMessage(`🤖 Rutin ${routine.name}: ${action.content||routine.description}`);
         logs.push(`telegram: sent`);
+      } else {
+        throw new Error('Desteklenmeyen rutin eylemi.');
       }
-    }catch(e:any){ logs.push(`error ${action.type}: ${e.message}`); }
+    }catch(e:any){ logs.push(`error ${action.type}: ${String(e?.message || e)}`); }
   }
   return logs;
 }

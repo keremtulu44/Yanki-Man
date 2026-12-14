@@ -412,7 +412,8 @@ export async function runAssistantTurn(
       }
       explicitNoteWrite = true;
     } else {
-      const historyText = [text, ...(opts.history ?? []).slice(-4).map((item) => item.content)].join('\n');
+      // Modelin/önceki turların metni mevcut yazma isteğine yetki vermez.
+      const historyText = text;
       const restoring = proposal.action === 'record.restoreDeleted';
       const target = await validateExplicitNoteTarget(
         ctx.db,

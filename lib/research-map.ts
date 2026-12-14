@@ -1,3 +1,4 @@
+import { safeWebUrl } from './safe-link';
 /**
  * Yankı — araştırma kaydı dönüşümü (SAF)
  *
@@ -77,9 +78,8 @@ export function extractSources(text:string):string[]{
   for (const candidate of candidates) {
     const cleaned = candidate.replace(/[),.;!?\]}]+$/g, '');
     try {
-      const url = new URL(cleaned);
-      if (!['http:', 'https:'].includes(url.protocol)) continue;
-      const canonical = url.toString();
+      const canonical = safeWebUrl(cleaned);
+      if (!canonical) continue;
       if (!urls.includes(canonical)) urls.push(canonical);
       if (urls.length >= 6) break;
     } catch { /* malformed source text is not a link */ }

@@ -28,12 +28,11 @@ export function isReminderCreateIntent(text: string): boolean {
 // Desteklenenler:
 // "10 dakika sonra", "2 saat sonra", "yarın 14:30", "bugün 18:00", "yarın sabah 9",
 // "15:30'da", "30 dk sonra", "sabah 8'de"
-export function parseReminderTime(input: string): { text: string; dueAt: number } | null {
-  const now = new Date();
+export function parseReminderTime(input: string, now = new Date()): { text: string; dueAt: number } | null {
   let due: Date | null = null;
   let remainingText = input;
 
-  const lower = input.toLowerCase();
+  const lower = input.toLocaleLowerCase('tr-TR');
   const withoutMatch = (match: RegExpMatchArray) => {
     const index = lower.indexOf(match[0]);
     return index < 0 ? input : `${input.slice(0, index)} ${input.slice(index + match[0].length)}`;
@@ -46,7 +45,7 @@ export function parseReminderTime(input: string): { text: string; dueAt: number 
     if (mins > 0 && mins < 10080) { // 1 hafta
       due = new Date(now.getTime() + mins * 60 * 1000);
       remainingText = withoutMatch(minMatch).trim();
-    }
+    } else return null;
   }
 
   // 2) "X saat sonra"
@@ -54,68 +53,38 @@ export function parseReminderTime(input: string): { text: string; dueAt: number 
     const hourMatch = lower.match(/(\d+)\s*(saat|hour)\s*sonra/);
     if (hourMatch) {
       const hrs = parseInt(hourMatch[1], 10);
-      due = new Date(now.getTime() + hrs * 60 * 60 * 1000);
+      const time = now.getTime() + hrs * 60 * 60 * 1000;
+      if (hrs <= 0 || !Number.isFinite(new Date(time).getTime())) return null;
+      due = new Date(time);
       remainingText = withoutMatch(hourMatch).trim();
     }
   }
 
-  // 3) "yarın / bugün + saat"
+  // Saat ifadesini tek seferde ayrıştır: gün ve gün bölümü saatten ayrı
+  // düşerse "yarın akşam 8:00" yanlışlıkla bugün sabah kurulabiliyordu.
   if (!due) {
-    const timeMatch = lower.match(/(yarın|bugün|bugun)?\s*(\d{1,2})[:.](\d{2})\s*(?:'da|'de|da|de)?/);
-    if (timeMatch) {
-      const dayWord = timeMatch[1];
-      const hh = parseInt(timeMatch[2], 10);
-      const mm = parseInt(timeMatch[3], 10);
-      if (hh < 24 && mm < 60) {
-        const candidate = new Date(now);
-        if (dayWord?.includes('yarın')) candidate.setDate(candidate.getDate() + 1);
-        candidate.setHours(hh, mm, 0, 0);
-        if (candidate.getTime() > now.getTime()) {
-          due = candidate;
-          remainingText = withoutMatch(timeMatch).trim();
-        } else if (dayWord && dayWord.includes('bugün')) {
-          // kullanıcı "bugün 09:00" dedi ama saat geçmiş: bir sonraki güne alma,
-          // dünkü saat sanılmasın diye hataya bırak
-          due = null;
-        } else if (!dayWord) {
-          candidate.setDate(candidate.getDate() + 1);
-          due = candidate;
-          remainingText = withoutMatch(timeMatch).trim();
-        }
-      }
-    }
-  }
-
-  // 4) "yarın sabah 9" gibi
-  if (!due) {
-    const simpleYarin = lower.match(/yarın\s*(?:sabah|akşam|aksam|öğle|ogle)?\s*(\d{1,2})(?::(\d{2}))?/);
-    if (simpleYarin) {
-      const hh = parseInt(simpleYarin[1], 10);
-      const mm = simpleYarin[2] ? parseInt(simpleYarin[2], 10) : 0;
-      if (hh < 24 && mm < 60) {
-        const candidate = new Date(now);
+    const clock = lower.match(/(?:^|[^\d])((?:(yarın|bugün|bugun)\s*)?(?:(sabah|akşam|aksam|gece|öğlen|oglen|öğle|ogle)\s*)?(\d{1,2})[:.](\d{2})(?![\d:])\s*(?:'da|'de|da|de)?)/u);
+    const simple = clock ? null : lower.match(/(?:^|[^\p{L}\d])((?:(yarın|bugün|bugun)\s*)?(sabah|akşam|aksam|gece|öğlen|oglen|öğle|ogle)\s*(\d{1,2})(?![\d:.])\s*(?:'da|'de|da|de)?)/u)
+      ?? lower.match(/(?:^|[^\p{L}\d])((yarın|bugün|bugun)\s+(\d{1,2})(?![\d:.])\s*(?:'da|'de|da|de)?)/u);
+    const match = clock ?? simple;
+    if (match) {
+      const day = match[2];
+      const isDayOnly = !clock && match.length === 4;
+      const part = isDayOnly ? undefined : match[3];
+      let hour = Number(isDayOnly ? match[3] : match[4]);
+      const minute = clock ? Number(match[5]) : 0;
+      if (hour > 23 || minute > 59) return null;
+      if (part && /^(akşam|aksam|öğlen|oglen|öğle|ogle)$/.test(part) && hour >= 1 && hour <= 11) hour += 12;
+      const candidate = new Date(now);
+      if (day === 'yarın') candidate.setDate(candidate.getDate() + 1);
+      candidate.setHours(hour, minute, 0, 0);
+      if (candidate.getTime() <= now.getTime()) {
+        if (day === 'bugün' || day === 'bugun' || day === 'yarın') return null;
         candidate.setDate(candidate.getDate() + 1);
-        candidate.setHours(hh, mm, 0, 0);
-        due = candidate;
-        remainingText = withoutMatch(simpleYarin).trim();
       }
-    }
-  }
-
-  // 5) "sabah 8'de" / "akşam 19:00" gibi bugün
-  if (!due) {
-    const todayTime = lower.match(/(?:sabah|akşam|aksam|gece|öğlen|oglen)\s*(\d{1,2})(?::(\d{2}))?/);
-    if (todayTime) {
-      const hh = parseInt(todayTime[1], 10);
-      const mm = todayTime[2] ? parseInt(todayTime[2], 10) : 0;
-      if (hh < 24 && mm < 60) {
-        const candidate = new Date(now);
-        // "sabah 8" saat 20:00'de söylenirse yarın sabah olmalı
-        candidate.setHours(hh, mm, 0, 0);
-        if (candidate.getTime() <= now.getTime()) candidate.setDate(candidate.getDate() + 1);
-        due = candidate;
-        remainingText = withoutMatch(todayTime).trim();
-      }
+      due = candidate;
+      const index = lower.indexOf(match[1], match.index ?? 0);
+      remainingText = `${input.slice(0, index)} ${input.slice(index + match[1].length)}`.trim();
     }
   }
 

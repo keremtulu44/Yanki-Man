@@ -55,7 +55,8 @@ expectModel('merhaba', 'fast');
 expectModel('teşekkürler', 'fast');
 
 // Devam sorusu: önceki model korunur
-expectModel('peki ya yarın', 'web', { previousModel: 'web' });
+expectModel('peki ya yarın', 'fleet', { previousModel: 'web' });
+expectTrue('web devamında yeni arama açılmaz', !routeIntent('peki ya yarın', { previousModel: 'web' }).needsFreshData);
 expectModel('bunu biraz aç', 'deep', { previousModel: 'deep' });
 
 // Elle seçim her zaman kazanır

@@ -166,7 +166,7 @@ import { getTodayUsage, subscribeUsage, UsageSummary } from '../lib/metrics';
 import { setHapticsEnabled, success as hapticSuccess, tap as hapticTap, press as hapticPress } from '../lib/haptics';
 import { toSpeech, uid } from '../lib/text';
 import { createQueuedSend, dispatchQueuedSend, queuedSendTexts, QueuedSend, SendHandler, SendOrigin } from '../lib/send-queue';
-import { researchContextMessage, type ResearchContextSnapshot } from '../lib/assistant-context';
+import { resolveResearchFollowUp, researchContextMessage, type ResearchContextSnapshot } from '../lib/assistant-context';
 
 type Screen = 'chat' | 'records' | 'observer' | 'reminders' | 'research' | 'extras';
 type PendingWatchSetup = {
@@ -671,6 +671,9 @@ export default function Home() {
           return;
         }
 
+        const researchFollowUp = researchContext ? {} : resolveResearchFollowUp(text, messages);
+        researchContext = researchContext ?? researchFollowUp.context;
+
         // Yazılı bir mesaj, açık takip penceresini kapatır. Yeni bir metin
         // sohbeti kendi başına mikrofonu başlatamaz.
         if (!fromVoice) {
@@ -717,6 +720,15 @@ export default function Home() {
           voiceTurn = true;
           setMode('thinking');
           modeRef.current = 'thinking';
+        }
+
+        if (researchFollowUp.needsClarification) {
+          const reply = 'Hangi iki araştırmayı birlikte ele almamı istiyorsun? Konularını söyler misin?';
+          pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin });
+          pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now() });
+          setInput('');
+          await speakForTurn(reply);
+          return;
         }
 
         const lower = text.toLocaleLowerCase('tr-TR');
@@ -1279,7 +1291,7 @@ export default function Home() {
         }
       }
     },
-    [input, online, prefs?.model, prefs?.tts, telegramOk, loadReminders, loadMemory, pushMessage, replaceMessage, releaseBusy, speakReply, toast]
+    [input, messages, online, prefs?.model, prefs?.tts, telegramOk, loadReminders, loadMemory, pushMessage, replaceMessage, releaseBusy, speakReply, toast]
   );
 
   /* ------------------------------------------------------------ kuyruk --- */

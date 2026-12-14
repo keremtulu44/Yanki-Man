@@ -151,6 +151,9 @@ export function routeIntent(input: string, opts: RouteOptions = {}): RouteDecisi
   const isFollowUp = len < 80 && /\b(peki|ya|bunu|şunu|sunu|onun|onlar|devam|sonra|bunu biraz|aç|ac)\b/.test(t);
   if (isFollowUp && opts.previousModel) {
     const prev = normalizeModel(opts.previousModel);
+    if (prev === 'web') {
+      return mk('general', 0.6, 'Devam sorusu — yeni web araması istenmedi');
+    }
     if (prev) {
       return { ...mk(intentForModel(prev), 0.6, 'Devam sorusu — önceki mod korundu'), model: prev as any };
     }

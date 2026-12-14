@@ -7,7 +7,7 @@
 import { ChatMessage, chatWithYanki, isApiReady } from './apiwrapper';
 import { buildSmartContext } from './memory';
 import { getChatHistory } from './storage';
-import { resolveModel, systemAddon, RouteDecision } from './router';
+import { resolveModel, routeIntent, systemAddon, RouteDecision } from './router';
 import { ResearchContextSnapshot, researchContextMessage } from './assistant-context';
 import { extractSources } from './research-map';
 
@@ -46,7 +46,11 @@ export async function askYankiSmart(opts: AskSmartOptions): Promise<AskSmartResu
     throw new Error('API yapılandırılmamış. Ayarlar → API anahtarı bölümünü doldur.');
   }
 
-  const route = resolveModel(opts.selectedModel, opts.text, opts.previousModel);
+  // A selected research snapshot is data, not permission to search again.
+  // Even a manually selected web model cannot start a new search on a detail turn.
+  const explicitSearch = routeIntent(opts.text).kind === 'web';
+  const selectedModel = opts.researchContext && !explicitSearch && opts.selectedModel === 'web' ? 'fleet' : opts.selectedModel;
+  const route = resolveModel(selectedModel, opts.text, opts.previousModel);
   opts.onRoute?.(route);
 
   // Yanıt geçmişe ve değişebilen yerel verilere bağlıdır. Yalnız soru metniyle
@@ -112,6 +116,6 @@ export async function askYankiSmart(opts: AskSmartOptions): Promise<AskSmartResu
         sources: extractSources(text),
         timestamp: Date.now(),
       },
-    } : {}),
+    } : opts.researchContext ? { researchContext: opts.researchContext } : {}),
   };
 }

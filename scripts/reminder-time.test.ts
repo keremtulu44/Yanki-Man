@@ -35,5 +35,14 @@ check(!!tomorrow && Math.abs(tomorrow.dueAt - expectedTomorrow.getTime()) < 60_0
 check(parseReminderTime('10 dakika sonra hatırlat') === null, 'konusu olmayan zaman isteği yanlış hatırlatıcı oluşturmaz');
 check(parseReminderTime('ilacımı alacağım hatırlat') === null, 'zaman belirtilmeyen komut otomatik saat uydurmaz');
 
-console.log(`\n8 checks, ${failures} failed`);
+const fixedNow = new Date(2026, 11, 13, 10, 0, 0);
+const tomorrowEvening = parseReminderTime('yarın akşam 8:00 ilaç hatırlat', fixedNow);
+check(!!tomorrowEvening && new Date(tomorrowEvening.dueAt).getDate() === 14 && new Date(tomorrowEvening.dueAt).getHours() === 20, 'yarın akşam 8 akşam saatine ve doğru güne kurulur');
+check(tomorrowEvening?.text === 'ilaç', 'gün ve gün bölümü hatırlatma metninden çıkarılır');
+const simpleEvening = parseReminderTime('yarın akşam 8 ilaç hatırlat', fixedNow);
+check(!!simpleEvening && new Date(simpleEvening.dueAt).getHours() === 20, 'dakikasız akşam saati doğru yorumlanır');
+check(parseReminderTime('bugün 09:00 ilaç hatırlat', fixedNow) === null, 'bugünün geçmiş saati yarına ötelenmez');
+check(parseReminderTime('yarın 25:00 ilaç hatırlat', fixedNow) === null, 'geçersiz saat parça olarak ayrıştırılmaz');
+check(parseReminderTime('0 saat sonra ilaç hatırlat', fixedNow) === null, 'sıfır saat sonraya hatırlatıcı kurulmaz');
+console.log(`\nReminder checks: ${failures} failed`);
 if (failures) process.exit(1);

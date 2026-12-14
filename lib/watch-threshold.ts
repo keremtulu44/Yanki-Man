@@ -20,15 +20,15 @@ export function parseNumericObservation(raw: string): NumericObservation | null 
     : typeof value.timestamp === 'string' ? Date.parse(value.timestamp) : Number.NaN;
   let url: URL;
   try { url = new URL(String(value.sourceUrl ?? '')); } catch { return null; }
-  if (!Number.isFinite(numericValue) || !Number.isFinite(timestamp) || timestamp <= 0) return null;
+  if (!Number.isFinite(numericValue) || !Number.isFinite(timestamp) || timestamp <= 0 || !Number.isFinite(new Date(timestamp).getTime())) return null;
   if (typeof value.unit !== 'string' || !value.unit.trim() || value.unit.length > 16) return null;
-  if (!['https:', 'http:'].includes(url.protocol) || !url.hostname.includes('.')) return null;
+  if (!['https:', 'http:'].includes(url.protocol) || !url.hostname.includes('.') || url.username || url.password || url.toString().length > 500) return null;
   if (typeof value.summary !== 'string' || !value.summary.trim()) return null;
   return {
     value: numericValue,
     unit: value.unit.trim().slice(0, 16),
     timestamp,
-    sourceUrl: url.toString().slice(0, 500),
+    sourceUrl: url.toString(),
     summary: value.summary.trim().slice(0, 240),
   };
 }

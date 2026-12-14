@@ -15,6 +15,7 @@ async function main() {
   const logs: any[] = [];
   const measurements = [100, 101, 102.1, 99.9];
   let notifications = 0;
+  let spoken = 0;
   let updates = 0;
   let currentItem = item;
   mock('../lib/storage', {
@@ -44,7 +45,7 @@ async function main() {
   mock('expo-notifications', { scheduleNotificationAsync: async () => { notifications++; } });
   mock('../lib/settings', { loadPrefs: async () => ({ tts: false }) });
   mock('../lib/telegram', { isTelegramConfigured: async () => false, sendTelegramMessage: async () => {} });
-  mock('../lib/tts', { speak: async () => true });
+  mock('../lib/tts', { speak: async () => { spoken++; return true; } });
 
   const observer = require('../lib/observer') as typeof import('../lib/observer');
   const first = await observer.checkWatchItem(currentItem);
@@ -69,6 +70,7 @@ async function main() {
   assert.equal(fall.changed, true, 'same threshold alerts on decrease from last notification');
   assert.equal(currentItem.threshold.lastNotifiedValue, 99.9);
   assert.equal(notifications, 2);
+  assert.equal(spoken, 0, 'unverified output route must never speak alerts over a speaker');
   assert.equal(logs.length, 4);
   assert.equal(updates, 4);
   await assert.rejects(observer.checkWatchItem(currentItem), /doğrulanabilir JSON/);

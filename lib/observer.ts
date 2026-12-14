@@ -7,8 +7,6 @@ import { getWatchlist, saveWatchItem, updateWatchAfterCheck, updateWatchThreshol
 import { chatWithYanki } from './apiwrapper';
 import { sanitizeUntrusted } from './untrusted';
 import * as Notifications from 'expo-notifications';
-import { speak } from './tts';
-import { loadPrefs } from './settings';
 import { evaluateWatchThreshold, NumericObservation, parseNumericObservation } from './watch-threshold';
 
 export { parseWatchCommand } from './watch-command';
@@ -161,10 +159,9 @@ export async function checkWatchItem(item:WatchItem):Promise<ObservationLog>{
         trigger: null as any,
       });
     }catch{}
-    try{
-      const prefs = await loadPrefs();
-      if (prefs.tts) await speak(summary, { language: 'tr-TR', rate: prefs.rate, pitch: prefs.pitch, preferVoiceId: prefs.naturalVoice ? null : prefs.voiceId });
-    }catch{}
+    // Çıkış rotası ve medya durumu güvenilir native köprüyle doğrulanana
+    // kadar otomatik TTS kullanma: bilinmeyen rota hoparlör olabilir.
+    // Mevcut bildirim yolu korunur; sesli teslim henüz uygulanmış değildir.
   }
   return log;
 }

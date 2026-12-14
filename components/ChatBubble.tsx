@@ -1,3 +1,4 @@
+import { safeWebUrl } from '../lib/safe-link';
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -30,10 +31,8 @@ export function ChatBubble({ message, onSpeak, onExpand }: Props) {
 
   const time = new Date(message.timestamp).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
   const researchSources = (message.researchContext?.sources ?? []).flatMap((candidate) => {
-    try {
-      const url = new URL(candidate);
-      return ['https:', 'http:'].includes(url.protocol) ? [url.toString()] : [];
-    } catch { return []; }
+    const url = safeWebUrl(candidate);
+    return url ? [url] : [];
   }).slice(0, 6);
 
   const copy = async () => {

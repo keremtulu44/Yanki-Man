@@ -74,23 +74,30 @@ export function parseActionJson(raw: string): ActionProposal | null {
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
 
-  const action = String(obj.action ?? obj.tool ?? obj.name ?? '').trim();
+  const actionKeys = ['action', 'tool', 'name'].filter((key) => Object.prototype.hasOwnProperty.call(obj, key));
+  const paramKeys = ['params', 'arguments', 'args', 'input'].filter((key) => Object.prototype.hasOwnProperty.call(obj, key));
+  const sayKeys = ['say', 'message', 'reply'].filter((key) => Object.prototype.hasOwnProperty.call(obj, key));
+  const allowed = new Set(['action', 'tool', 'name', 'params', 'arguments', 'args', 'input', 'say', 'message', 'reply']);
+  if (actionKeys.length !== 1 || paramKeys.length > 1 || sayKeys.length > 1 || Object.keys(obj).some((key) => !allowed.has(key))) return null;
+  if (typeof obj[actionKeys[0]] !== 'string') return null;
+  const action = obj[actionKeys[0]].trim();
   if (!action) return null;
 
   let params: Record<string, unknown> = {};
-  const p = obj.params ?? obj.arguments ?? obj.args ?? obj.input;
-  if (p && typeof p === 'object' && !Array.isArray(p)) {
-    params = p as Record<string, unknown>;
-  } else if (typeof p === 'string') {
-    // Model bazen params'ı JSON dizesi olarak verir.
-    try {
-      const parsed = JSON.parse(p);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+  if (paramKeys.length) {
+    const p = obj[paramKeys[0]];
+    if (p && typeof p === 'object' && !Array.isArray(p)) {
+      params = p as Record<string, unknown>;
+    } else if (typeof p === 'string') {
+      // Model bazen params'ı JSON dizesi olarak verir.
+      try {
+        const parsed = JSON.parse(p);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
         params = parsed as Record<string, unknown>;
+      } catch {
+        return null;
       }
-    } catch {
-      return null;
-    }
+    } else return null;
   }
 
   const say = obj.say ?? obj.message ?? obj.reply;

@@ -13,7 +13,7 @@
  * Çalıştır:  npx tsx scripts/db.test.ts
  */
 import { createNodeDriver } from './support/node-sqlite-driver';
-import { migrate, readSchemaVersion, schemaCompatible } from '../lib/db/migrate';
+import { ensureSchema, migrate, readSchemaVersion, schemaCompatible } from '../lib/db/migrate';
 import { SCHEMA_VERSION, pendingMigrations, MIGRATIONS } from '../lib/db/schema';
 import {
   createRecord,
@@ -73,16 +73,34 @@ async function main() {
       ok(names.includes(t), `tablo var: ${t}`);
     }
     const watchColumns = await d.all<{ name: string }>('PRAGMA table_info(watchlist)');
-    for (const column of ['thresholdValue', 'thresholdUnit', 'thresholdDirection', 'baselineValue', 'baselineUnit', 'lastNotifiedValue']) {
+    for (const column of ['thresholdValue', 'thresholdUnit', 'thresholdDirection', 'baselineValue', 'baselineUnit', 'lastNotifiedValue', 'lastSpokenValue', 'lastSpokenAt']) {
       ok(watchColumns.some((item) => item.name === column), `watchlist kolonu var: ${column}`);
     }
-    d.close();
+    const reminderColumns = await d.all<{ name: string }>('PRAGMA table_info(reminders)');
+    for (const column of ['timezone', 'deliveryMode']) ok(reminderColumns.some((item) => item.name === column), `reminders kolonu var: ${column}`);
+    const routineColumns = await d.all<{ name: string }>('PRAGMA table_info(routines)');
+    ok(routineColumns.some((item) => item.name === 'delivery'), 'routines delivery kolonu var');
+    const repaired = createNodeDriver();
+    await migrate(repaired);
+    await repaired.exec('DROP TABLE kv; DROP TABLE jobs; DROP TABLE job_items;');
+    eq((await ensureSchema(repaired)).sort(), ['jobs', 'job_items', 'kv'].sort(), 'güncel DB’de eksik tablolar mevcut ALTER kolonlarıyla onarılır');
+    eq(await ensureSchema(repaired), [], 'şema onarımı ikinci kez idempotent');
+    const columnsLegacy = createNodeDriver();
+    for (const migration of MIGRATIONS.filter((item) => item.version <= 6)) await columnsLegacy.exec(migration.sql);
+    await columnsLegacy.exec('PRAGMA user_version = 7');
+    const missingColumns = await ensureSchema(columnsLegacy);
+    ok(missingColumns.includes('watchlist.lastspokenvalue') && missingColumns.includes('observation_logs.sourceurl'), 'sürüm yüksek olsa da eksik v7 kolonları tespit edilir');
+    eq(await ensureSchema(columnsLegacy), [], 'eksik kolon onarımı ikinci kez idempotent');
+    const v7 = await columnsLegacy.all<{ name: string }>('PRAGMA table_info(observation_logs)');
+    ok(v7.some((item) => item.name === 'sourceUrl') && v7.some((item) => item.name === 'measurementAt'), 'kaynak ve ölçüm zamanı kolonları gerçekten eklenir');
+    columnsLegacy.close(); repaired.close(); d.close();
 
     const legacy = createNodeDriver();
     for (const migration of MIGRATIONS.filter((item) => item.version <= 3)) await legacy.exec(migration.sql);
     await legacy.exec('PRAGMA user_version = 3');
     await legacy.run("INSERT INTO watchlist (id, query, source, intervalMinutes, alertThreshold, createdAt) VALUES ('old-watch','dolar','web',60,'değişirse',1)");
     await legacy.run("INSERT INTO routines (id, name, description, icon, triggerType, actions, createdAt) VALUES ('old-routine','Eski rutin','açıklama','timer','time','[]',1)");
+    await legacy.run("INSERT INTO reminders (id, text, dueAt, done, createdAt) VALUES ('old-reminder','Eski hatırlatıcı',1000,0,1)");
     await migrate(legacy);
     const oldWatchColumns = await legacy.all<any>('SELECT * FROM watchlist WHERE id = ?', ['old-watch']);
     eq(oldWatchColumns[0]?.thresholdValue, null, 'v3 watch eşiksiz/null güvenli varsayılanla korunur');
@@ -90,6 +108,10 @@ async function main() {
     const oldRoutine = await legacy.one<any>('SELECT * FROM routines WHERE id = ?', ['old-routine']);
     eq(oldRoutine?.lastStatus, 'never', 'v3 rutin geçmişsiz durumla korunur');
     eq(oldRoutine?.lastError, null, 'v3 rutin hata alanı boş varsayılan');
+    eq(oldRoutine?.delivery, null, 'v3 rutin teslimi eski davranış için boş kalır');
+    const oldReminder = await legacy.one<any>('SELECT * FROM reminders WHERE id = ?', ['old-reminder']);
+    eq(oldReminder?.timezone, null, 'v3 hatırlatıcı zaman dilimi boş kalır');
+    eq(oldReminder?.deliveryMode, null, 'v3 hatırlatıcı teslimi eski davranış için boş kalır');
     legacy.close();
   }
 

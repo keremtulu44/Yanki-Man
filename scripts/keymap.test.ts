@@ -134,11 +134,19 @@ async function main() {
   check(st !== null && st.audioRoute === 'unknown', 'audioRoute yoksa unknown');
   const stRt = parseServiceStatus(JSON.stringify({ at: 5000, path: 'listener', audioRoute: 'bluetooth' }));
   check(stRt !== null && stRt.audioRoute === 'bluetooth', 'audioRoute bluetooth okunur');
+  check(stRt !== null && stRt.privateOutput === undefined, 'generic bluetooth route alone never proves private output');
+  const privateStatus = parseServiceStatus(JSON.stringify({ at: 5000, audioRoute: 'wired', privateOutput: true }));
+  check(privateStatus?.privateOutput === true, 'explicit private output is preserved');
+  const genericStatus = parseServiceStatus(JSON.stringify({ at: 5000, audioRoute: 'bluetooth', privateOutput: false }));
+  check(genericStatus?.privateOutput === false, 'explicit generic Bluetooth output is not private');
+  check(parseServiceStatus(JSON.stringify({ at: 5000, privateOutput: 'true' }))?.privateOutput === undefined, 'invalid private-output types are ignored');
   const weird = parseServiceStatus(JSON.stringify({ at: 1, path: 'telepati' }));
   check(weird !== null && weird.path === 'none', 'bilinmeyen yol → none');
   check(isStatusFresh(st, 5000 + 89_000), '89 sn içinde taze');
   check(!isStatusFresh(st, 5000 + 91_000), '91 sn sonra bayat');
   check(!isStatusFresh(null, 0), 'olmayan durum taze sayılmaz');
+  check(privateStatus !== null && isStatusFresh(privateStatus, 5000 + 30_000), 'fresh explicit private status is eligible for gating');
+  check(privateStatus !== null && !isStatusFresh(privateStatus, 5000 + 91_000), 'stale explicit private status is not eligible');
 
   console.log('[keymap — parseTriggerPayload]');
 

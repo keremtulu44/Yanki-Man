@@ -73,8 +73,12 @@ export type ServiceStatus = {
   capture: boolean;
   /** yol A sınırı: yabancı (bizim olmayan) bir paket şu anda çalıyor */
   foreignPlaying: boolean;
+  /** Known media playback; null when permission is absent and music could be playing. */
+  mediaPlaying?: boolean | null;
   /** native kalp atışındaki ses çıkışı tahmini: bluetooth|wired|speaker|unknown */
   audioRoute: string;
+  /** Conservative native classification: only a known private output, never a generic speaker. */
+  privateOutput?: boolean;
   lastKeyAt: number;
   lastTriggerAt: number;
   /** son ses kombosu tetiki (yoksa 0) */
@@ -232,7 +236,9 @@ export function parseServiceStatus(raw: unknown): ServiceStatus | null {
     enabled: o.enabled !== false,
     capture: o.capture === true,
     foreignPlaying: o.foreignPlaying === true,
+    ...(typeof o.mediaPlaying === 'boolean' ? { mediaPlaying: o.mediaPlaying } : o.mediaPlaying === null ? { mediaPlaying: null } : {}),
     audioRoute: typeof o.audioRoute === 'string' && o.audioRoute ? o.audioRoute : 'unknown',
+    ...(typeof o.privateOutput === 'boolean' ? { privateOutput: o.privateOutput } : {}),
     lastKeyAt: typeof o.lastKeyAt === 'number' ? o.lastKeyAt : 0,
     lastTriggerAt: typeof o.lastTriggerAt === 'number' ? o.lastTriggerAt : 0,
     lastComboAt: typeof o.lastComboAt === 'number' ? o.lastComboAt : 0,

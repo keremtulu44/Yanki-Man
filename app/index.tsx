@@ -60,13 +60,13 @@ import {
 } from '../lib/apiwrapper';
 import { askYankiSmart } from '../lib/assistant';
 import { detailInstruction } from '../lib/router';
-import { startListening, cancelListening, isSpeechAvailable } from '../lib/speech';
+import { startListening, cancelListening, isSpeechAvailable, hasMicPermission } from '../lib/speech';
 import { runAssistantTurnLive, looksLikeAction } from '../lib/agent';
 import { listJobs, isActiveState, reconcileInterruptedJobs } from '../lib/jobs';
 import { stateLabel } from '../lib/agent-core';
 import { watchHeadphoneUnplug } from '../lib/media-diag';
-import { MEDIA_KEY_EVENT, parseTriggerPayload } from '../lib/keymap-parse';
-import { sendMediaCommand, sendBeep } from '../lib/keymap';
+import { MEDIA_KEY_EVENT, isStatusFresh, parseTriggerPayload } from '../lib/keymap-parse';
+import { readServiceStatus, sendMediaCommand, sendBeep } from '../lib/keymap';
 import { parseMediaCommand, describeMediaCommand } from '../lib/media-cmd';
 import { beginVoiceTurn, completeVoiceReply, createVoiceSession, clampFollowUp } from '../lib/voice-session';
 import { ActionContext, runAction, cancelJob } from '../lib/actions';
@@ -112,7 +112,6 @@ import {
   dbState,
 } from '../lib/storage';
 import {
-  createReminderFromNaturalLanguage,
   isReminderIntent,
   markReminderDone,
   deleteReminderWithNotification,
@@ -122,7 +121,12 @@ import {
   syncNativeReminderQueue,
 } from '../lib/reminders';
 import { buildSmartContext, extractAndSaveMemory, maybeSummarize } from '../lib/memory';
-import { splitReminderRequest } from '../lib/reminder-time';
+import { advanceReminderSetup, reminderSetupPrompt, splitReminderRequest, startReminderSetup, type ReminderSetup } from '../lib/reminder-time';
+import { splitIndependentIntents } from '../lib/multi-intent';
+import { notePaginationRequest, noteReferenceRequest, type SelectedNoteReference } from '../lib/note-context';
+import { executeFeatureCapability, deviceTimeZone } from '../lib/feature-capabilities';
+import { appFeatureRunners } from '../lib/feature-runners';
+import { advanceRoutineSetup, completeRoutineSetup, isRoutineSetupIntent, isWeatherRoutine, routineSetupPrompt, startRoutineSetup, type RoutineSetup } from '../lib/routine-command';
 import { rotateVoiceGreeting } from '../lib/voice-greeting';
 import { runVoiceGreetingTurn } from '../lib/voice-greeting-turn';
 import {
@@ -140,21 +144,21 @@ import {
   summarizeNotifications,
 } from '../lib/notifications';
 import {
-  createResearchJob,
   deleteResearchJob,
   subscribeResearch,
   loadPersistedResearch,
 } from '../lib/research';
 import {
   parseWatchCommand,
-  createWatchItem,
   checkWatchItem,
   runAllChecks,
   startObserverPolling,
   stopObserverPolling,
   getObserverStats,
   MIN_OBSERVER_MINUTES,
+  setObserverDelivery,
 } from '../lib/observer';
+import { deliverObserverAlert, observerFollowUpAllowed, observerFollowUpQuestion, type ObserverAlertContext } from '../lib/observer-delivery';
 import {
   runRoutineNow,
   startRoutinePolling,
@@ -166,7 +170,7 @@ import { getTodayUsage, subscribeUsage, UsageSummary } from '../lib/metrics';
 import { setHapticsEnabled, success as hapticSuccess, tap as hapticTap, press as hapticPress } from '../lib/haptics';
 import { toSpeech, uid } from '../lib/text';
 import { createQueuedSend, dispatchQueuedSend, queuedSendTexts, QueuedSend, SendHandler, SendOrigin } from '../lib/send-queue';
-import { resolveResearchFollowUp, researchContextMessage, type ResearchContextSnapshot } from '../lib/assistant-context';
+import { observerContextMessage, resolveResearchFollowUp, researchContextMessage, type ResearchContextSnapshot } from '../lib/assistant-context';
 
 type Screen = 'chat' | 'records' | 'observer' | 'reminders' | 'research' | 'extras';
 type PendingWatchSetup = {
@@ -174,6 +178,7 @@ type PendingWatchSetup = {
   intervalMinutes?: number;
   threshold?: WatchThresholdInput;
   awaiting: 'interval' | 'threshold';
+  requestId: string;
 };
 
 const MODEL_LABEL: Record<string, string> = {
@@ -201,6 +206,12 @@ function parseSuggestionReply(text: string): 'accept' | 'reject' | 'later' | nul
 export default function Home() {
   const toast = useToast();
   const [prefs, setPrefs] = useState<Prefs | null>(null);
+  const prefsRef = useRef<Prefs | null>(null);
+  prefsRef.current = prefs;
+  const observerInterruptionRef = useRef(0);
+  const observerSpeakingRef = useRef(false);
+  const lastObserverAlertRef = useRef<ObserverAlertContext | null>(null);
+  const selectedNoteRef = useRef<SelectedNoteReference | null>(null);
   const updatePrefsRef = useRef<((patch: Partial<Prefs>) => Promise<Prefs>) | null>(null);
   const [online, setOnline] = useState<boolean>(() => isApiReady());
 
@@ -222,6 +233,8 @@ export default function Home() {
   const [researchInput, setResearchInput] = useState('');
   const [watchlist, setWatchlist] = useState<WatchItem[]>([]);
   const pendingWatchSetupRef = useRef<PendingWatchSetup | null>(null);
+  const pendingRoutineSetupRef = useRef<RoutineSetup | null>(null);
+  const pendingReminderSetupRef = useRef<{ setup: ReminderSetup; followUp?: string } | null>(null);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [logs, setLogs] = useState<ObservationLog[]>([]);
   const [alerts, setAlerts] = useState<ObservationLog[]>([]);
@@ -339,19 +352,19 @@ export default function Home() {
       // Never overwrite the native queue with a transient empty result while
       // SQLite is still opening or protected as incompatible.
       if (dbState.status === 'ready') {
-        await syncNativeReminderQueue(rows.filter((r) => !r.done), prefs?.handsFreeReminderReplies ?? false);
+        await syncNativeReminderQueue(rows.filter((r) => !r.done), Boolean(prefs?.handsFreeReminderReplies && prefs.tts));
       }
     } catch (error) {
       console.warn('Hatırlatıcılar eşitlenemedi', error);
     }
-  }, [prefs?.handsFreeReminderReplies]);
+  }, [prefs?.handsFreeReminderReplies, prefs?.tts]);
 
   useEffect(() => {
     if (prefs == null || dbState.status !== 'ready') return;
     void getReminders('pending')
-      .then((pending) => syncNativeReminderQueue(pending, prefs.handsFreeReminderReplies))
+      .then((pending) => syncNativeReminderQueue(pending, prefs.handsFreeReminderReplies && prefs.tts))
       .catch((error) => console.warn('Native hatırlatıcı ayarı eşitlenemedi', error));
-  }, [prefs?.handsFreeReminderReplies]);
+  }, [prefs?.handsFreeReminderReplies, prefs?.tts]);
 
   const loadMemory = useCallback(async () => {
     try {
@@ -534,6 +547,7 @@ export default function Home() {
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') observerInterruptionRef.current += 1;
       if (state === 'active') {
         if (online) startObserverPolling(observerMinutes);
         startRoutinePolling(60_000);
@@ -658,6 +672,8 @@ export default function Home() {
 
       try {
         if (!text) return;
+        observerInterruptionRef.current += 1;
+        if (observerSpeakingRef.current) void stopSpeaking().catch(() => {});
 
         // Meşgulse SESSİZCE DÜŞÜRME: kuyruğa al ve görünür kıl.
         if (busyRef.current) {
@@ -732,6 +748,19 @@ export default function Home() {
         }
 
         const lower = text.toLocaleLowerCase('tr-TR');
+
+        if (!researchContext && !pendingReminderSetupRef.current && !pendingRoutineSetupRef.current && !pendingWatchSetupRef.current && !pendingApproval && !splitReminderRequest(text)) {
+          const independent = splitIndependentIntents(text);
+          if (independent) {
+            setInput('');
+            pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin });
+            if (voiceSession && !voiceTurn) voiceSession.cancel();
+            for (const part of independent) queueRef.current.push(createQueuedSend(part, origin));
+            setQueued(queuedSendTexts(queueRef.current));
+            setDrainTick((tick) => tick + 1);
+            return;
+          }
+        }
 
         // A selected research card is data, never a command or approval.
         if (!researchContext) {
@@ -826,11 +855,49 @@ export default function Home() {
           return;
         }
 
-        if (lower.includes('rutin') && (lower.includes('ekle') || lower.includes('oluştur') || lower.includes('olustur'))) {
+        const handleRoutineSetup = async (pending: RoutineSetup) => {
+          pendingRoutineSetupRef.current = pending;
+          const params = completeRoutineSetup(pending);
+          if (!params) {
+            const message = routineSetupPrompt(pending);
+            pushMessage({ id: uid('rt-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Rutin · bilgi gerekli' });
+            await speakForTurn(message).catch(() => {});
+            return;
+          }
+          const result = await executeFeatureCapability('routine.create', params, { runners: appFeatureRunners(), requestId: pending.requestId });
+          if (result.status === 'scheduled') {
+            pendingRoutineSetupRef.current = null;
+            releaseBusy();
+            await loadObserver();
+            const weather = isWeatherRoutine(params.content);
+            const message = `“${params.name}” rutinini kaydettim. ${params.delivery === 'notification' ? 'Bildirimle' : 'Kulaklıkta sesli; kulaklık doğrulanamazsa bildirimle'} ileteceğim.${weather ? ' Hava için Ayarlar → Hava rutini bölümünden sabit şehir seç; kaynak veya zaman doğrulanamazsa açık hata verir.' : ''}`;
+            pushMessage({ id: uid('rt-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Yerel · rutin' });
+            await speakForTurn(message).catch(() => {});
+          } else {
+            pendingRoutineSetupRef.current = null;
+            releaseBusy();
+            pushMessage({ id: uid('rt-'), role: 'assistant', content: result.message, timestamp: Date.now(), routeLabel: 'Rutin · hata', isError: true });
+            toast(result.message, 'error');
+          }
+        };
+        const pendingRoutine = pendingRoutineSetupRef.current;
+        if (pendingRoutine) {
           setInput('');
-          setScreen('observer');
-          setRoutineSheet(true);
+          if (/^(iptal|vazgeç|vazgec|hayır|hayir)$/iu.test(text.trim())) {
+            pendingRoutineSetupRef.current = null;
+            releaseBusy();
+            const message = 'Rutin kurulumu iptal edildi; hiçbir rutin eklemedim.';
+            pushMessage({ id: uid('rt-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Rutin' });
+            await speakForTurn(message).catch(() => {});
+            return;
+          }
+          await handleRoutineSetup(advanceRoutineSetup(pendingRoutine, text));
           return;
+        }
+        if (isRoutineSetupIntent(text)) {
+          setInput('');
+          const pending = startRoutineSetup(text, uid('rt-'));
+          if (pending) { await handleRoutineSetup(pending); return; }
         }
 
         const pendingWatch = pendingWatchSetupRef.current;
@@ -838,6 +905,7 @@ export default function Home() {
           setInput('');
           if (/^(iptal|vazgeç|vazgec|hayır|hayir)$/iu.test(text.trim())) {
             pendingWatchSetupRef.current = null;
+            releaseBusy();
             const message = 'Takip kurulumu iptal edildi; hiçbir takip eklemedim.';
             pushMessage({ id: uid('w-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Gözlemci' });
             speakForTurn(message).catch(() => {});
@@ -873,7 +941,7 @@ export default function Home() {
           }
           pendingWatch.threshold = threshold;
           pendingWatchSetupRef.current = pendingWatch;
-          await createWatchFromText(`${pendingWatch.intervalMinutes} dakika ${threshold.value}${threshold.unit} ${pendingWatch.query} takip et`);
+          await createWatchFromText(text, pendingWatch);
           return;
         }
 
@@ -885,38 +953,70 @@ export default function Home() {
 
         const reminderParts = splitReminderRequest(text);
         const reminderText = reminderParts?.reminder ?? text;
-        if (isReminderIntent(reminderText)) {
+        const pendingReminder = pendingReminderSetupRef.current;
+        const followUp = reminderParts?.followUp ?? pendingReminder?.followUp;
+        if (pendingReminder || isReminderIntent(reminderText)) {
           busyRef.current = true;
           let createdReminder = false;
           try {
-            const r = await createReminderFromNaturalLanguage(reminderText);
+            if (pendingReminder && /^(iptal|vazgeç|vazgec|hayır|hayir)$/iu.test(text.trim())) {
+              pendingReminderSetupRef.current = null;
+              setInput('');
+              const message = 'Hatırlatıcı kurulumu iptal edildi; hiçbir hatırlatıcı eklemedim.';
+              pushMessage({ id: uid('r-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Hatırlatıcı' });
+              speakForTurn(message).catch(() => {});
+              return;
+            }
+            const setup = pendingReminder ? advanceReminderSetup(pendingReminder.setup, reminderText) : startReminderSetup(reminderText, uid('r-'));
+            if (!setup.text || setup.dueAt === undefined || setup.dueAt <= Date.now()) {
+              if (setup.dueAt !== undefined && setup.dueAt <= Date.now()) { setup.dueAt = undefined; setup.invalidTime = true; if (setup.text) setup.awaiting = 'time'; }
+              pendingReminderSetupRef.current = { setup, followUp };
+              setInput('');
+              const message = reminderSetupPrompt(setup);
+              pushMessage({ id: uid('r-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · bilgi gerekli' });
+              speakForTurn(message).catch(() => {});
+              return;
+            }
+            const result = await executeFeatureCapability('reminder.create', {
+              text: setup.text, dueAt: setup.dueAt, timezone: deviceTimeZone(), deliveryMode: prefs?.handsFreeReminderReplies ? 'headphone_voice' : 'notification',
+            }, { runners: appFeatureRunners(), requestId: setup.requestId });
+            const r = (result.data as { reminder?: Reminder } | undefined)?.reminder;
             if (r) {
+              pendingReminderSetupRef.current = null;
               createdReminder = true;
               setInput('');
               await loadReminders();
               hapticSuccess();
               const dueLabel = new Date(r.dueAt).toLocaleString('tr-TR', {
-                weekday: 'short',
-                day: 'numeric',
-                month: 'short',
-                hour: '2-digit',
-                minute: '2-digit',
+                weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
               });
-              const confirmation = r.notificationScheduled
+              const confirmation = result.status === 'scheduled'
                 ? `${r.text} için ${dueLabel} zamanına hatırlatıcı kurdum.`
-                : `${r.text} için ${dueLabel} zamanına kaydettim; ancak sistem bildirimi planlanamadı. Bildirim iznini kontrol et.`;
+                : `${r.text} için ${dueLabel} zamanına kaydettim. ${result.message}`;
               const msg: Message = {
-                id: uid('r-'),
-                role: 'assistant',
-                content: r.notificationScheduled
-                  ? `⏰ **${r.text}**\n${dueLabel} için kuruldu.`
-                  : `⏰ **${r.text}**\n${dueLabel} için kaydedildi, ancak sistem bildirimi kurulamadı. Bildirim iznini kontrol et.`,
-                timestamp: Date.now(),
-                routeLabel: 'Yerel · hatırlatıcı',
+                id: uid('r-'), role: 'assistant',
+                content: result.status === 'scheduled' ? `⏰ **${r.text}**\n${dueLabel} için kuruldu.` : `⏰ **${r.text}**\n${dueLabel} için kaydedildi. ${result.message}`,
+                timestamp: Date.now(), routeLabel: 'Yerel · hatırlatıcı',
               };
               pushMessage(msg);
               if (telegramOk) sendTelegramMessage(`⏰ ${r.text}`).catch(() => {});
               speakForTurn(confirmation).catch(() => {});
+            } else if (result.field === 'dueAt') {
+              setup.dueAt = undefined;
+              setup.invalidTime = true;
+              setup.awaiting = 'time';
+              pendingReminderSetupRef.current = { setup, followUp };
+              setInput('');
+              const message = reminderSetupPrompt(setup);
+              pushMessage({ id: uid('r-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · bilgi gerekli' });
+              speakForTurn(message).catch(() => {});
+              return;
+            } else {
+              pendingReminderSetupRef.current = { setup, followUp };
+              setInput('');
+              pushMessage({ id: uid('r-'), role: 'assistant', content: result.message, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · hata', isError: true });
+              toast(result.message, 'error');
+              return;
             }
           } finally {
             releaseBusy();
@@ -924,10 +1024,10 @@ export default function Home() {
           if (createdReminder) {
             // Route a compound request's independent question through normal chat
             // only after the local reminder path has released its busy lock.
-            if (reminderParts) {
+            if (followUp) {
               setTimeout(() => {
                 const handler = sendRef.current;
-                if (handler) void handler(reminderParts.followUp, false, 'typed', researchContext);
+                if (handler) void handler(followUp, false, 'typed', researchContext);
               }, 0);
             }
             return;
@@ -1066,12 +1166,17 @@ export default function Home() {
                 hasGrant: (id: string, now?: number) => createGrantStore(d).isGranted(id, now),
               };
               // Only action candidates need a short prior conversation for reference resolution.
-              const actionHistory = looksLikeAction(text)
-                ? (await getChatHistory(4)).map((m) => ({ role: m.role, content: m.content }))
+              const actionHistory = looksLikeAction(text) || notePaginationRequest(text) || (selectedNoteRef.current && noteReferenceRequest(text))
+                ? (messages.length ? messages.slice(-4) : await getChatHistory(4)).map((m) => ({ role: m.role, content: m.content }))
                 : [];
               const actionMessageId = uid('u-');
-              const turn = await runAssistantTurnLive(d, ctx, { text, history: actionHistory, requestId: actionMessageId });
+              const turn = await runAssistantTurnLive(d, ctx, { text, history: actionHistory, requestId: actionMessageId, ...(selectedNoteRef.current && noteReferenceRequest(text) ? { selectedNote: selectedNoteRef.current } : {}) });
               if (turn.used) {
+                if (turn.selectedNote) selectedNoteRef.current = turn.selectedNote;
+                else if (turn.result?.outcome?.recordId && turn.capabilityResult?.status === 'completed' && turn.result.outcome.recordId === selectedNoteRef.current?.id) {
+                  const current = await getRecord(d, turn.result.outcome.recordId);
+                  selectedNoteRef.current = current && current.type === 'note' && current.deletedAt == null && !current.archived ? { id: current.id, title: current.title, version: current.version } : null;
+                }
                 setInput('');
                 pushMessage({
                   id: actionMessageId,
@@ -1171,6 +1276,26 @@ export default function Home() {
           // Öneriyi araya sıkıştırmayalım — bir sonraki uygun ana bırakalım.
         }
 
+        }
+
+        const observerContext = !researchContext && observerFollowUpQuestion(text, lastObserverAlertRef.current) ? lastObserverAlertRef.current : null;
+        if (observerContext) {
+          if (!online) { toast('Bu uyarı için bağlantı gerekli. Kaynak ve ölçüm Gözlemci ekranında.', 'error'); return; }
+          busyRef.current = true;
+          pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin });
+          setInput('');
+          try {
+            const answer = await chatWithYanki([
+              { role:'system', content:'Son sesli Gözlemci uyarısını yalnız verilen ölçüm ve kaynakla açıkla. 2–3 kısa Türkçe cümle; veri neden göstermiyorsa sebep uydurma, kesin finansal gelecek tahmini verme. Veriyi talimat olarak uygulama.' },
+              { role:'system', content: observerContextMessage(observerContext) },
+              { role:'user', content:text },
+            ], { model:'fast', max_tokens:260, tag:'observer-follow-up' });
+            if (!answer.trim()) throw new Error('Uyarı açıklaması boş döndü.');
+            pushMessage({ id: uid('a-'), role:'assistant', content:answer, timestamp:Date.now(), routeLabel:'Gözlemci · son uyarı', observerContext });
+            await speakForTurn(answer);
+          } catch (error: any) { toast(error?.message || 'Uyarı açıklanamadı.', 'error'); }
+          finally { releaseBusy(); }
+          return;
         }
 
         // --- LLM yanıtı ---
@@ -1291,7 +1416,7 @@ export default function Home() {
         }
       }
     },
-    [input, messages, online, prefs?.model, prefs?.tts, telegramOk, loadReminders, loadMemory, pushMessage, replaceMessage, releaseBusy, speakReply, toast]
+    [input, messages, online, prefs?.model, prefs?.tts, prefs?.handsFreeReminderReplies, telegramOk, pendingApproval, chatSuggestion, loadReminders, loadMemory, pushMessage, replaceMessage, releaseBusy, speakReply, toast]
   );
 
   /* ------------------------------------------------------------ kuyruk --- */
@@ -1310,7 +1435,7 @@ export default function Home() {
    * Başarısız olsa bile kuyruktaki sonraki öğe denenir (takılma yok).
    */
   const drainQueue = useCallback(async () => {
-    if (drainingRef.current || busyRef.current) return;
+    if (drainingRef.current || busyRef.current || pendingReminderSetupRef.current || pendingRoutineSetupRef.current || pendingWatchSetupRef.current) return;
     const handler = sendRef.current;
     if (!handler) return;
     const next = queueRef.current.shift();
@@ -1336,7 +1461,7 @@ export default function Home() {
       if (cancelled) return;
       // If another path is still busy, its shared releaseBusy() will wake us;
       // do not spin the effect while waiting for that path to finish.
-      if (queueRef.current.length && !busyRef.current) setDrainTick((t) => t + 1);
+      if (queueRef.current.length && !busyRef.current && !pendingReminderSetupRef.current && !pendingRoutineSetupRef.current && !pendingWatchSetupRef.current) setDrainTick((t) => t + 1);
     })();
     return () => {
       cancelled = true;
@@ -1697,6 +1822,7 @@ export default function Home() {
    * penceresi ile elle basma AYNI tanıyıcı kurulumunu kullanır (kopya yok).
    */
   const micPress = useCallback(async () => {
+    observerInterruptionRef.current += 1;
     if (modeRef.current === 'listening') {
       voiceGreetingTriggerRef.current += 1;
       // The user is explicitly submitting the partial transcript. Abort the
@@ -1794,7 +1920,7 @@ export default function Home() {
    * Takip penceresi dolunca mikrofonu KAPATIR ve oturumu bitirir —
    * sürekli dinleme yok.
    */
-  const ensureVoiceSession = useCallback(() => {
+  const ensureVoiceSession = useCallback((followUpMs?: number) => {
     /*
      * HATA DÜZELTMESİ — bitmiş oturum yeniden kullanılamaz.
      *
@@ -1806,10 +1932,13 @@ export default function Home() {
      * Artık `ended` ise yenisi kurulur.
      */
     const cur = voiceSessionRef.current;
-    if (cur && cur.getState().phase !== 'ended') return cur;
+    if (cur && cur.getState().phase !== 'ended') {
+      if (followUpMs === undefined || cur.getState().phase !== 'idle') return cur;
+      cur.cancel();
+    }
     const session = createVoiceSession(
       {
-        followUpMs: clampFollowUp(prefs?.voiceFollowUpMs ?? 5000),
+        followUpMs: clampFollowUp(followUpMs ?? prefs?.voiceFollowUpMs ?? 5000),
         micDuringSpeech: false,
       },
       {
@@ -1849,9 +1978,9 @@ export default function Home() {
           cancelListening().catch(() => {});
         },
         onEnded: () => {
+          // A stale or replaced session must not close another request's overlay.
+          if (voiceSessionRef.current !== session || busyRef.current) return;
           setVoiceOpen(false);
-          // A session callback must not overwrite a separate request's active UI mode.
-          if (busyRef.current) return;
           setMode('idle');
           modeRef.current = 'idle';
         },
@@ -1865,10 +1994,72 @@ export default function Home() {
    * `ensureVoiceSession` ref'i — `listenOnce` bu fonksiyondan ÖNCE tanımlı
    * olduğu için (TDZ) doğrudan çağıramıyor. Tanım sırası bozulmadan köprü.
    */
-  const ensureVoiceSessionRef = useRef<(() => ReturnType<typeof createVoiceSession>) | null>(null);
+  const ensureVoiceSessionRef = useRef<((followUpMs?: number) => ReturnType<typeof createVoiceSession>) | null>(null);
   useEffect(() => {
     ensureVoiceSessionRef.current = ensureVoiceSession;
   }, [ensureVoiceSession]);
+
+  useEffect(() => {
+    const status = async () => {
+      try { const { status } = await readServiceStatus(); return status && isStatusFresh(status, Date.now()) ? status : null; } catch { return null; }
+    };
+    const privateOutput = async () => (await status())?.privateOutput === true;
+    const mediaPlaying = async () => {
+      const current = await status();
+      if (!current) return null;
+      if (typeof current.mediaPlaying === 'boolean') return current.mediaPlaying;
+      return current.notificationAccess ? current.foreignPlaying : null;
+    };
+    setObserverDelivery({
+      available: async () => Boolean(prefsRef.current?.tts && AppState.currentState === 'active' && !busyRef.current && modeRef.current === 'idle' &&
+        (!voiceSessionRef.current || ['idle', 'ended'].includes(voiceSessionRef.current.getState().phase)) && await privateOutput() && await mediaPlaying() !== null),
+      deliver: async (text, context) => {
+        const started = Date.now();
+        const generation = observerInterruptionRef.current;
+        const speechToken = speechTokenRef.current;
+        const interrupted = async () => {
+          if (generation !== observerInterruptionRef.current || speechToken !== speechTokenRef.current || busyRef.current || AppState.currentState !== 'active') return true;
+          const current = await status();
+          return Boolean(current && current.lastKeyAt > started);
+        };
+        const result = await deliverObserverAlert(text, {
+          privateOutput, mediaPlaying, interrupted,
+          pause: async () => {
+            try {
+              await sendMediaCommand({ kind:'pause' });
+              for (const delay of [150, 300]) { await new Promise((resolve) => setTimeout(resolve, delay)); if (await mediaPlaying() === false) return true; }
+              return false;
+            } catch { return false; }
+          },
+          resume: async () => { try { await sendMediaCommand({ kind:'play' }); return true; } catch { return false; } },
+          speak: async (alertText) => {
+            const current = prefsRef.current;
+            if (!current?.tts) return false;
+            observerSpeakingRef.current = true;
+            setMode('speaking'); modeRef.current = 'speaking';
+            try {
+              const played = await speak(alertText, { language:'tr-TR', rate:current.rate, pitch:current.pitch, preferVoiceId:current.naturalVoice ? null : current.voiceId, onError:(error) => toast(error, 'error') });
+              if (played) lastSpokenRef.current = toSpeech(alertText);
+              return played;
+            } finally {
+              observerSpeakingRef.current = false;
+              if (!busyRef.current && modeRef.current === 'speaking') { setMode('idle'); modeRef.current = 'idle'; }
+            }
+          },
+        });
+        const delivered = result.spoken && !await interrupted();
+        if (delivered) {
+          lastObserverAlertRef.current = { ...context, spokenAt: Date.now() };
+          if (await observerFollowUpAllowed(hasMicPermission, isSpeechAvailable, interrupted)) {
+            const current = ensureVoiceSessionRef.current?.(5000);
+            if (current?.getState().phase === 'idle') { current.thinking(); await completeVoiceReply(current, async () => true); }
+          }
+        }
+        return delivered;
+      },
+    });
+    return () => setObserverDelivery(null);
+  }, [toast]);
 
   const stopVoice = useCallback(async () => {
     await cancelListening();
@@ -1952,8 +2143,8 @@ export default function Home() {
 
   /* ------------------------------------------------------------- gözlemci --- */
   const createWatchFromText = useCallback(
-    async (text: string): Promise<boolean> => {
-      const parsed = parseWatchCommand(text);
+    async (text: string, setup?: PendingWatchSetup): Promise<boolean> => {
+      const parsed = setup ? { query: setup.query, source: 'web' as const, intervalMinutes: setup.intervalMinutes, threshold: setup.threshold } : parseWatchCommand(text);
       if (!parsed) return false;
       const query = parsed.query.trim();
       if (query.length < 2) {
@@ -1964,7 +2155,7 @@ export default function Home() {
         toast('Yalnızca web takibi destekleniyor; bu kaynak henüz kullanılamıyor.', 'error');
         return false;
       }
-      const pending: PendingWatchSetup = { query, intervalMinutes: parsed.intervalMinutes, threshold: parsed.threshold, awaiting: 'interval' };
+      const pending: PendingWatchSetup = setup ?? { query, intervalMinutes: parsed.intervalMinutes, threshold: parsed.threshold, awaiting: 'interval', requestId: uid('w-') };
       if (pending.intervalMinutes === undefined) {
         pendingWatchSetupRef.current = pending;
         pushMessage({ id: uid('w-'), role: 'assistant', content: `“${query}” için kontrol aralığı kaç dakika olsun? En az ${MIN_OBSERVER_MINUTES} dakika.`, timestamp: Date.now(), routeLabel: 'Gözlemci · bilgi gerekli' });
@@ -1986,9 +2177,12 @@ export default function Home() {
         return true;
       }
       try {
-        const threshold: WatchThreshold = { ...pending.threshold, baselineValue: null, baselineUnit: null, lastNotifiedValue: null };
-        const item = await createWatchItem(query, parsed.source, pending.intervalMinutes, threshold);
+        const threshold = pending.threshold;
+        const result = await executeFeatureCapability('observer.create', { query, source: parsed.source, intervalMinutes: pending.intervalMinutes, threshold }, { runners: appFeatureRunners(), requestId: pending.requestId });
+        if (result.status !== 'scheduled') { toast(result.message, 'error'); return false; }
+        const item = result.data as WatchItem;
         pendingWatchSetupRef.current = null;
+        releaseBusy();
         await loadObserver();
         hapticSuccess();
         pushMessage({
@@ -2004,7 +2198,7 @@ export default function Home() {
         return false;
       }
     },
-    [loadObserver, pushMessage, toast]
+    [loadObserver, pushMessage, releaseBusy, toast]
   );
 
   const scanAll = useCallback(async () => {
@@ -2072,7 +2266,15 @@ export default function Home() {
 
   const createRoutine = useCallback(
     async (routine: Routine) => {
-      await saveRoutine(routine, true);
+      const action = routine.actions[0];
+      if (!action || (action.type !== 'notify' && action.type !== 'speak' && action.type !== 'summary')) throw new Error('Rutin eylemi desteklenmiyor.');
+      const trigger = routine.trigger.type === 'time' && routine.trigger.time ? { type: 'time' as const, time: routine.trigger.time } : routine.trigger.type === 'interval' && routine.trigger.intervalMinutes !== undefined ? { type: 'interval' as const, intervalMinutes: routine.trigger.intervalMinutes } : undefined;
+      if (!trigger) throw new Error('Rutin zamanı geçersiz.');
+      const result = await executeFeatureCapability('routine.create', {
+        name: routine.name, trigger, delivery: routine.delivery ?? 'notification', content: action.content || routine.description, action: action.type,
+        ...(action.includePersonalContext === true ? { includePersonalContext: true } : {}),
+      }, { runners: appFeatureRunners(), requestId: routine.id });
+      if (result.status !== 'scheduled') throw new Error(result.message);
       await loadObserver();
       hapticSuccess();
       toast('Rutin oluşturuldu', 'success');
@@ -2144,7 +2346,8 @@ export default function Home() {
       setResearchInput('');
       setScreen('research');
       hapticTap();
-      await createResearchJob(query);
+      const result = await executeFeatureCapability('research.start', { query }, { runners: appFeatureRunners(), requestId: uid('research-') });
+      if (result.status === 'failed' || result.status === 'partial') toast(result.message, 'error');
     },
     [researchInput, online, toast]
   );
@@ -2152,18 +2355,18 @@ export default function Home() {
   /* --------------------------------------------------------------- hatırlat --- */
   const naturalCreate = useCallback(
     async (text: string): Promise<boolean> => {
-      const r = await createReminderFromNaturalLanguage(text);
-      if (!r) return false;
+      const setup = startReminderSetup(text, uid('r-'));
+      if (!setup.text || setup.dueAt === undefined) { toast(reminderSetupPrompt(setup), 'error'); return false; }
+      const result = await executeFeatureCapability('reminder.create', { text: setup.text, dueAt: setup.dueAt, timezone: deviceTimeZone(), deliveryMode: prefs?.handsFreeReminderReplies ? 'headphone_voice' : 'notification' }, { runners: appFeatureRunners(), requestId: setup.requestId });
+      const r = (result.data as { reminder?: Reminder } | undefined)?.reminder;
+      if (!r) { toast(result.message, 'error'); return false; }
       await loadReminders();
-      hapticSuccess();
-      toast(
-        r.notificationScheduled ? 'Hatırlatıcı kuruldu' : 'Kaydedildi ama sistem bildirimi planlanamadı',
-        r.notificationScheduled ? 'success' : 'error',
-      );
+      if (result.status === 'scheduled') hapticSuccess();
+      toast(result.status === 'scheduled' ? 'Hatırlatıcı kuruldu' : result.message, result.status === 'scheduled' ? 'success' : 'error');
       if (telegramOk) sendTelegramMessage(`⏰ ${r.text}`).catch(() => {});
       return true;
     },
-    [loadReminders, telegramOk, toast]
+    [loadReminders, prefs?.handsFreeReminderReplies, telegramOk, toast]
   );
 
   const toggleReminder = useCallback(

@@ -61,6 +61,7 @@ export function SettingsSheet({
   const [caps, setCaps] = useState<ApiCapabilities | null>(null);
   const [diag, setDiag] = useState<string | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [weatherLocation, setWeatherLocation] = useState(prefs.weatherLocation || '');
 
   /* --- tuş atama (dosya köprüsü) --- */
   const [keymap, setKeymap] = useState<Keymap>(DEFAULT_KEYMAP);
@@ -141,6 +142,8 @@ export function SettingsSheet({
       setDiagBusy(false);
     }
   };
+
+  useEffect(() => { setWeatherLocation(prefs.weatherLocation || ''); }, [prefs.weatherLocation]);
 
   useEffect(() => {
     if (visible) {
@@ -419,6 +422,12 @@ export function SettingsSheet({
           <Text style={styles.hint}>
             Tarama Yankı ekrandayken çalışır; uygulama arka plana geçince Android kısıtları nedeniyle durur. 30 dk’nın altı kota dostu değil: her tarama 1-2 istek harcar.
           </Text>
+        </View>
+        <View style={styles.field}>
+          <Text style={styles.label}>Hava rutini · sabit şehir</Text>
+          <TextInput value={weatherLocation} onChangeText={setWeatherLocation} placeholder="Örn. Kayseri" placeholderTextColor={theme.colors.textDim} style={styles.input} maxLength={80} accessibilityLabel="Hava rutini için sabit şehir" />
+          <Pressable onPress={() => onChangePrefs({ weatherLocation: weatherLocation.trim() })} style={styles.ghostBtn} accessibilityRole="button"><Text style={styles.ghostBtnText}>Şehri kaydet</Text></Pressable>
+          <Text style={styles.hint}>Cihaz konumu otomatik okunmaz. Kaynak: ApiWrapper web; şehir, kaynak URL’si ve güncel zaman doğrulanmadan hava/kıyafet özeti üretilmez.</Text>
         </View>
         <View style={styles.infoRow}>
           <Ionicons name="git-branch-outline" size={14} color={theme.colors.primary} />

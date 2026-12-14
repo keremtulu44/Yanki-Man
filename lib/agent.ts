@@ -11,6 +11,7 @@
  */
 import { chatWithYanki, isApiReady } from './apiwrapper';
 import { createResearchJob } from './research';
+import { appFeatureRunners } from './feature-runners';
 import { SqlDriver } from './db/driver';
 import { ActionContext } from './actions';
 import {
@@ -27,6 +28,8 @@ export {
   looksLikeAction,
 } from './agent-core';
 export type { AiActionId, AiTurnResult, ActionProposal, ChatFn } from './agent-core';
+export { CAPABILITY_ACTIONS } from './capabilities';
+export type { CapabilityActionId } from './capabilities';
 
 /** Uygulama bağlamı için: gerçek model çağrısı + API hazırlığı. */
 export function appAgentContext(db: SqlDriver, action: ActionContext): AgentContext {
@@ -34,6 +37,7 @@ export function appAgentContext(db: SqlDriver, action: ActionContext): AgentCont
     db,
     action,
     apiReady: isApiReady(),
+    features: appFeatureRunners(),
     // Araştırma köprüsü: mevcut araştırma altyapısını (kalıcı iş dahil) kullanır.
     research: async (query: string) => {
       const job = await createResearchJob(query);

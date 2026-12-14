@@ -60,6 +60,10 @@ export interface ActionParamDef {
   type: 'string' | 'number' | 'boolean';
   required?: boolean;
   maxLength?: number;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  enum?: readonly string[];
   /** Bu alanlar kullanıcıya gösterilen önizlemeyi etkiler */
   sensitive?: boolean;
 }
@@ -139,12 +143,16 @@ function checkParam(name: string, def: ActionParamDef, value: unknown): string |
     if (def.maxLength && value.length > def.maxLength) {
       return `parametre ${name} çok uzun (${value.length} > ${def.maxLength})`;
     }
+    if (def.enum && !def.enum.includes(value)) return `parametre ${name} geçersiz değer`;
     return null;
   }
   if (def.type === 'number') {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       return `parametre ${name} sayı olmalı`;
     }
+    if (def.integer && !Number.isInteger(value)) return `parametre ${name} tam sayı olmalı`;
+    if (def.min !== undefined && value < def.min) return `parametre ${name} en az ${def.min} olmalı`;
+    if (def.max !== undefined && value > def.max) return `parametre ${name} en fazla ${def.max} olmalı`;
     return null;
   }
   if (def.type === 'boolean') {
@@ -214,22 +222,23 @@ export const ACTIONS: Record<string, ActionDef> = {
     sideEffect: 'none',
     params: {
       query: { type: 'string', maxLength: 200 },
-      type: { type: 'string', maxLength: 20 },
-      limit: { type: 'number' },
+      type: { type: 'string', maxLength: 20, enum: ['note', 'project', 'task', 'backlog'] },
+      limit: { type: 'number', integer: true, min: 1, max: 20 },
+      offset: { type: 'number', integer: true, min: 0, max: 10000 },
     },
     async execute(p, ctx) {
-      const limit = Math.max(1, Math.min(Number(p.limit) || 10, 20));
+      const limit = Number.isFinite(p.limit) ? Math.max(1, Math.min(Math.floor(p.limit), 20)) : 5;
+      const offset = Number.isFinite(p.offset) && p.offset >= 0 ? Math.min(Math.floor(p.offset), 10000) : 0;
       const q = String(p.query ?? '').trim();
+      const options = { ...(p.type ? { type: p.type } : {}), offset };
       const rows = q
-        ? await searchRecords(ctx.db, q, limit, { type: p.type ? String(p.type) : undefined })
-        : await listRecords(ctx.db, {
-            ...(p.type ? { type: p.type } : {}),
-            limit,
-          });
+        ? await searchRecords(ctx.db, q, limit + 1, options)
+        : await listRecords(ctx.db, { ...options, limit: limit + 1 });
+      const page = rows.slice(0, limit);
       return {
         ok: true,
-        detail: `${rows.length} kayıt`,
-        data: { records: rows },
+        detail: `${page.length} kayıt`,
+        data: { records: page, pagination: { limit, offset, hasMore: rows.length > limit, nextOffset: rows.length > limit ? offset + limit : null } },
       };
     },
   },
@@ -363,7 +372,7 @@ export const ACTIONS: Record<string, ActionDef> = {
     policy: 'required',
     sideEffect: 'write',
     params: {
-      type: { type: 'string', required: true, maxLength: 20 },
+      type: { type: 'string', required: true, maxLength: 20, enum: ['note', 'project', 'task', 'backlog'] },
       title: { type: 'string', maxLength: LIMITS.title },
       body: { type: 'string', maxLength: LIMITS.body },
     },

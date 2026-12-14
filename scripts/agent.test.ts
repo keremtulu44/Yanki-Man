@@ -117,6 +117,25 @@ async function main() {
     ok(!looksLikeAction('bana bir şiir yaz'), 'şiir → araç yolu değil');
   }
 
+  console.log('\n[feature routing — explicit persistent research and runner validation]');
+  {
+    const d = await fresh();
+    let researchCalls = 0;
+    let reminderCalls = 0;
+    const action = await ctxFor(d);
+    const features = {
+      research: async (params: { query: string }, requestId?: string) => { researchCalls++; eq(requestId, 'turn-research', 'research feature forwards stable request ID'); return { id: 'research-1', persistentId: 'persistent-1', query: params.query, status: 'searching' as const }; },
+      reminder: async () => { reminderCalls++; throw new Error('must not execute'); },
+    };
+    const ordinary = await runAssistantTurn({ db: d, action, features }, { text: 'Araştır güneş enerjisi', propose: () => { throw new Error('ordinary research should stay in chat'); } });
+    ok(!ordinary.used && researchCalls === 0, 'ordinary araştır stays in chat instead of launching a persistent job');
+    const explicit = await runAssistantTurn({ db: d, action, features }, { text: 'Araştırma işi başlat: güneş enerjisi', requestId: 'turn-research' });
+    ok(explicit.used && explicit.capabilityResult?.status === 'running' && researchCalls === 1, 'explicit persistent research uses the feature runner');
+    const missing = await runAssistantTurn({ db: d, action, features }, { text: 'hatırlatıcı kur', propose: () => ({ action: 'reminder.create', params: { text: 'su' } }) });
+    ok(missing.used && missing.needsInput === true && reminderCalls === 0, 'missing feature fields are clarified without executing');
+    d.close();
+  }
+
   /* ------------------------------------ C) okuma → düz cümle --- */
   console.log('\n[runAssistantTurn — okuma düz cümleye çevrilir]');
   {
@@ -703,6 +722,64 @@ async function main() {
       eq(undo.targetVersion, 1, 'önceki sürüm hedefi');
     }
 
+    d.close();
+  }
+
+  /* ------------------------------ Notlar: sayfalama ve doğrulanmış devam --- */
+  console.log('\n[not sayfalaması ve seçili kayıt referansı]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    for (let i = 1; i <= 12; i++) await createRecord(d, { type: 'note', title: `Market ${i}`, body: `ürün ${i}`, now: i * 100 });
+    const first = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'notlar içinde ara: market', propose: () => ({ action: 'record.list', params: { type: 'note', query: 'market', limit: 5 } }),
+    });
+    const page1 = (first.result?.outcome?.data as any)?.pagination;
+    eq(page1, { limit: 5, offset: 0, hasMore: true, nextOffset: 5 }, 'ilk sayfa offset ve sonraki offset verir');
+    ok(first.text.includes('Market 12') && first.text.includes('Market 8') && !first.text.includes('Market 7'), 'varsayılan görünür sayfa beş not gösterir');
+    let continuationModelCalls = 0;
+    const continued = await runAssistantTurn({ db: d, action: ctx, apiReady: true, chat: async () => { continuationModelCalls++; return ''; } }, {
+      text: 'sonraki notları göster', history: [{ role: 'user', content: 'notlar içinde ara: market' }, { role: 'assistant', content: first.text }],
+    });
+    const page2 = (continued.result?.outcome?.data as any)?.pagination;
+    eq(page2, { limit: 5, offset: 5, hasMore: true, nextOffset: 10 }, 'devam aynı arama ve sayfa boyutuyla ikinci sayfaya gider');
+    ok(continued.text.includes('Market 7') && continued.text.includes('Market 3') && !continued.text.includes('Market 8'), 'devam önceki görünür notları atlamaz');
+    eq(continuationModelCalls, 0, 'doğrulanmış sayfa devamı ek model çağrısı yapmaz');
+    const explicitLimit = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'notları göster', propose: () => ({ action: 'record.list', params: { type: 'note', limit: 10 } }),
+    });
+    ok(explicitLimit.text.includes('Market 3') && !explicitLimit.text.includes('Market 2'), 'açık limit 10 tüm görünür notları verir');
+    const invalid = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'notları göster', propose: () => ({ action: 'record.list', params: { offset: -1 } }),
+    });
+    ok(invalid.used && !!invalid.error && !invalid.result, 'negatif offset hiçbir kayıt okumaz');
+    const fractional = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'notları göster', propose: () => ({ action: 'record.list', params: { limit: 2.5 } }),
+    });
+    ok(fractional.used && !!fractional.error && !fractional.result, 'ondalık limit reddedilir');
+
+    const selected = await createRecord(d, { type: 'note', title: 'Hedef not', body: 'İlk satır', now: 1 });
+    for (let i = 1; i <= 45; i++) await createRecord(d, { type: 'note', title: `Güncel ${i}`, body: `içerik ${i}`, now: 2000 + i });
+    let prompt = '';
+    await runAssistantTurn({ db: d, action: ctx, apiReady: true, chat: async (messages) => { prompt = messages[0].content; return ''; } }, { text: 'Hedef not notunu oku' });
+    ok(prompt.includes(`ID=${selected.id}`) && prompt.includes('40/58'), 'eski hedef arama eşleşmesiyle 40 notluk indeksin içine alınır');
+    const opened = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Hedef not notunu oku', propose: () => ({ action: 'record.get', params: { recordId: selected.id } }),
+    });
+    eq(opened.selectedNote, { id: selected.id, title: 'Hedef not', version: 1 }, 'yalnız doğrulanmış record.get seçili referans döndürür');
+    const addition = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'şunu ekle: ek veri', selectedNote: opened.selectedNote, requestId: 'selected-add',
+      propose: () => ({ action: 'record.create', params: { type: 'note', title: 'ek veri', body: 'ek veri' } }),
+    });
+    ok(addition.result?.ok && !addition.needsApproval, 'seçili nota açık ekleme doğrudan uygulanır');
+    eq((await getRecord(d, selected.id))?.body, 'İlk satır\nek veri', 'seçili notun eski gövdesi korunur');
+    eq((await getRecord(d, selected.id))?.version, 2, 'seçili not eklemesi sürüm izli uygulanır');
+    const wrong = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'bu notu sil', selectedNote: opened.selectedNote, requestId: 'selected-wrong',
+      propose: () => ({ action: 'record.softDelete', params: { recordId: 'invented', expectedVersion: 2 } }),
+    });
+    ok(wrong.needsInput && !wrong.result, 'seçili nottan farklı model ID’si reddedilir');
+    eq((await getRecord(d, selected.id))?.deletedAt, null, 'yanlış hedef hiçbir değişiklik yapmaz');
     d.close();
   }
 

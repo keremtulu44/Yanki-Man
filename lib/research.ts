@@ -16,7 +16,7 @@ import { chatWithYanki } from './apiwrapper';
 import { sanitizeUntrusted } from './untrusted';
 import { ResearchJob } from './types';
 import { getDriver } from './storage';
-import { createJob, transitionJob, listJobs } from './jobs';
+import { createJob, getJob, transitionJob, listJobs } from './jobs';
 import { researchJobFromPersisted, extractSources, researchCompletion } from './research-map';
 import { hideResearchJobForSession } from './research-session';
 import type { SqlDriver } from './db/driver';
@@ -33,34 +33,62 @@ export function getResearchJobs():ResearchJob[]{ return [...jobs]; }
  * olarak görünür ve kullanıcı isterse yeniden başlatır. İkinci bir iş
  * sistemi DEĞİL — mevcut `jobs` altyapısı.
  */
-export async function createResearchJob(query:string):Promise<ResearchJob>{
+const starts = new Map<string, Promise<ResearchJob>>();
+
+export function createResearchJob(query: string, requestId?: string): Promise<ResearchJob> {
+  if (!requestId) return startResearchJob(query);
+  const inFlight = starts.get(requestId);
+  if (inFlight) return inFlight.then((job) => {
+    if (job.query !== query) throw new Error('Aynı istek kimliği farklı araştırma parametreleriyle kullanıldı.');
+    return job;
+  });
+  const existing = jobs.find((job) => job.id === requestId || job.persistentId === requestId);
+  if (existing) {
+    if (existing.query !== query) return Promise.reject(new Error('Aynı istek kimliği farklı araştırma parametreleriyle kullanıldı.'));
+    return Promise.resolve(existing);
+  }
+  const promise = startResearchJob(query, requestId);
+  starts.set(requestId, promise);
+  void promise.finally(() => { if (starts.get(requestId) === promise) starts.delete(requestId); }).catch(() => {});
+  return promise;
+}
+
+async function startResearchJob(query: string, requestId?: string): Promise<ResearchJob> {
   const now = Date.now();
-  const job:ResearchJob = { id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`, query, status:'searching', createdAt: now };
-  jobs = [job, ...jobs];
+  const job:ResearchJob = { id: requestId || `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`, query, status:'searching', createdAt: now };
 
   // Kalıcı iz — başarısız olsa bile araştırma RAM'de çalışmaya devam eder.
   let db: SqlDriver | null = null;
   try {
     db = await getDriver();
+    if (db && requestId) {
+      const existing = await getJob(db, requestId);
+      if (existing) {
+        if (existing.kind !== 'research.query') throw new Error('Araştırma kimliği başka bir iş tarafından kullanılıyor.');
+        const mapped = researchJobFromPersisted(existing);
+        if (!mapped || mapped.query !== query) throw new Error('Aynı istek kimliği farklı araştırma parametreleriyle kullanıldı.');
+        if (existing.state === 'running' || existing.state === 'verifying') mapped.status = existing.state === 'running' ? 'searching' : 'analyzing';
+        jobs = [mapped, ...jobs];
+        emit();
+        return mapped;
+      }
+    }
     if (db) {
       const pj = await createJob(db, {
-        kind: 'research.query',
-        source: 'manual',
-        approval: 'none',
-        params: { query },
-        preview: query.slice(0, 120),
-        now,
+        kind: 'research.query', source: 'manual', approval: 'none', params: { query }, preview: query.slice(0, 120), now,
+        ...(requestId ? { id: requestId } : {}),
       });
-      // draft → running
       await transitionJob(db, pj.id, 'running', { bumpAttempts: true }, now);
       job.persistentId = pj.id;
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && /Aynı istek kimliği|başka bir iş/.test(error.message)) throw error;
     // Kalıcılık kurulamazsa araştırma yine çalışır; sessizce devam.
     db = null;
   }
 
-  runResearch(job, db, (job as any).persistentId);
+  jobs = [job, ...jobs];
+  runResearch(job, db, job.persistentId);
   return job;
 }
 

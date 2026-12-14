@@ -17,6 +17,8 @@ export interface Prefs {
   tts: boolean;
   /** Gözlemci otomatik tarama aralığı (dakika) — min 30 */
   observerMinutes: number;
+  /** Fixed city for weather routines; empty means do not read location or invent weather. */
+  weatherLocation: string;
   /** Dokunsal geri bildirim */
   haptics: boolean;
   /** Uygulama içi ipuçlarını göster */
@@ -65,6 +67,7 @@ export const DEFAULT_PREFS: Prefs = {
   model: 'auto',
   tts: true,
   observerMinutes: 30,
+  weatherLocation: '',
   haptics: true,
   hints: true,
   rate: 0.97,
@@ -116,6 +119,7 @@ function normalizePrefs(parsed: Partial<Prefs>): Prefs {
   const merged = { ...DEFAULT_PREFS, ...parsed };
   return {
     ...merged,
+    weatherLocation: typeof parsed.weatherLocation === 'string' ? parsed.weatherLocation.trim().slice(0, 80) : '',
     voiceGreetingPool: Array.isArray(parsed.voiceGreetingPool)
       ? parsed.voiceGreetingPool.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 160)).filter(Boolean).slice(0, 12)
       : [...DEFAULT_PREFS.voiceGreetingPool],

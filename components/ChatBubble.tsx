@@ -30,6 +30,7 @@ export function ChatBubble({ message, onSpeak, onExpand }: Props) {
   }, [appear]);
 
   const time = new Date(message.timestamp).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const observerSource = message.observerContext?.sourceUrl ? safeWebUrl(message.observerContext.sourceUrl) : null;
   const researchSources = (message.researchContext?.sources ?? []).flatMap((candidate) => {
     const url = safeWebUrl(candidate);
     return url ? [url] : [];
@@ -96,6 +97,14 @@ export function ChatBubble({ message, onSpeak, onExpand }: Props) {
           {message.streaming ? <StreamCursor hasText={!!message.content} /> : null}
         </View>
 
+        {observerSource ? (
+          <View style={styles.researchSources}>
+            <Text style={styles.researchSourceLabel}>Gözlemci kaynağı · bağımsız doğrulanmadı</Text>
+            <Pressable onPress={() => Linking.openURL(observerSource).catch(() => {})} accessibilityRole="link" accessibilityLabel="Gözlemci kaynağını aç">
+              <Text numberOfLines={1} style={styles.researchSourceLink}>{observerSource.replace(/^https?:\/\//, '')}</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {researchSources.length > 0 ? (
           <View style={styles.researchSources}>
             <Text style={styles.researchSourceLabel}>Kaynak bağlantıları · bağımsız doğrulanmadı</Text>

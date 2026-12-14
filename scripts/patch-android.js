@@ -311,7 +311,7 @@ for (const p of forbidden) {
 
   // Kotlin helper/receiver used by the foreground service for TTS, bounded
   // reply capture, and a wake-up alarm at due time.
-  for (const file of ['YankiReminderVoice.kt']) {
+  for (const file of ['YankiReminderVoice.kt', 'YankiReminderAi.kt', 'YankiReminderAiModule.kt', 'YankiTtsEngine.kt', 'YankiTtsModule.kt', 'YankiTtsPackage.kt']) {
     const source = path.join('android-native', file);
     const destination = path.join(destDir, file);
     if (fs.existsSync(source)) {
@@ -437,6 +437,21 @@ for (const p of forbidden) {
     console.warn('⚠ MainActivity.kt bulunamadı — servis başlatma enjeksiyonu atlandı');
     check('MainActivity servis başlatıyor', false, 'dosya yok');
   }
+}
+
+/* 1f — native Android engine selection for foreground + service TTS -------- */
+{
+  const pkgPath = 'com.yanki.app'.split('.').join(path.sep);
+  const applicationPath = path.join('android', 'app', 'src', 'main', 'java', pkgPath, 'MainApplication.kt');
+  if (fs.existsSync(applicationPath)) {
+    let src = fs.readFileSync(applicationPath, 'utf8');
+    if (!src.includes('YankiTtsPackage()')) {
+      src = src.replace(/(val packages = PackageList\(this\)\.packages)/, '$1\n            packages.add(YankiTtsPackage())');
+      fs.writeFileSync(applicationPath, src);
+    }
+    check('YankiTtsPackage React Native kaydı', src.includes('packages.add(YankiTtsPackage())'));
+  } else check('YankiTtsPackage React Native kaydı', false, 'MainApplication.kt yok');
+  check('Android TTS servis görünürlüğü', m.includes('android.intent.action.TTS_SERVICE'));
 }
 
 /* 2 — gradle.properties ------------------------------------------------- */

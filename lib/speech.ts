@@ -267,6 +267,11 @@ export async function ensureMicPermission(): Promise<boolean> {
   }
 }
 
+/** Check only; automatic observer follow-up must never show an unexpected permission prompt. */
+export async function hasMicPermission(): Promise<boolean> {
+  try { return !!(await SR.getPermissionsAsync()).granted; } catch { return false; }
+}
+
 /** Tanıma bu cihazda gerçekten kullanılabilir mi? (servis + dil paketi) */
 export async function isSpeechAvailable(): Promise<boolean> {
   try {

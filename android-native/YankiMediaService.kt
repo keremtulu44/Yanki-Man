@@ -1119,6 +1119,7 @@ class YankiMediaService : Service() {
     private fun remindersFile() = File(filesDir, REMINDERS_FILE)
     private fun reminderStateFile() = File(filesDir, REMINDER_STATE_FILE)
     private fun reminderActionsFile() = File(filesDir, REMINDER_ACTIONS_FILE)
+    private fun reminderActionsAckFile() = File(filesDir, "yanki-reminder-actions-ack.json")
 
     private fun watchReminders() {
         try {
@@ -1249,12 +1250,13 @@ class YankiMediaService : Service() {
                 if (status.optInt("snoozeCount", 0) > 0) {
                     showSnoozedReminderNotification(id, text)
                 }
-                val prompt = buildReminderPrompt(text)
                 Log.i(TAG, "sesli hatırlatıcı başlıyor: $id · due=$dueAt")
                 mainHandler.post {
-                    reminderVoice?.start(prompt) { transcript ->
-                        worker.post { finishReminderTurn(id, transcript) }
-                    } ?: worker.post { finishReminderTurn(id, null) }
+                    reminderVoice?.start(text, { transcript ->
+                        worker.post { handleReminderAction(id, transcript) }
+                    }, {
+                        worker.post { finishReminderTurn(id) }
+                    }) ?: worker.post { finishReminderTurn(id) }
                 }
                 return
             }
@@ -1263,40 +1265,36 @@ class YankiMediaService : Service() {
         }
     }
 
-    private fun buildReminderPrompt(text: String): String {
-        val lower = text.lowercase(Locale("tr", "TR"))
-        return if (lower.contains("ilaç") || lower.contains("ilac") || lower.contains("hap") || lower.contains("doz")) {
-            "Hatırlatma: $text. İlacını aldın mı? Aldıysan aldım de; on dakika sonra tekrar hatırlatmam için ertele de."
-        } else {
-            "Hatırlatma: $text. Tamamladıysan evet de; on dakika sonra tekrar hatırlatmam için ertele de."
-        }
-    }
-
-    private fun finishReminderTurn(id: String, transcript: String?) {
+    private fun finishReminderTurn(id: String) {
         if (activeReminderId != id) return
         activeReminderId = null
-        val reply = transcript?.let(::normalizeReminderReply).orEmpty()
+        reminderVoiceStatus = null
+        updateNotification()
+        processDueReminder()
+        scheduleNextReminderCheck()
+    }
+
+    private fun handleReminderAction(id: String, transcript: String) {
+        if (activeReminderId != id) return
+        val reply = normalizeReminderReply(transcript)
         when {
             reply.isBlank() -> Log.i(TAG, "hatırlatıcı yanıtı alınmadı: $id")
             isReminderSnooze(reply) -> {
                 val minutes = Regex("(\\d+)\\s*(dakika|dk)").find(reply)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    ?.coerceIn(1L, 1440L) ?: 10L
-                val newDueAt = System.currentTimeMillis() + minutes * 60_000L
+                    ?: mapOf("bir" to 1L, "iki" to 2L, "uc" to 3L, "bes" to 5L, "on" to 10L, "yirmi" to 20L, "otuz" to 30L)[Regex("\\b(bir|iki|uc|bes|on|yirmi|otuz)\\s*(dakika|dk)").find(reply)?.groupValues?.getOrNull(1)]
+                val delay = (minutes ?: 10L).coerceIn(1L, 1440L)
+                val newDueAt = System.currentTimeMillis() + delay * 60_000L
                 updateNativeReminderDueAt(id, newDueAt)
                 updateReminderState(id) { it.put("snoozeCount", it.optInt("snoozeCount", 0) + 1) }
                 appendReminderAction(id, "snooze", newDueAt, transcript)
-                Log.i(TAG, "hatırlatıcı $minutes dk ertelendi: $id")
+                Log.i(TAG, "hatırlatıcı $delay dk ertelendi: $id")
             }
             isReminderDone(reply) -> {
                 appendReminderAction(id, "done", null, transcript)
                 Log.i(TAG, "hatırlatıcı sesli tamamlandı: $id")
             }
-            else -> Log.i(TAG, "hatırlatıcı yanıtı anlaşılamadı: $id · ${transcript?.take(80).orEmpty()}")
+            else -> Log.i(TAG, "hatırlatıcı yanıtı anlaşılamadı: $id · ${transcript.take(80)}")
         }
-        reminderVoiceStatus = null
-        updateNotification()
-        processDueReminder()
-        scheduleNextReminderCheck()
     }
 
     private fun normalizeReminderReply(text: String): String = java.text.Normalizer
@@ -1307,12 +1305,9 @@ class YankiMediaService : Service() {
         .replace(Regex("\\s+"), " ")
         .trim()
 
-    private fun isReminderSnooze(reply: String): Boolean =
-        listOf("ertele", "sonra", "tekrar hatirlat", "bir daha", "daha sonra", "birazdan").any(reply::contains) ||
-            Regex("\\d+\\s*(dakika|dk)").containsMatchIn(reply)
+    private fun isReminderSnooze(reply: String): Boolean = YankiReminderVoice.isSnoozeReply(reply)
 
-    private fun isReminderDone(reply: String): Boolean =
-        listOf("aldim", "alindi", "yaptim", "tamamladim", "bitti", "evet", "tamam", "oldu").any(reply::contains)
+    private fun isReminderDone(reply: String): Boolean = YankiReminderVoice.isDoneReply(reply)
 
     private fun updateNativeReminderDueAt(id: String, dueAt: Long) {
         try {
@@ -1347,9 +1342,19 @@ class YankiMediaService : Service() {
         try {
             val file = reminderActionsFile()
             val root = if (file.exists()) JSONObject(file.readText()) else JSONObject()
-            val actions = root.optJSONArray("actions") ?: org.json.JSONArray()
+            val existing = root.optJSONArray("actions") ?: org.json.JSONArray()
+            val acknowledged = try {
+                val ackFile = reminderActionsAckFile()
+                val ack = if (ackFile.exists()) JSONObject(ackFile.readText()).optJSONArray("ids") else null
+                (0 until (ack?.length() ?: 0)).mapNotNull { index -> ack?.optString(index) }.toSet()
+            } catch (_: Exception) { emptySet<String>() }
+            val actions = org.json.JSONArray()
+            for (i in 0 until existing.length()) {
+                val previous = existing.optJSONObject(i) ?: continue
+                if (previous.optString("id") !in acknowledged) actions.put(previous)
+            }
             val item = JSONObject()
-                .put("id", "${System.currentTimeMillis()}-${id.hashCode()}")
+                .put("id", "${System.currentTimeMillis()}-${id.hashCode()}-${java.util.UUID.randomUUID()}")
                 .put("reminderId", id)
                 .put("action", action)
                 .put("at", System.currentTimeMillis())
@@ -1369,7 +1374,9 @@ class YankiMediaService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 manager.createNotificationChannel(
-                    NotificationChannel("yanki-reminders", "Hatırlatıcılar", NotificationManager.IMPORTANCE_HIGH),
+                    NotificationChannel("yanki-reminders", "Hatırlatıcılar", NotificationManager.IMPORTANCE_HIGH).apply {
+                        lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                    },
                 )
             }
             val open = PendingIntent.getActivity(
@@ -1385,6 +1392,7 @@ class YankiMediaService : Service() {
                     .setContentText(text)
                     .setContentIntent(open)
                     .setAutoCancel(true)
+                    .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setCategory(Notification.CATEGORY_REMINDER)
                     .build(),
             )
@@ -1574,6 +1582,7 @@ class YankiMediaService : Service() {
             put("path", path)
             put("state", state)   // pass | count N/M | hold | match | capture… | disabled | forward
         })
+        writeHeartbeat()
     }
 
     private fun startHeartbeat() {
@@ -1589,20 +1598,25 @@ class YankiMediaService : Service() {
 
     private fun writeHeartbeat() {
         try {
+            val access = notificationListenerEnabled()
+            if (access) foreignPlaying = foreignPlayingNow()
+            val knownPlaying = if (access) foreignPlaying else if (audioManager.isMusicActive) null else false
             writeFileAtomic(serviceFile(), JSONObject().apply {
                 put("v", 1)
                 put("at", System.currentTimeMillis())
                 put("pid", Process.myPid())
                 put("path", path)
                 put("granted", isListenerGranted())
-                put("notificationAccess", notificationListenerEnabled())
+                put("notificationAccess", access)
                 put("slotOwned", slotOwned ?: JSONObject.NULL)
                 put("enabled", enabled)
                 put("capture", capture)
                 // Yol A sınırı canlı görünsün: müzik çalarken tuşlar
                 // müzik uygulamasına gider (chirp geri alana kadar).
                 put("foreignPlaying", foreignPlaying)
+                put("mediaPlaying", knownPlaying ?: JSONObject.NULL)
                 put("audioRoute", outputRoute())
+                put("privateOutput", privateOutput())
                 put("lastKeyAt", lastKeyAt)
                 put("lastTriggerAt", lastTriggerAt)
                 put("lastComboAt", lastComboAt)
@@ -1627,8 +1641,7 @@ class YankiMediaService : Service() {
             when {
                 devices.any {
                     it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                        it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                        it.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER
+                        it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
                 } -> "bluetooth"
                 devices.any {
                     it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
@@ -1640,6 +1653,25 @@ class YankiMediaService : Service() {
         } catch (e: Exception) {
             "unknown"
         }
+    }
+
+    /** Only explicit private device types qualify; generic A2DP can also be a speaker. */
+    private fun privateOutput(): Boolean {
+        return try {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { device ->
+                device.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    device.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    device.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    device.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    (device.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && looksPrivateBluetooth(device.productName?.toString().orEmpty()))
+            }
+        } catch (_: Exception) { false }
+    }
+
+    private fun looksPrivateBluetooth(name: String): Boolean {
+        val lower = name.lowercase(Locale("tr", "TR"))
+        if (Regex("speaker|hoparlor|hoparlör|soundbar|car |vehicle|araç|arac|tv|home").containsMatchIn(lower)) return false
+        return Regex("headphone|headset|earbud|earphone|airpod|buds|kulaklik|kulaklık|wh-|wf-|jbl tune|soundcore|freebuds|beats|qc[0-9]").containsMatchIn(lower)
     }
 
     /** Küçük dosyalar: tmp'ye yaz → rename (JS okuması parçalı görmesin). */

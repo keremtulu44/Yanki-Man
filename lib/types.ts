@@ -17,6 +17,7 @@ export interface Message {
   /** Detay isteğinde kullanılacak özgün soru */
   sourceQuestion?:string;
   /** Güvenilmeyen araştırma sonucu bağlamı; yalnız bu oturumda tutulur. */
+  observerContext?: import('./observer-delivery').ObserverAlertContext;
   researchContext?:{
     kind:'research';
     query:string;
@@ -27,7 +28,8 @@ export interface Message {
   /** Bu mesaj önceki kısa yanıtın detayı mı */
   detailOf?:string;
 }
-export interface Reminder { id:string; text:string; dueAt:number; done:boolean; createdAt:number; notificationId?:string; }
+export type DeliveryMode = 'notification' | 'headphone_voice';
+export interface Reminder { id:string; text:string; dueAt:number; done:boolean; createdAt:number; notificationId?:string; timezone?:string; deliveryMode?:DeliveryMode; }
 export type ActiveTab = 'chat' | 'reminders' | 'memory' | 'research' | 'notifications' | 'telegram' | 'observer';
 export interface MemoryRecord { id:string; text:string; sourceChatIds?:string; createdAt:number; }
 export interface SummaryRecord { id:string; periodStart:number; periodEnd:number; summary:string; messageCount:number; createdAt:number; }
@@ -45,6 +47,9 @@ export interface WatchThreshold {
   baselineValue: number | null;
   baselineUnit: string | null;
   lastNotifiedValue: number | null;
+  /** Actual completed TTS baseline; distinct from system notification scheduling. */
+  lastSpokenValue?: number | null;
+  lastSpokenAt?: number | null;
 }
 export interface WatchItem {
   id:string;
@@ -70,6 +75,8 @@ export interface Routine {
   trigger:{ type:RoutineTriggerType; time?:string; intervalMinutes?:number; event?:string; watchId?:string; };
   actions:{ type:RoutineActionType; content?:string; query?:string; includePersonalContext?:boolean }[];
   enabled:boolean;
+  /** Legacy routines without a delivery preference retain their previous behavior. */
+  delivery?:DeliveryMode;
   lastRun:number|null;
   nextRun:number|null;
   runCount:number;
@@ -86,4 +93,8 @@ export interface ObservationLog {
   changed:boolean;
   summary:string;
   timestamp:number;
+  sourceUrl?:string;
+  measurementAt?:number;
+  numericValue?:number;
+  measurementUnit?:string;
 }

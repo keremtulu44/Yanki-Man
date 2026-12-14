@@ -61,7 +61,7 @@ npm start                 # Expo Go / emulator
 Kontroller:
 
 ```bash
-npm run test:router       # yönlendirici davranış testleri (23 senaryo)
+npm run test:all          # tüm regresyon testleri (gerçek SQLite + saf JS)
 npx tsc --noEmit          # tip kontrolü
 npx expo export --platform android   # bundle doğrulama (Android SDK gerekmez)
 ```

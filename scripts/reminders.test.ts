@@ -3,6 +3,7 @@
  * not exercise Expo notifications or Android delivery.
  */
 import { applyReminderSnooze, updateReminderCompletion } from '../lib/reminder-lifecycle';
+import { nativeReminderAckIds, nativeReminderQueue, parseNativeReminderActions, pendingNativeReminderActions } from '../lib/reminder-native-queue';
 import type { Reminder } from '../lib/types';
 
 let passed = 0;
@@ -73,6 +74,23 @@ async function main() {
   row = { ...reminders[0] }; failIdSave = true; events.length = 0;
   try { await applyReminderSnooze(row, future, deps); } catch { events.push('error'); }
   eq(events, ['save:none', 'schedule', 'save:new-id', 'cancel:new-id', 'error'], 'ID persistence failure cancels orphaned new alarm');
+
+  console.log('[native action reconciliation]');
+  const actionRows = parseNativeReminderActions([
+    { id: 'a', reminderId: 'r-1', action: 'snooze', dueAt: 2000 },
+    { id: 'b', reminderId: 'r-2', action: 'done' },
+    { id: 'c', reminderId: 'r-1', action: 'snooze', dueAt: 'bad' },
+    { id: 'd', reminderId: 'r-1', action: 'other' },
+  ]);
+  eq(actionRows.map((a) => a.id), ['a', 'b'], 'invalid native snooze and action are ignored');
+  eq(pendingNativeReminderActions(actionRows, ['a']).map((a) => a.id), ['b'], 'acknowledged action is not replayed');
+  eq(nativeReminderAckIds(['a'], actionRows), ['a', 'b'], 'ack IDs are unique');
+  const queueRows: Reminder[] = [
+    { id: 'r-1', text: 'water', dueAt: 1000, done: false, createdAt: 1 },
+    { id: 'r-2', text: 'done', dueAt: 1000, done: false, createdAt: 1 },
+    { id: 'r-3', text: 'notify', dueAt: 1000, done: false, createdAt: 1, deliveryMode: 'notification' },
+  ];
+  eq(nativeReminderQueue(queueRows, actionRows), [{ id: 'r-1', text: 'water', dueAt: 2000, done: false }], 'queue preserves native snooze and suppresses done and notification-only reminders');
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);

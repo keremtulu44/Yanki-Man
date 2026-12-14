@@ -4,7 +4,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from '../../lib/theme';
 import { Sheet } from '../ui/Sheet';
 import { Segmented } from '../ui/kit';
-import { Routine } from '../../lib/types';
+import { DeliveryMode, Routine } from '../../lib/types';
+import { isWeatherRoutine, nextRoutineOccurrence } from '../../lib/routine-command';
 
 const TIMES = ['08:00', '12:00', '17:00', '20:00', '22:00'];
 const INTERVALS = [30, 60, 180, 360];
@@ -28,6 +29,7 @@ export function RoutineSheet({
   const [time, setTime] = useState('');
   const [intervalMinutes, setIntervalMinutes] = useState<number | null>(null);
   const [action, setAction] = useState<'notify' | 'speak' | 'summary'>('notify');
+  const [delivery, setDelivery] = useState<DeliveryMode>('notification');
   const [content, setContent] = useState('');
   const [includePersonalContext, setIncludePersonalContext] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -39,6 +41,7 @@ export function RoutineSheet({
       setContent('');
       setIncludePersonalContext(false);
       setAction('notify');
+      setDelivery('notification');
       setTriggerType('time');
       setTime('');
       setIntervalMinutes(null);
@@ -48,7 +51,8 @@ export function RoutineSheet({
   }, [visible]);
 
   const timeValid = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
-  const canSave = name.trim().length > 1 && !saving && (triggerType === 'time' ? timeValid : intervalMinutes !== null) && (action !== 'summary' || includePersonalContext);
+  const weather = isWeatherRoutine(`${name} ${content}`);
+  const canSave = name.trim().length > 1 && !saving && (triggerType === 'time' ? timeValid : intervalMinutes !== null) && (action !== 'summary' || includePersonalContext || weather) && (!weather || action === 'summary');
 
   const save = async () => {
     if (!canSave) return;
@@ -61,7 +65,7 @@ export function RoutineSheet({
         : { type: 'interval' as const, intervalMinutes: intervalMinutes ?? 0 };
     const nextRun =
       triggerType === 'time'
-        ? nextOccurrence(time)
+        ? nextRoutineOccurrence(time, now)
         : now + (intervalMinutes ?? 0) * 60 * 1000;
 
     const routine: Routine = {
@@ -69,11 +73,12 @@ export function RoutineSheet({
       name: name.trim(),
       description:
         content.trim() ||
-        (action === 'summary' ? 'Sohbet ve hafızadan özet' : triggerType === 'time' ? `Her gün ${time}` : `${intervalMinutes} dakikada bir`),
+        (action === 'summary' ? (weather ? name.trim() : 'Sohbet ve hafızadan özet') : triggerType === 'time' ? `Her gün ${time}` : `${intervalMinutes} dakikada bir`),
       icon: 'sparkles',
       trigger,
-      actions: [{ type: action, content: content.trim() || undefined, ...(action === 'summary' ? { includePersonalContext: true } : {}) }],
+      actions: [{ type: action, content: content.trim() || undefined, ...(action === 'summary' && includePersonalContext && !weather ? { includePersonalContext: true } : {}) }],
       enabled: true,
+      delivery,
       lastRun: null,
       nextRun,
       runCount: 0,
@@ -153,19 +158,27 @@ export function RoutineSheet({
       </View>
 
       <View style={styles.field}>
+        <Text style={styles.label}>Teslim</Text>
+        <Segmented options={[{ id: 'notification', label: 'Bildirim' }, { id: 'headphone_voice', label: 'Kulaklıkta sesli' }]} value={delivery} onChange={(value) => { setDelivery(value); if (value === 'notification' && action === 'speak') setAction('notify'); if (value === 'headphone_voice' && action === 'notify') setAction('speak'); }} />
+        <Text style={styles.note}>Sesli teslimde kulaklık doğrulanamazsa bildirim yedeği kullanılır; hoparlöre düşmez.</Text>
+      </View>
+
+      <View style={styles.field}>
         <Text style={styles.label}>Ne yapsın?</Text>
         <View style={styles.chips}>
           {(['notify', 'speak', 'summary'] as const).map((a) => (
-            <Pressable key={a} onPress={() => setAction(a)} style={[styles.chip, action === a && styles.chipActive]}>
+            <Pressable key={a} onPress={() => { setAction(a); if (a === 'speak') setDelivery('headphone_voice'); if (a === 'notify') setDelivery('notification'); }} style={[styles.chip, action === a && styles.chipActive]}>
               <Text style={[styles.chipText, action === a && styles.chipTextActive]}>{ACTION_LABELS[a]}</Text>
             </Pressable>
           ))}
         </View>
-        {action === 'summary' && (
+        {action === 'summary' && !weather && (
           <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: includePersonalContext }} onPress={() => setIncludePersonalContext(!includePersonalContext)} style={[styles.chip, includePersonalContext && styles.chipActive]}>
             <Text style={styles.chipText}>{includePersonalContext ? '☑' : '☐'} Bu rutin çalıştığında son sohbetlerim ve hafızam özet için AI hizmetine gönderilsin.</Text>
           </Pressable>
         )}
+        {weather && action !== 'summary' && <Text style={styles.note}>Hava/kıyafet rutini için “Özet çıkar” eylemini seç.</Text>}
+        {action === 'summary' && weather && <Text style={styles.note}>Ayarlar → Hava rutini bölümünden sabit şehir seç. Kaynak ve zaman doğrulanmadan özet üretilmez; kişisel sohbet veya hafıza gönderilmez.</Text>}
         <TextInput
           value={content}
           onChangeText={setContent}
@@ -188,14 +201,6 @@ export function RoutineSheet({
       </Text>
     </Sheet>
   );
-}
-
-function nextOccurrence(timeStr: string): number {
-  const [hh, mm] = timeStr.split(':').map(Number);
-  const next = new Date();
-  next.setHours(Number.isFinite(hh) ? hh : 20, Number.isFinite(mm) ? mm : 0, 0, 0);
-  if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
-  return next.getTime();
 }
 
 const styles = StyleSheet.create({

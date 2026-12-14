@@ -15,12 +15,13 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
-import { Reminder } from './types';
+import { DeliveryMode, Reminder } from './types';
 import { saveReminder, deleteReminder, updateReminderDone, getPendingReminders, getOverdueReminders, getReminders } from './storage';
 import { requestNotifications } from './permissions';
 import { applyReminderSnooze, updateReminderCompletion } from './reminder-lifecycle';
 import { persistThenScheduleReminder } from './reminder-create';
 import { parseReminderTime } from './reminder-time';
+import { nativeReminderAckIds, nativeReminderQueue, parseNativeReminderActions, pendingNativeReminderActions, type NativeReminderAction } from './reminder-native-queue';
 export { parseReminderTime } from './reminder-time';
 
 // Ön planda gelen bildirim: başlık + gövde görünsün (expo-notifications 0.28)
@@ -36,68 +37,82 @@ Notifications.setNotificationHandler({
 
 const NATIVE_REMINDERS_FILE = 'yanki-reminders-native.json';
 const NATIVE_REMINDER_ACTIONS_FILE = 'yanki-reminder-actions.json';
-
-type NativeReminderAction = {
-  id: string;
-  reminderId: string;
-  action: 'done' | 'snooze';
-  dueAt?: number;
-  at?: number;
-};
+const NATIVE_REMINDER_ACK_FILE = 'yanki-reminder-actions-ack.json';
+let reminderReconciliation: Promise<void> = Promise.resolve();
 
 function nativeReminderPath(file: string): string | null {
   const dir = (FileSystem as unknown as { documentDirectory?: string | null }).documentDirectory;
   return Platform.OS === 'android' && dir ? `${dir}${file}` : null;
 }
 
-/**
- * JS→native queue for the already-running foreground media service. It lets
- * Android speak a due reminder and open a bounded mic window while the UI is
- * backgrounded. Expo notifications remain the visible delivery fallback.
- */
+async function readNativeReminderActions(): Promise<{ actions: NativeReminderAction[]; ack: string[] }> {
+  const path = nativeReminderPath(NATIVE_REMINDER_ACTIONS_FILE);
+  const ackPath = nativeReminderPath(NATIVE_REMINDER_ACK_FILE);
+  if (!path || !ackPath) return { actions: [], ack: [] };
+  const [actionInfo, ackInfo] = await Promise.all([FileSystem.getInfoAsync(path), FileSystem.getInfoAsync(ackPath)]);
+  const [actionRaw, ackRaw] = await Promise.all([
+    actionInfo.exists ? FileSystem.readAsStringAsync(path) : Promise.resolve(null),
+    ackInfo.exists ? FileSystem.readAsStringAsync(ackPath) : Promise.resolve(null),
+  ]);
+  const parsed = actionRaw ? JSON.parse(actionRaw) : null;
+  const ackParsed = ackRaw ? JSON.parse(ackRaw) : null;
+  const ack = Array.isArray(ackParsed?.ids) ? ackParsed.ids.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0) : [];
+  return { actions: parseNativeReminderActions(parsed?.actions), ack };
+}
+
+/** JS→native queue. A native snooze/done remains effective while JS is still reconciling. */
 export async function syncNativeReminderQueue(reminders: Reminder[], voiceEnabled: boolean): Promise<void> {
   const path = nativeReminderPath(NATIVE_REMINDERS_FILE);
   if (!path) return;
+  const { actions, ack } = await readNativeReminderActions();
   await FileSystem.writeAsStringAsync(path, JSON.stringify({
     version: 1,
     updatedAt: Date.now(),
     voiceEnabled,
-    reminders: reminders.filter((r) => !r.done).map((r) => ({
-      id: r.id,
-      text: r.text,
-      dueAt: r.dueAt,
-      done: r.done,
-    })),
+    reminders: nativeReminderQueue(reminders, pendingNativeReminderActions(actions, ack)),
   }));
 }
 
 /** Apply native hands-free replies once JS is foregrounded again. */
-export async function reconcileNativeReminderActions(): Promise<void> {
-  const path = nativeReminderPath(NATIVE_REMINDER_ACTIONS_FILE);
-  if (!path) return;
+export function reconcileNativeReminderActions(): Promise<void> {
+  const task = reminderReconciliation.catch(() => {}).then(reconcileNativeReminderActionsOnce);
+  reminderReconciliation = task;
+  return task;
+}
+
+async function reconcileNativeReminderActionsOnce(): Promise<void> {
+  const ackPath = nativeReminderPath(NATIVE_REMINDER_ACK_FILE);
+  if (!ackPath) return;
   try {
-    const info = await FileSystem.getInfoAsync(path);
-    if (!info.exists) return;
-    const parsed = JSON.parse(await FileSystem.readAsStringAsync(path));
-    const actions: NativeReminderAction[] = Array.isArray(parsed?.actions) ? parsed.actions : [];
-    for (const action of actions) {
+    const { actions, ack } = await readNativeReminderActions();
+    const pending = pendingNativeReminderActions(actions, ack);
+    if (!pending.length) return;
+    for (const action of pending) {
       // Strict read ensures a transient DB failure does not discard the queue.
       const reminder = (await getReminders('all', true)).find((item) => item.id === action.reminderId);
-      if (!reminder || reminder.done) continue;
+      if (!reminder) continue;
       if (action.action === 'done') {
-        await updateReminderDone(reminder.id, true);
-        await cancelReminderNotification(reminder.notificationId);
-      } else if (action.action === 'snooze' && Number.isFinite(action.dueAt) && (action.dueAt as number) > Date.now()) {
-        await applyReminderSnooze(reminder, action.dueAt as number, {
-          save: saveReminder, schedule: scheduleReminderNotification, cancelNotification: cancelReminderNotification,
-        });
-        // Native speech and the system notification are complementary: the
-        // latter remains the fallback if the foreground service is stopped.
+        if (!reminder.done) {
+          await updateReminderDone(reminder.id, true);
+          await cancelReminderNotification(reminder.notificationId);
+        }
+      } else if (action.action === 'snooze' && action.dueAt && !reminder.done && reminder.dueAt <= action.dueAt) {
+        if (action.dueAt > Date.now()) {
+          await applyReminderSnooze(reminder, action.dueAt, {
+            save: saveReminder, schedule: scheduleReminderNotification, cancelNotification: cancelReminderNotification,
+          });
+        } else if (reminder.dueAt < action.dueAt) {
+          // Preserve the native action even if the app reopened after its new due time.
+          await saveReminder({ ...reminder, dueAt: action.dueAt, notificationId: undefined });
+          await cancelReminderNotification(reminder.notificationId);
+        }
       }
     }
-    await FileSystem.deleteAsync(path, { idempotent: true });
+    // The native writer appends to its own file. A separate acknowledgement
+    // avoids deleting an action appended concurrently while JS is reconciling.
+    await FileSystem.writeAsStringAsync(ackPath, JSON.stringify({ version: 1, ids: nativeReminderAckIds(ack, pending) }));
   } catch (error) {
-    // Keep the action file so a transient SQLite/file error can be retried.
+    // Keep unacknowledged actions so a transient SQLite/file error can retry.
     console.warn('Yankı hatırlatıcı yanıtı uzlaştırılamadı', error);
   }
 }
@@ -158,7 +173,7 @@ export interface ScheduleResult {
   reason?: 'permission' | 'schedule-failed';
 }
 
-export type CreatedReminder = Reminder & { notificationScheduled: boolean }
+export type CreatedReminder = Reminder & { notificationScheduled: boolean; notificationReason?: 'permission' | 'schedule-failed' }
 
 export async function scheduleReminderNotification(reminder: Reminder): Promise<ScheduleResult> {
   try {
@@ -190,14 +205,24 @@ export async function cancelReminderNotification(notificationId?: string) {
   try { await Notifications.cancelScheduledNotificationAsync(notificationId); } catch {}
 }
 
-export async function createReminder(text: string, dueAt: number): Promise<CreatedReminder> {
-  const reminder: Reminder = {
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+export async function createReminder(text: string, dueAt: number, options: { id?: string; timezone?: string; deliveryMode?: DeliveryMode } = {}): Promise<CreatedReminder> {
+  let reminder: Reminder = {
+    id: options.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     text: text.trim(),
     dueAt,
     done: false,
     createdAt: Date.now(),
+    ...(options.timezone ? { timezone: options.timezone } : {}),
+    ...(options.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
   };
+  if (options.id) {
+    const existing = (await getReminders('all', true)).find((r) => r.id === options.id);
+    if (existing) {
+      if (existing.text !== reminder.text || existing.dueAt !== reminder.dueAt || (options.timezone && existing.timezone !== options.timezone) || (options.deliveryMode && existing.deliveryMode !== options.deliveryMode)) throw new Error('Aynı istek kimliği farklı hatırlatıcı parametreleriyle kullanıldı.');
+      if (existing.notificationId) return { ...existing, notificationScheduled: true };
+      reminder = existing;
+    }
+  }
 
   // Persist first: never report success if SQLite failed, and roll back an OS
   // notification if its returned ID cannot be durably recorded.
@@ -206,7 +231,7 @@ export async function createReminder(text: string, dueAt: number): Promise<Creat
     schedule: scheduleReminderNotification,
     cancel: cancelReminderNotification,
   });
-  return { ...result.reminder, notificationScheduled: result.notificationScheduled };
+  return { ...result.reminder, notificationScheduled: result.notificationScheduled, ...(result.scheduleResult.reason ? { notificationReason: result.scheduleResult.reason } : {}) };
 }
 
 export async function createReminderFromNaturalLanguage(input: string): Promise<CreatedReminder | null> {

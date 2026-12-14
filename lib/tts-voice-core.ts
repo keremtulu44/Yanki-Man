@@ -22,6 +22,8 @@ export interface LocalTtsSettings {
   pitch?: number;
   rate?: number;
   voice?: string;
+  engine?: string;
+  systemDefault?: boolean;
 }
 
 /**
@@ -32,6 +34,6 @@ export interface LocalTtsSettings {
 export function getLocalTtsFallbackSettings(settings: LocalTtsSettings): LocalTtsSettings[] {
   const variants: LocalTtsSettings[] = [];
   if (settings.voice) variants.push({ ...settings, voice: undefined });
-  variants.push({ language: undefined, pitch: 1, rate: 1, voice: undefined });
+  variants.push({ language: undefined, pitch: 1, rate: 1, voice: undefined, ...(settings.systemDefault ? { systemDefault: true } : {}) });
   return variants;
 }

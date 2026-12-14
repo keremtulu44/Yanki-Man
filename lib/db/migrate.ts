@@ -63,18 +63,22 @@ export async function migrate(
  * durumda ilk `prepareAsync` "no such table" ile reddedilir ve tüm yazma
  * yolları sessizce düşer (kullanıcı: "Oluştur çalışmıyor").
  *
- * Güvenli: bütün DDL `IF NOT EXISTS` (idempotent); eksik tablo yoksa
- * hiçbir şey yapmaz. Tablo adları DDL'den türetilir — yeni migrasyon
- * eklenince liste güncelleme gerekmez.
+ * CREATE DDL is idempotent; ALTER columns are applied only when missing.
+ * A repair must never rerun already-present ALTERs from v4+ (SQLite throws
+ * duplicate column) when a different legacy table is absent.
  */
 export async function ensureSchema(
   d: SqlDriver,
   onRepair?: (missing: string[]) => void
 ): Promise<string[]> {
   const required = new Set<string>();
+  const columns = new Map<string, Set<string>>();
   for (const m of MIGRATIONS) {
-    for (const match of m.sql.matchAll(/CREATE TABLE IF NOT EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi)) {
-      required.add(match[1]);
+    for (const match of m.sql.matchAll(/CREATE TABLE IF NOT EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi)) required.add(match[1]);
+    for (const match of m.sql.matchAll(/ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+COLUMN\s+([A-Za-z_][A-Za-z0-9_]*)/gi)) {
+      const key = match[1].toLowerCase();
+      if (!columns.has(key)) columns.set(key, new Set());
+      columns.get(key)!.add(match[2].toLowerCase());
     }
   }
   const missing: string[] = [];
@@ -83,11 +87,26 @@ export async function ensureSchema(
       "SELECT name FROM sqlite_master WHERE type='table' AND name = ?",
       [name]
     );
-    if (!row) missing.push(name);
+    if (!row) { missing.push(name); continue; }
+    const expected = columns.get(name.toLowerCase());
+    if (expected) {
+      const present = await d.all<{ name: string }>(`PRAGMA table_info(${name})`);
+      const names = new Set(present.map((item) => item.name.toLowerCase()));
+      for (const column of expected) if (!names.has(column)) missing.push(`${name}.${column}`);
+    }
   }
   if (!missing.length) return [];
   await d.tx(async (t) => {
-    for (const m of MIGRATIONS) await t.exec(m.sql);
+    for (const m of MIGRATIONS) {
+      for (const statement of m.sql.split(';').map((item) => item.trim()).filter(Boolean)) {
+        const alter = statement.match(/^ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+COLUMN\s+([A-Za-z_][A-Za-z0-9_]*)/i);
+        if (alter) {
+          const columns = await t.all<{ name: string }>(`PRAGMA table_info(${alter[1]})`);
+          if (columns.some((column) => column.name.toLowerCase() === alter[2].toLowerCase())) continue;
+        }
+        await t.exec(statement);
+      }
+    }
   });
   onRepair?.(missing);
   return missing;

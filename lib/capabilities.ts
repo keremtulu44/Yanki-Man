@@ -4,6 +4,7 @@
  */
 import { ACTIONS, ActionContext, ActionDef, RunActionResult, SideEffect, runAction, validateParams } from './actions';
 import { JobSource } from './jobs';
+import { FEATURE_CAPABILITIES, FEATURE_CAPABILITY_IDS, FeatureCapabilityId, FeatureParamDef, FeatureRunners, executeFeatureCapability, isFeatureCapability, validateFeatureParams } from './feature-capabilities';
 
 export type CapabilityEffect = 'read' | 'write' | 'background' | 'external';
 export type CapabilityStatus =
@@ -25,6 +26,8 @@ export interface CapabilityResult {
   source?: { id: string; label?: string; version?: number };
   jobId?: string;
   detail?: string;
+  field?: string;
+  data?: unknown;
 }
 
 export interface CapabilityRunOptions {
@@ -32,6 +35,8 @@ export interface CapabilityRunOptions {
   approvedJobId?: string;
   explicitNoteWrite?: boolean;
   requestId?: string;
+  features?: FeatureRunners;
+  now?: number;
 }
 
 export interface CapabilityDefinition {
@@ -41,9 +46,9 @@ export interface CapabilityDefinition {
   examples: readonly string[];
   effect: CapabilityEffect;
   requires: readonly ('db' | 'network' | 'notificationPermission' | 'exactAlarm' | 'microphone' | 'tts')[];
-  params: ActionDef['params'];
+  params: Record<string, FeatureParamDef>;
   resultSchema: { statuses: readonly CapabilityStatus[]; includesSourceIdentity: boolean };
-  run: (ctx: ActionContext, params: Record<string, unknown>, options: CapabilityRunOptions) => Promise<RunActionResult>;
+  run: (ctx: ActionContext, params: Record<string, unknown>, options: CapabilityRunOptions) => Promise<RunActionResult | CapabilityResult>;
 }
 
 const ALLOWED_ACTION_IDS = [
@@ -52,14 +57,17 @@ const ALLOWED_ACTION_IDS = [
   'job.status', 'backlog.list', 'backlog.add', 'backlog.get',
 ] as const;
 
-export const CAPABILITY_ACTIONS = ALLOWED_ACTION_IDS;
+export const RECORD_CAPABILITY_ACTIONS = ALLOWED_ACTION_IDS;
+export const CAPABILITY_ACTIONS = [...ALLOWED_ACTION_IDS, ...FEATURE_CAPABILITY_IDS] as const;
+export type RecordCapabilityActionId = (typeof RECORD_CAPABILITY_ACTIONS)[number];
 export type CapabilityActionId = (typeof CAPABILITY_ACTIONS)[number];
+export type { FeatureCapabilityId } from './feature-capabilities';
 
 const RESULT_STATUSES: readonly CapabilityStatus[] = [
   'completed', 'scheduled', 'needs_input', 'needs_permission', 'not_found', 'partial', 'failed', 'running', 'needs_approval',
 ];
 
-const EXAMPLES: Record<CapabilityActionId, readonly string[]> = {
+const EXAMPLES: Record<RecordCapabilityActionId, readonly string[]> = {
   'record.list': ['Notlarımı göster', 'Süt notunu bul'],
   'record.get': ['İşler notumu oku', 'Seçtiğim notun tamamını aç'],
   'record.create': ['Şunu yeni nota ekle: ...'],
@@ -80,65 +88,73 @@ function effectFor(sideEffect: SideEffect): CapabilityEffect {
   return 'read';
 }
 
-export const CAPABILITIES: Readonly<Record<CapabilityActionId, CapabilityDefinition>> =
-  Object.fromEntries(ALLOWED_ACTION_IDS.map((id) => {
-    const action = ACTIONS[id];
-    return [id, {
-      id,
-      actionId: id,
-      title: action.title,
-      examples: EXAMPLES[id],
-      effect: effectFor(action.sideEffect),
-      requires: ['db'] as const,
-      params: action.params,
-      resultSchema: { statuses: RESULT_STATUSES, includesSourceIdentity: true },
-      run: (ctx: ActionContext, params: Record<string, unknown>, options: CapabilityRunOptions) =>
-        runAction(ctx, { actionId: id, params, ...options }),
-    } satisfies CapabilityDefinition];
-  })) as unknown as Record<CapabilityActionId, CapabilityDefinition>;
+const RECORD_CAPABILITIES = Object.fromEntries(ALLOWED_ACTION_IDS.map((id) => {
+  const action = ACTIONS[id];
+  return [id, {
+    id, actionId: id, title: action.title, examples: EXAMPLES[id], effect: effectFor(action.sideEffect),
+    requires: ['db'] as const, params: action.params,
+    resultSchema: { statuses: RESULT_STATUSES, includesSourceIdentity: true },
+    run: (ctx: ActionContext, params: Record<string, unknown>, options: CapabilityRunOptions) =>
+      runAction(ctx, { actionId: id, params, ...options }),
+  } satisfies CapabilityDefinition];
+})) as unknown as Record<RecordCapabilityActionId, CapabilityDefinition>;
+
+export const CAPABILITIES: Readonly<Record<CapabilityActionId, CapabilityDefinition>> = {
+  ...RECORD_CAPABILITIES,
+  ...Object.fromEntries(FEATURE_CAPABILITY_IDS.map((id) => [id, {
+    ...FEATURE_CAPABILITIES[id],
+    run: (_ctx: ActionContext, params: Record<string, unknown>, options: CapabilityRunOptions) =>
+      executeFeatureCapability(id, params, { runners: options.features, requestId: options.requestId, now: options.now }),
+  } satisfies CapabilityDefinition])),
+} as Record<CapabilityActionId, CapabilityDefinition>;
+
+function formatParams(params: Record<string, FeatureParamDef>): string {
+  return Object.entries(params).map(([name, schema]) => `${name}:${schema.type}${schema.required ? '!' : ''}${schema.fields ? `{${formatParams(schema.fields)}}` : ''}`).join(', ');
+}
 
 export function formatCapabilityCatalog(): string {
-  return ALLOWED_ACTION_IDS.map((id) => {
+  return CAPABILITY_ACTIONS.map((id) => {
     const capability = CAPABILITIES[id];
-    const fields = Object.entries(capability.params)
-      .map(([name, schema]) => `${name}:${schema.type}${schema.required ? '!' : ''}`)
-      .join(', ');
-    return `- ${id} — ${capability.title}; effect=${capability.effect}; requires=${capability.requires.join(',')}; params=${fields || 'none'}; examples=${capability.examples.join(' | ')}`;
+    return `- ${id} — ${capability.title}; effect=${capability.effect}; requires=${capability.requires.join(',')}; params=${formatParams(capability.params) || 'none'}; examples=${capability.examples.join(' | ')}`;
   }).join('\n');
 }
 
 /** Strict model boundary: only an allowlisted action and declared params pass. */
-export function validateCapabilityProposal(raw: unknown):
+export function validateCapabilityProposal(raw: unknown, now = Date.now()):
   | { ok: true; actionId: CapabilityActionId; params: Record<string, unknown> }
-  | { ok: false; error: string } {
+  | { ok: false; error: string; field?: string; missing?: boolean } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'öneri nesne olmalı' };
   const input = raw as Record<string, unknown>;
   for (const key of Object.keys(input)) {
     if (!['action', 'params', 'say'].includes(key)) return { ok: false, error: `bilinmeyen öneri alanı: ${key}` };
   }
-  if (typeof input.action !== 'string' || !ALLOWED_ACTION_IDS.includes(input.action as CapabilityActionId)) {
+  if (typeof input.action !== 'string' || !(CAPABILITY_ACTIONS as readonly string[]).includes(input.action)) {
     return { ok: false, error: 'bilinmeyen yetenek' };
   }
   const actionId = input.action as CapabilityActionId;
-  const action = ACTIONS[actionId];
-  const validation = validateParams(action, input.params);
+  if (isFeatureCapability(actionId)) {
+    const v = validateFeatureParams(actionId, input.params, now);
+    return v.ok ? { ok: true, actionId, params: v.params } : v;
+  }
+  const validation = validateParams(ACTIONS[actionId], input.params);
   if (!validation.ok) return { ok: false, error: validation.error };
   return { ok: true, actionId, params: validation.params as Record<string, unknown> };
 }
 
+export function executeCapability(ctx: ActionContext, actionId: RecordCapabilityActionId, rawParams: unknown, options: CapabilityRunOptions): Promise<RunActionResult>;
+export function executeCapability(ctx: ActionContext, actionId: FeatureCapabilityId, rawParams: unknown, options: CapabilityRunOptions): Promise<CapabilityResult>;
+export function executeCapability(ctx: ActionContext, actionId: string, rawParams: unknown, options: CapabilityRunOptions): Promise<RunActionResult | CapabilityResult>;
 export async function executeCapability(
   ctx: ActionContext,
   actionId: string,
   rawParams: unknown,
   options: CapabilityRunOptions
-): Promise<RunActionResult> {
-  if (!ALLOWED_ACTION_IDS.includes(actionId as CapabilityActionId)) {
-    return { ok: false, reason: `bilinmeyen yetenek: ${actionId}` };
-  }
-  const capability = CAPABILITIES[actionId as CapabilityActionId];
-  const checked = validateParams(ACTIONS[capability.actionId], rawParams);
+): Promise<RunActionResult | CapabilityResult> {
+  if (isFeatureCapability(actionId)) return executeFeatureCapability(actionId, rawParams, { runners: options.features, requestId: options.requestId, now: options.now });
+  if (!(ALLOWED_ACTION_IDS as readonly string[]).includes(actionId)) return { ok: false, reason: `bilinmeyen yetenek: ${actionId}` };
+  const checked = validateParams(ACTIONS[actionId], rawParams);
   if (!checked.ok) return { ok: false, reason: checked.error };
-  return capability.run(ctx, checked.params as Record<string, unknown>, options);
+  return runAction(ctx, { actionId, params: checked.params, ...options });
 }
 
 export function capabilityResultFromAction(actionId: string, result: RunActionResult): CapabilityResult {

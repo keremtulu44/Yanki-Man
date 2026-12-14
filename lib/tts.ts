@@ -6,6 +6,7 @@ import { toSpeech } from './text';
 import { chunkText } from './tts-chunks';
 export { chunkText } from './tts-chunks';
 import { getLocalTtsFallbackSettings, voiceNetworkStatus, LocalTtsSettings, validateVoiceId } from './tts-voice-core';
+import { nativeTtsAvailable, nativeTtsEngines, nativeTtsSpeak, nativeTtsStop, nativeTtsVoices } from './tts-native';
 
 export type TTSState = 'idle' | 'speaking' | 'paused';
 
@@ -20,6 +21,9 @@ export interface VoiceOption {
   gender: VoiceGender;
   /** Motorun bildirdiği bilgi; eski sürümler veya diğer platformlarda bilinmeyebilir. */
   networkStatus: 'local' | 'network' | 'unknown';
+  engine?: string;
+  engineLabel?: string;
+  priority?: number;
 }
 
 export interface SpeakOptions {
@@ -49,7 +53,7 @@ let cancelLocal: (() => void) | null = null;
 // A delayed stop must not overtake a later speak/stop call.
 let stopQueue: Promise<void> = Promise.resolve();
 function stopDeviceSpeech(): Promise<void> {
-  stopQueue = stopQueue.then(async () => { try { await Speech.stop(); } catch {} });
+  stopQueue = stopQueue.then(async () => { await Promise.all([nativeTtsStop().catch(() => {}), Speech.stop().catch(() => {})]); });
   return stopQueue;
 }
 
@@ -99,6 +103,15 @@ export async function getVoicesList(): Promise<VoiceOption[]> {
     for (const delayMs of VOICE_LIST_RETRY_DELAYS) {
       if (delayMs) await sleep(delayMs);
       try {
+        if (nativeTtsAvailable()) {
+          const native = (await nativeTtsVoices()).filter((voice) => (voice.priority ?? 2) < 2 && /^tr(?:-|$)/i.test(voice.language));
+          if (native.length) {
+            const options = native.map((voice) => ({ ...voice, gender: guessGender(voice.id, voice.name) }));
+            lastVoiceCache = options;
+            return options;
+          }
+          continue;
+        }
         const raw = (await Speech.getAvailableVoicesAsync()) || [];
         const options: VoiceOption[] = raw.map((v) => {
           const lang = (v.language || '').replace(/_/g, '-');
@@ -120,7 +133,12 @@ export async function getVoicesList(): Promise<VoiceOption[]> {
         // Motor henüz ayağa kalkmamış olabilir; kısa aralıkla yeniden sorgula.
       }
     }
-    // Son sağlam listeyi boş sonuçla asla değiştirme.
+    // Keep the last good list only while the native priority engines are still
+    // present. An uninstalled engine must not look ready from stale UI data.
+    if (nativeTtsAvailable()) {
+      const installed = await nativeTtsEngines();
+      if (!installed.some((engine) => engine.priority < 2)) return [];
+    }
     return lastVoiceCache ?? [];
   })();
   voiceListRequest = request;
@@ -141,7 +159,7 @@ export async function getTurkishVoices(): Promise<VoiceOption[]> {
  * Varsayılan seçim "kadın olmayan, en doğal" sese gider.
  */
 function scoreVoice(v: VoiceOption): number {
-  let score = 0;
+  let score = (v.priority ?? 2) * 1000;
   // erkek ses öncelikli: kullanıcı "kadın ve kötü" dedi
   if (v.gender === 'erkek') score -= 4;
   if (v.gender === 'kadın') score += 2;
@@ -216,6 +234,17 @@ function speakOnce(
     const cancel = () => finish('stopped');
     cancelLocal = cancel;
     try {
+      if (nativeTtsAvailable()) {
+        nativeTtsSpeak(text, opts).then((result) => {
+          if (result === 'done') finish('done');
+          else if (result === 'stopped') finish('stopped');
+          else { lastLocalTtsError = result.startsWith('error:') ? result.slice(6) : 'Android TTS motoru tamamlanma yanıtı vermedi.'; finish('error'); }
+        }).catch((error: any) => {
+          lastLocalTtsError = error?.message || 'Android TTS köprüsü yanıt vermedi.';
+          finish('error');
+        });
+        return;
+      }
       Speech.speak(text, {
         language: opts.language,
         pitch: opts.pitch,
@@ -274,7 +303,8 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<bool
 
   const availableLocalVoices = await getVoicesList();
   const selectedLocalVoice = opts.systemDefault ? undefined : resolveVoiceId(availableLocalVoices, localPreference, localVoice, true);
-  const localSettings = { language, pitch, rate, voice: selectedLocalVoice };
+  const selectedOption = availableLocalVoices.find((voice) => voice.id === selectedLocalVoice);
+  const localSettings = { language, pitch, rate, voice: selectedLocalVoice, engine: selectedOption?.engine, systemDefault: opts.systemDefault === true };
   if (token !== runToken) return false;
   await warmUpTTS();
   if (token !== runToken) return false;
@@ -338,8 +368,11 @@ export async function stopSpeaking() {
 }
 
 export async function isSpeakingAsync(): Promise<boolean> {
-  try { return await Speech.isSpeakingAsync(); } catch { return false; }
+  try { return nativeTtsAvailable() ? ttsState === 'speaking' : await Speech.isSpeakingAsync(); } catch { return false; }
 }
+
+/** UI readiness: package exists is not a guarantee that Turkish voice data is installed. */
+export async function getTtsEngines() { return nativeTtsEngines(); }
 
 export async function getVoices() {
   try {

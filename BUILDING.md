@@ -18,8 +18,8 @@ KOD (TS/JS) → git push main / v* tag
 ```bash
 npm ci
 npx tsc --noEmit
-npx expo prebuild --platform android --clean
-cd android && ./gradlew assembleRelease
+npm run build:android
+# Expo prebuild → Android native yamaları → Gradle assembleRelease
 # → android/app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 Not: Yerel `assembleRelease` imzasız üretir (signingConfig CI'da sökülür). Kurmak için debug APK kullan: `./gradlew assembleDebug`.

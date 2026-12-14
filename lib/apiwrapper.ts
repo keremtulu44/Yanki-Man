@@ -12,6 +12,7 @@
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { recordUsage, estimateTokens } from './metrics';
+import { syncBackgroundAiConfig } from './tts-native';
 
 export type YankiModel = 'auto' | 'fast' | 'fleet' | 'deep' | 'web' | 'code' | 'vision';
 
@@ -124,6 +125,7 @@ export async function initApiConfig(): Promise<void> {
   } catch {
     cached = env;
   }
+  void syncBackgroundAiConfig(cached.url, cached.key, cached.models.fast).catch(() => {});
 }
 
 export function getApiConfig(): ResolvedConfig {
@@ -144,6 +146,7 @@ export async function setApiConfig(url: string, key: string): Promise<void> {
     if (key.trim()) await SecureStore.setItemAsync(RUNTIME_KEY_KEY, key.trim());
     else await SecureStore.deleteItemAsync(RUNTIME_KEY_KEY);
   } catch {}
+  void syncBackgroundAiConfig(cached.url, cached.key, cached.models.fast).catch(() => {});
 }
 
 export function isApiReady(cfg = getApiConfig()): boolean {

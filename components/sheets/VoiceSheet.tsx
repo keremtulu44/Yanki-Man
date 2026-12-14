@@ -5,7 +5,8 @@ import { theme } from '../../lib/theme';
 import { Sheet } from '../ui/Sheet';
 import { Card, Pill, SectionTitle, Segmented, Toggle } from '../ui/kit';
 import { Prefs } from '../../lib/settings';
-import { getTurkishVoices, speak, speakSample, stopSpeaking, VoiceOption } from '../../lib/tts';
+import { getTtsEngines, getTurkishVoices, speak, speakSample, stopSpeaking, VoiceOption } from '../../lib/tts';
+import { nativeTtsAvailable, type NativeTtsEngine } from '../../lib/tts-native';
 import { tap as hapticTap } from '../../lib/haptics';
 import { openTtsInstallScreen } from '../../lib/permissions';
 import { ensureMicPermission } from '../../lib/speech';
@@ -29,6 +30,7 @@ export function VoiceSheet({
   onChangePrefs: (patch: Partial<Prefs>) => void;
 }) {
   const [voices, setVoices] = useState<VoiceOption[] | null>(null);
+  const [engines, setEngines] = useState<NativeTtsEngine[] | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -77,7 +79,9 @@ export function VoiceSheet({
 
   const load = useCallback(async () => {
     setVoices(null);
-    setVoices(await getTurkishVoices());
+    const [list, installed] = await Promise.all([getTurkishVoices(), getTtsEngines()]);
+    setVoices(list);
+    setEngines(installed);
   }, []);
 
   useEffect(() => {
@@ -170,8 +174,13 @@ export function VoiceSheet({
           }}
         />
         <Text style={styles.hint}>
-          Hız ve perde, seçili cihaz motorunun desteklediği ölçüde uygulanır.
+          Android’de HayaiTTS öncelikli, Google yedektir. Hız ve perde motorun desteklediği ölçüde uygulanır.
         </Text>
+        {Platform.OS === 'android' && nativeTtsAvailable() && engines !== null ? (
+          <Text style={styles.hint}>
+            {engines.filter((engine) => engine.priority < 2).length ? `Bulunan motorlar: ${engines.filter((engine) => engine.priority < 2).map((engine) => engine.label).join(', ')}.` : 'HayaiTTS veya Google TTS bulunamadı; otomatik sesli deneyim hazır değil.'}
+          </Text>
+        ) : null}
         {previewError ? <Text style={styles.errorHint}>{previewError}</Text> : null}
       </Card>
 
@@ -254,7 +263,7 @@ export function VoiceSheet({
           <>
             <Row
               title="Otomatik (önerilen)"
-              subtitle="Önce cihazın yerel Türkçe sesi denenir"
+              subtitle="Önce HayaiTTS, ardından Google Türkçe sesi denenir"
               selected={prefs.naturalVoice || !prefs.voiceId || !voices.some((voice) => voice.id === prefs.voiceId)}
               previewing={previewing === 'auto'}
               onPress={() => select(null)}
@@ -266,7 +275,7 @@ export function VoiceSheet({
                 key={v.id}
                 title={v.name}
                 subtitle={[
-                  v.gender !== 'bilinmiyor' ? v.gender : 'Türkçe',
+                  v.engineLabel || (v.gender !== 'bilinmiyor' ? v.gender : 'Türkçe'),
                   /enhanced|high/i.test(v.quality || '') ? 'yüksek kalite' : null,
                   v.networkStatus === 'local' ? 'motor: yerel' : v.networkStatus === 'network' ? 'motor: ağ gerekli' : 'ağ durumu bilinmiyor',
                 ]
@@ -296,7 +305,7 @@ export function VoiceSheet({
       </Card>
 
       <Text style={styles.footnote}>
-        Android’de Google veya kurup seçtiğin HayaiTTS gibi bir motor kullanılabilir. Motor ve Türkçe ses paketi cihaza bağlıdır; bazı sesler internet kullanabilir. Hayai ayrıca kurulur.
+        Android’de HayaiTTS öncelikli, Google yedektir. İkisi de yoksa otomatik sesli deneyim hazır değildir. Türkçe ses paketi cihaza bağlıdır; bazı sesler internet kullanabilir. Hayai ayrıca kurulur.
       </Text>
     </Sheet>
   );

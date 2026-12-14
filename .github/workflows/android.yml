@@ -36,74 +36,10 @@ jobs:
       - name: TypeScript
         run: npx tsc --noEmit
 
-      - name: Yönlendirici testleri
-        run: npm run test:router
-
-      # Kayıt/iş/onay katmanı — GERÇEK SQLite üzerinde (node:sqlite).
-      # Bu adım geçmezse APK üretilmez: veri bütünlüğü kapısı.
-      - name: Veritabanı testleri (migrasyon, sürüm, çakışma, rollback)
-        run: npm run test:db
-
-      # Daha yeni user_version'da raw SQL, prepared statements ve driver da yazamaz.
-      - name: Uyumsuz SQLite şeması salt okunur kalır
-        run: npm run test:db-compatibility
-
-      # Expo SDK 52 / Metro eski tar ve image-size API'lerini güvenli güncel API'lerle kullanır.
-      - name: Expo/Metro güvenli bağımlılık API uyumluluğu
-        run: npm run test:expo-tar-compat
-
-      # expo-speech Android engine lifecycle reset/rebind adapter is installed by npm ci.
-      - name: Android TTS engine yeniden bağlama regresyonu
-        run: npm run test:expo-speech-lifecycle
-
-      - name: İş ve onay testleri (yetki atlatma, uncertain, grant)
-        run: npm run test:jobs
-
-      # Sohbet aksiyonu, sesli onay, backlog, öneri (gerçek SQLite)
-      - name: Asistan katmanı (aksiyon, onay, backlog, öneri)
-        run: npm run test:agent
-
-      # Sesli oturum durum makinesi: sınırlı takip penceresi, zamanlayıcı sızıntısı yok
-      - name: Sesli oturum (takip penceresi, sızıntı)
-        run: npm run test:voice
-
-      # Kuyruktaki sesli istek kaynak işaretini taşır, ama mic turunu yeniden başlatmaz.
-      - name: Sesli istek kuyruğu üretim sınırı
-        run: npm run test:send-queue
-
-      # Kulaklık watcher'ı başlangıç yarışına ve eski noisy olaylarının tekrarına karşı.
-      - name: Medya teşhis watcher'ı (saf JS; cihaz testi değildir)
-        run: npm run test:media-diag
-
-      # Medya tuşu senaryo modeli (native handleKey portu: pencere, aile, yankı, hold, yakalama)
-      - name: Medya tuşu senaryoları (saf JS; cihaz testi değildir)
-        run: npm run test:media-key
-
-      # Research kartı oturumluk gizlenir; persisted job silinmez/iptal edilmez.
-      - name: Araştırma gizleme kalıcılık regresyonu
-        run: npm run test:research-delete
-
-      # Zamanlayıcı sızıntısı ve rutin/tarama çift çalışma kilitleri
-      - name: Zamanlayıcı güvenliği (sızıntı, çift çalışma)
-        run: npm run test:timers
-
-      # Web/not içeriğinden gelen metin talimat sanılmasın (prompt injection)
-      - name: Güvenilmeyen içerik (prompt injection)
-        run: npm run test:untrusted
-
-      # Hatırlatıcı tamamlandığında bildirim kimliği durum güncellemesinden önce alınır.
-      - name: Hatırlatıcı yan etki sırası
-        run: npm run test:reminders
-
-      # Gerçek SQLite action-layer entegrasyonu; React ekranı render etmez.
-      - name: Kayıt action-layer akışı (UI testi değil)
-        run: npm run test:records-flow
-
-      - name: Azure Speech SSML ve hata eşlemesi
-        run: npm run test:azure-tts
-
-      - name: Kişisel AI bağlamı filtreleri
-        run: npm run test:context-filter
+      # Tek kaynak: package.json'daki test:all. Yeni regresyon testleri burada da çalışır.
+      # SQLite, yönlendirme, onay, ses, hatırlatıcı ve AI iş akışları; gerçek cihaz testi değildir.
+      - name: Tüm regresyon testleri (SQLite, AI, ses ve medya)
+        run: npm run test:all
 
       # Taşınabilirlik kapısı: kaynakta MAKİNEYE ÖZEL mutlak yol olmamalı.
       # (Bir kez /home/user/... yolu commit'lendi ve yalnız CI'da patladı.)

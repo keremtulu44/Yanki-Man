@@ -157,11 +157,11 @@ export async function listRecords(
   if (!opts.includeArchived) where.push('archived = 0');
   if (!opts.includeDeleted) where.push('deletedAt IS NULL');
   const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
-  const offset = Math.max(0, opts.offset ?? 0);
+  const offset = Number.isFinite(opts.offset) ? Math.max(0, Math.floor(opts.offset!)) : 0;
   params.push(limit, offset);
   const rows = await d.all(
     `SELECT * FROM records ${where.length ? 'WHERE ' + where.join(' AND ') + ' ' : ''}
-     ORDER BY updatedAt DESC LIMIT ? OFFSET ?`,
+     ORDER BY updatedAt DESC, id DESC LIMIT ? OFFSET ?`,
     params
   );
   return rows.map(toRecord);
@@ -204,7 +204,7 @@ export async function searchRecords(
   d: SqlDriver,
   query: string,
   limit = 20,
-  options: { type?: string; includeArchived?: boolean } = {},
+  options: { type?: string; includeArchived?: boolean; includeDeleted?: boolean; offset?: number } = {},
 ): Promise<YankiRecord[]> {
   const key = searchKey(query.trim());
   if (!key) return [];
@@ -218,13 +218,13 @@ export async function searchRecords(
     return `lower(${sql})`;
   };
   const filters = [
-    'deletedAt IS NULL',
+    ...(options.includeDeleted ? [] : ['deletedAt IS NULL']),
     ...(options.includeArchived ? [] : ['archived = 0']),
     ...(options.type ? ['type = ?'] : []),
     `(${norm('title')} LIKE ? ESCAPE '\\' OR ${norm('body')} LIKE ? ESCAPE '\\')`,
   ];
-  const params = [...(options.type ? [options.type] : []), like, like, Math.max(1, Math.min(limit, 100))];
-  const rows = await d.all(`SELECT * FROM records WHERE ${filters.join(' AND ')} ORDER BY updatedAt DESC LIMIT ?`, params);
+  const params = [...(options.type ? [options.type] : []), like, like, Math.max(1, Math.min(limit, 100)), Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset!)) : 0];
+  const rows = await d.all(`SELECT * FROM records WHERE ${filters.join(' AND ')} ORDER BY updatedAt DESC, id DESC LIMIT ? OFFSET ?`, params);
   return rows.filter((r: any) =>
     searchKey(String(r.title ?? '')).includes(key) || searchKey(String(r.body ?? '')).includes(key)
   ).map(toRecord);

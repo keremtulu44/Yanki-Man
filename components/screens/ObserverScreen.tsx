@@ -137,7 +137,7 @@ export function ObserverScreen({
           <EmptyState
             icon="scan-outline"
             title="Henüz takip yok"
-            body="Yukarıya yaz ya da sesli “doları takip et” de. Yankı ekrandayken değişimi sesli ve bildirimle duyurur; arka plana geçince tarama durur."
+            body="Yukarıya yaz ya da sesli “doları takip et” de. Yankı öndeyken özel kulaklık doğrulanırsa sesli uyarı verir; sistem bildirimi korunur. Arka plana geçince tarama durur."
           />
         </Card>
       ) : (

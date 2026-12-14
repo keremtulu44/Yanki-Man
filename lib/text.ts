@@ -73,6 +73,7 @@ export function toSpeech(markdown: string, limit = 1600): string {
     } catch { /* Ordinary prose can start with brackets. */ }
   }
   let text = readableLines(trimmed.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/<!--[\s\S]*?-->/g, ' '));
+  text = text.replace(/\b(?:kaynak(?:lar|ça|ca)?|referans(?:lar)?|sources?|references?|citations?)\s*:\s*(?:https?:\/\/[^\s<>]+|www\.[^\s<>]+|\[[^\]]+\]\([^)]+\))/giu, '');
   text = spokenSymbols(text)
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')

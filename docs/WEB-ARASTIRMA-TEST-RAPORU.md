@@ -50,7 +50,7 @@ Tabloda `/` satır ayrımıdır. Kod ve URL’ler ekranda kalır. Kaynak linkler
 - `notlarımda araştır`: kişisel yerel rota; `hatırlatıcı kur`: canlı finans sinyali değildir. `2 artı 2 ne kadar eder?`: matematik; `ne kadar` fiyat sinyali sayılmaz.
 - Web boş yanıt, `Tam tahmin yapamam`/`Güncel veriye erişimim yok` türü ret ve canlı değerde kaynak yoksa hata; offline modele düşmez. Genel sohbet araştırmasında kaynak yoksa açık `bağımsız doğrulanmadı` uyarısı eklenir; kalıcı araştırma işinde kaynak yoksa `deep` sentezine geçmeden hata döner. Gözlemci metin retlerini de ölçüm olarak kaydetmez.
 - API mock’ları: `web` için `stream:false`, tam JSON; `onDelta` bir kez tamamlanmış cevapla çağrılır. OpenAI `citations` ve Exa `results` biçimi desteklenir. `web` 503 sonrasında yalnız `web` denenir; `deep` 503 sonrasında `fleet` fallback’u ayrı doğrulanır.
-- TTS: kaynak başlığı/listesi, URL, Markdown link atıfı, tablo, kod bloğu, tek başına JSON, e-posta ve atıf işaretleri kaldırılır. `%`, `°C`, `TL/₺` ve temel matematik sembolleri konuşma diline çevrilir; uzun araştırma sesinde cümle sınırına yakın kesilerek `Devamı ekranda.` eklenir.
+- TTS: kaynak başlığı/listesi (aynı satırda `Kaynak: URL` dahil), URL, Markdown link atıfı, tablo, kod bloğu, tek başına JSON, e-posta ve atıf işaretleri kaldırılır. `%`, `°C`, `TL/₺` ve temel matematik sembolleri konuşma diline çevrilir; uzun araştırma sesinde cümle sınırına yakın kesilerek `Devamı ekranda.` eklenir.
 
 ## Yeniden üretme
 

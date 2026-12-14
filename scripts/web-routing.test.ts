@@ -171,6 +171,8 @@ async function main() {
   assert.equal(toSpeech('Kaynak: https://example.org/a'), '');
   assert.equal(toSpeech('## Kaynaklar\n- [MGM](https://example.org/a)'), '');
   assert.equal(toSpeech('Özet.\n\nSources (2):\n- https://example.org/a'), 'Özet.');
+  assert.equal(toSpeech('Özet. Kaynak: https://example.org/a'), 'Özet.');
+  assert.equal(toSpeech('Özet. Sources: [MGM](https://example.org/a)'), 'Özet.');
   assert.equal(toSpeech('Özet.\n\n## Kaynaklar\n- https://example.org/a\n\n## Not\nDikkat.'), 'Özet. Not Dikkat.');
   assert.equal(toSpeech('Fiyat 42 TL. [1](https://example.org/a) 【2】'), 'Fiyat 42 lira.');
   assert.equal(toSpeech('Özet (https://example.org/a).'), 'Özet.');

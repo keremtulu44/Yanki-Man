@@ -357,6 +357,8 @@ jobs:
       contents: read
       actions: read
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           pattern: yanki-apk-*
@@ -405,41 +407,7 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
-          script: |
-            set -eu
-            : > emulator-smoke.txt
-            trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "::error::Emulator smoke failed ($rc)"; tail -20 emulator-smoke.txt | while IFS= read -r line; do echo "::error::$line"; done; fi' 0
-            echo "workspace=$GITHUB_WORKSPACE" >> emulator-smoke.txt
-            APK=${APK_PATH:-}
-            if [ -z "$APK" ]; then APK=$(find "$GITHUB_WORKSPACE/downloaded" -name '*.apk' -type f | head -1); fi
-            echo "apk=$APK" >> emulator-smoke.txt
-            test -n "$APK"
-            test -f "$APK"
-            adb devices >> emulator-smoke.txt
-            timeout 60 adb wait-for-device
-            adb shell input keyevent 82 || true
-            adb install -r "$APK" > emulator-smoke.txt
-            cat emulator-smoke.txt
-            grep -q 'Success' emulator-smoke.txt
-            adb shell pm grant com.yanki.app android.permission.RECORD_AUDIO
-            adb shell pm grant com.yanki.app android.permission.POST_NOTIFICATIONS
-            adb logcat -c
-            adb shell am start -W -n com.yanki.app/.MainActivity >> emulator-smoke.txt
-            cat emulator-smoke.txt
-            PID=''
-            for i in $(seq 1 15); do
-              PID=$(adb shell pidof com.yanki.app | tr -d '\r')
-              if [ -n "$PID" ]; then break; fi
-              sleep 1
-            done
-            test -n "$PID"
-            sleep 8
-            adb shell pidof com.yanki.app | grep -F "$PID" | tee -a emulator-smoke.txt
-            adb shell dumpsys activity activities | grep -F 'com.yanki.app/.MainActivity' | tee -a emulator-smoke.txt
-            adb shell dumpsys package com.yanki.app | grep -E 'versionCode=|versionName=' | tee -a emulator-smoke.txt
-            adb logcat -d -v threadtime --pid="$PID" > emulator-app-logcat.txt || true
-            if grep -iE 'FATAL EXCEPTION|SIGSEGV|fatal error' emulator-app-logcat.txt; then exit 1; fi
-            echo "✓ APK kuruldu, açıldı ve süreç/aktivite doğrulandı (Android 34 emülatör; Bluetooth fiziksel değildir)." | tee -a emulator-smoke.txt
+          script: bash scripts/emulator-smoke.sh
 
       - name: Emülatör kanıtı
         if: always()

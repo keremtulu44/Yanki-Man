@@ -346,3 +346,73 @@ jobs:
             gh release create "$TAG" "out/$ASSET" --title "$TITLE" --notes "$NOTES" $PRE
           fi
           gh release view "$TAG" --json tagName,assets,url
+
+
+  emulator:
+    name: APK kurulum ve açılış (Android emülatör)
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: yanki-apk-*
+          merge-multiple: true
+          path: downloaded
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: APK kur, aç ve süreç/aktiviteyi doğrula
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            APK=$(find downloaded -name '*.apk' | head -1)
+            test -n "$APK"
+            adb wait-for-device
+            adb shell input keyevent 82
+            adb install -r "$APK" | tee emulator-smoke.txt
+            adb shell pm grant com.yanki.app android.permission.RECORD_AUDIO
+            adb shell pm grant com.yanki.app android.permission.POST_NOTIFICATIONS
+            adb logcat -c
+            adb shell am start -W -n com.yanki.app/.MainActivity | tee -a emulator-smoke.txt
+            PID=''
+            for i in $(seq 1 15); do
+              PID=$(adb shell pidof com.yanki.app | tr -d '\r')
+              if [ -n "$PID" ]; then break; fi
+              sleep 1
+            done
+            test -n "$PID"
+            sleep 8
+            adb shell pidof com.yanki.app | grep -F "$PID" | tee -a emulator-smoke.txt
+            adb shell dumpsys activity activities | grep -F 'com.yanki.app/.MainActivity' | tee -a emulator-smoke.txt
+            adb shell dumpsys package com.yanki.app | grep -E 'versionCode=|versionName=' | tee -a emulator-smoke.txt
+            adb logcat -d -v threadtime --pid="$PID" > emulator-app-logcat.txt || true
+            if grep -iE 'FATAL EXCEPTION|SIGSEGV|fatal error' emulator-app-logcat.txt; then exit 1; fi
+            echo "✓ APK kuruldu, açıldı ve süreç/aktivite doğrulandı (Android 34 emülatör; Bluetooth fiziksel değildir)." | tee -a emulator-smoke.txt
+
+      - name: Emülatör kanıtı
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yanki-emulator-${{ github.sha }}
+          path: |
+            emulator-smoke.txt
+            emulator-app-logcat.txt
+          retention-days: 14
+          if-no-files-found: warn

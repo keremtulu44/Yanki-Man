@@ -454,6 +454,25 @@ for (const p of forbidden) {
   check('Android TTS servis görünürlüğü', m.includes('android.intent.action.TTS_SERVICE'));
 }
 
+/* 1g — Maven Central mirror: avoids transient repo.maven.apache.org 429s. */
+{
+  const mirror = 'https://maven-central.storage-download.googleapis.com/maven2';
+  const buildPath = path.join('android', 'build.gradle');
+  let build = must(buildPath);
+  if (!build.includes(mirror)) {
+    build = build.replace(/^(\s*)mavenCentral\(\)/gm, `$1maven { url '${mirror}' }\n$1mavenCentral()`);
+    write(buildPath, build);
+  }
+  check('Gradle Maven Central mirror (buildscript + app)', build.split(mirror).length - 1 >= 2);
+  const settingsPath = path.join('android', 'settings.gradle');
+  let settings = must(settingsPath);
+  if (!settings.includes(mirror)) {
+    settings = settings.replace(/pluginManagement\s*\{/, `pluginManagement {\n    repositories {\n        google()\n        maven { url '${mirror}' }\n        mavenCentral()\n        gradlePluginPortal()\n    }`);
+    write(settingsPath, settings);
+  }
+  check('Gradle plugin Maven Central mirror', settings.includes(mirror));
+}
+
 /* 2 — gradle.properties ------------------------------------------------- */
 const propsPath = path.join('android', 'gradle.properties');
 let props = must(propsPath);

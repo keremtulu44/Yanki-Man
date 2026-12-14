@@ -241,10 +241,10 @@ class YankiMediaService : Service() {
         worker = Handler(workerThread.looper)
         mainHandler = Handler(android.os.Looper.getMainLooper())
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        reminderVoice = YankiReminderVoice(this) { status ->
+        reminderVoice = YankiReminderVoice(this, { status ->
             reminderVoiceStatus = status
             updateNotification()
-        }
+        }, ::privateOutput)
         registerVolumeReceiver()
     }
 
@@ -1246,8 +1246,12 @@ class YankiMediaService : Service() {
                 status.put("lastPromptedDueAt", dueAt)
                 state.put(id, status)
                 writeFileAtomic(stateFile, state.toString())
+                if (!privateOutput()) {
+                    if (item.optString("notificationId").isBlank()) showSnoozedReminderNotification(id, text)
+                    continue
+                }
                 activeReminderId = id
-                if (status.optInt("snoozeCount", 0) > 0) {
+                if (status.optInt("snoozeCount", 0) > 0 && item.optString("notificationId").isBlank()) {
                     showSnoozedReminderNotification(id, text)
                 }
                 Log.i(TAG, "sesli hatırlatıcı başlıyor: $id · due=$dueAt")
@@ -1316,7 +1320,7 @@ class YankiMediaService : Service() {
             val items = root.optJSONArray("reminders") ?: return
             for (i in 0 until items.length()) {
                 val item = items.optJSONObject(i) ?: continue
-                if (item.optString("id") == id) item.put("dueAt", dueAt)
+                if (item.optString("id") == id) { item.put("dueAt", dueAt); item.remove("notificationId") }
             }
             root.put("updatedAt", System.currentTimeMillis())
             writeFileAtomic(file, root.toString())

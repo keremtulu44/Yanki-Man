@@ -35,15 +35,17 @@ internal class YankiReminderAi(context: Context) {
             .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP)).commit().also { if (!it) throw IllegalStateException("AI yapılandırması kaydedilemedi.") }
     }
 
-    private fun config(): Triple<String, String, String>? = try {
-        val url = prefs.getString("url", null) ?: return null
-        val key = prefs.getString("key", null) ?: return null
-        val iv = prefs.getString("iv", null) ?: return null
-        if (!safeUrl(url)) return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
-        Triple(url, String(cipher.doFinal(Base64.decode(key, Base64.NO_WRAP)), Charsets.UTF_8), prefs.getString("model", "fast") ?: "fast")
-    } catch (error: Exception) { Log.w(TAG, "Arka plan AI ayarı okunamadı: ${error.javaClass.simpleName}"); null }
+    private fun config(): Triple<String, String, String>? {
+        return try {
+            val url = prefs.getString("url", null) ?: return null
+            val key = prefs.getString("key", null) ?: return null
+            val iv = prefs.getString("iv", null) ?: return null
+            if (!safeUrl(url)) return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+            Triple(url, String(cipher.doFinal(Base64.decode(key, Base64.NO_WRAP)), Charsets.UTF_8), prefs.getString("model", "fast") ?: "fast")
+        } catch (error: Exception) { Log.w(TAG, "Arka plan AI ayarı okunamadı: ${error.javaClass.simpleName}"); null }
+    }
 
     private fun secretKey(): javax.crypto.SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

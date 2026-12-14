@@ -29,6 +29,6 @@ export function nativeReminderQueue(reminders: Reminder[], actions: NativeRemind
     if (action.action === 'snooze' && action.dueAt) snoozes.set(action.reminderId, Math.max(snoozes.get(action.reminderId) ?? 0, action.dueAt));
   }
   return reminders.filter((reminder) => !reminder.done && !done.has(reminder.id) && (reminder.deliveryMode === undefined || reminder.deliveryMode === 'headphone_voice')).map((reminder) => ({
-    id: reminder.id, text: reminder.text, dueAt: Math.max(reminder.dueAt, snoozes.get(reminder.id) ?? 0), done: false,
+    id: reminder.id, text: reminder.text, dueAt: Math.max(reminder.dueAt, snoozes.get(reminder.id) ?? 0), done: false, ...(reminder.notificationId && (!snoozes.has(reminder.id) || reminder.dueAt >= (snoozes.get(reminder.id) ?? 0)) ? { notificationId: reminder.notificationId } : {}),
   }));
 }

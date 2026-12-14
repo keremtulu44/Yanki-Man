@@ -15,7 +15,7 @@ import androidx.core.content.ContextCompat
 import java.util.Locale
 
 /** Opt-in due reminder: AI/local TTS then bounded, sequential general AI turns. */
-internal class YankiReminderVoice(context: Context, private val onStatus: (String?) -> Unit) {
+internal class YankiReminderVoice(context: Context, private val onStatus: (String?) -> Unit, private val privateOutput: () -> Boolean = { true }) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val tts = YankiTtsEngine(app)
@@ -31,6 +31,7 @@ internal class YankiReminderVoice(context: Context, private val onStatus: (Strin
     private var action: ((String) -> Unit)? = null
     private var finished: (() -> Unit)? = null
     private var timeout: Runnable? = null
+    private var routeGuard: Runnable? = null
 
     fun start(reminderText: String, onAction: (String) -> Unit, onFinished: () -> Unit) {
         main.post {
@@ -38,6 +39,7 @@ internal class YankiReminderVoice(context: Context, private val onStatus: (Strin
             tts.stop()
             active = true; generation++; turns = 0; actionTaken = false; text = reminderText; history.clear(); partial = ""
             action = onAction; finished = onFinished
+            startRouteGuard(token = generation)
             val token = generation
             onStatus("Hatırlatıcı hazırlanıyor")
             ai.initial(reminderText) { answer ->
@@ -53,6 +55,7 @@ internal class YankiReminderVoice(context: Context, private val onStatus: (Strin
 
     private fun speak(prompt: String, token: Int, after: () -> Unit) {
         if (!active || token != generation) return
+        if (!privateOutput()) { finish(); return }
         onStatus("Hatırlatıcı okunuyor")
         tts.speak(prompt, "tr-TR", 0.88f, 0.97f, null, null, false) { result ->
             if (!active || token != generation) return@speak
@@ -70,6 +73,7 @@ internal class YankiReminderVoice(context: Context, private val onStatus: (Strin
 
     private fun startRecognition(token: Int) {
         if (!active || token != generation) return
+        if (!privateOutput()) { finish(); return }
         if (turns >= MAX_TURNS || ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
             !SpeechRecognizer.isRecognitionAvailable(app)) { finish(); return }
         try {
@@ -144,9 +148,23 @@ internal class YankiReminderVoice(context: Context, private val onStatus: (Strin
         "Hatırlatma: $text. İlacını aldın mı? Aldıysan aldım de; on dakika sonra tekrar hatırlatmam için ertele de."
     else "Hatırlatma: $text. Tamamladıysan evet de; on dakika sonra tekrar hatırlatmam için ertele de."
 
+    private fun startRouteGuard(token: Int) {
+        routeGuard?.let(main::removeCallbacks)
+        val guard = object : Runnable {
+            override fun run() {
+                if (!active || token != generation) return
+                if (!privateOutput()) { tts.stop(); finish(); return }
+                main.postDelayed(this, 500L)
+            }
+        }
+        routeGuard = guard
+        main.postDelayed(guard, 500L)
+    }
+
     private fun finish() {
         if (!active) return
         active = false; generation++
+        routeGuard?.let(main::removeCallbacks); routeGuard = null
         timeout?.let(main::removeCallbacks); timeout = null
         runCatching { recognizer?.cancel() }; runCatching { recognizer?.destroy() }; recognizer = null
         onStatus(null)
@@ -154,7 +172,7 @@ internal class YankiReminderVoice(context: Context, private val onStatus: (Strin
     }
 
     private fun cancelInternal() {
-        if (active) { active = false; generation++; timeout?.let(main::removeCallbacks); timeout = null
+        if (active) { active = false; generation++; routeGuard?.let(main::removeCallbacks); routeGuard = null; timeout?.let(main::removeCallbacks); timeout = null
             runCatching { recognizer?.cancel() }; runCatching { recognizer?.destroy() }; recognizer = null; onStatus(null) }
         finished = null; action = null
     }

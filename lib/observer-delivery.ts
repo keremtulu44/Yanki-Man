@@ -30,6 +30,7 @@ export async function deliverObserverAlert(text: string, env: ObserverDeliveryEn
     }
     if (await env.interrupted() || !await env.privateOutput()) return result;
     result.spoken = await env.speak(text);
+    if (result.spoken && !await env.privateOutput()) result.spoken = false;
     return result;
   } catch { return result; } finally {
     if (result.paused) {

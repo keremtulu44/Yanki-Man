@@ -18,7 +18,7 @@ async function main() {
     interrupted: async () => interrupted,
   };
   assert.deepEqual(await deliverObserverAlert('uyarı', env), { spoken: true, paused: true, resumed: true });
-  assert.deepEqual(order, ['private', 'playing', 'pause', 'private', 'speak', 'private', 'playing', 'resume']);
+  assert.deepEqual(order, ['private', 'playing', 'pause', 'private', 'speak', 'private', 'private', 'playing', 'resume']);
   order.length = 0; playing = null;
   assert.deepEqual(await deliverObserverAlert('uyarı', env), { spoken: false, paused: false, resumed: false });
   assert.deepEqual(order, ['private', 'playing'], 'unknown playback state never pauses or speaks');
@@ -36,11 +36,14 @@ async function main() {
   assert.equal(order.length, 0, 'interruption prevents any output');
   order.length = 0; interrupted = false; playing = true; resume = false;
   assert.deepEqual(await deliverObserverAlert('uyarı', env), { spoken: true, paused: true, resumed: false });
-  assert.deepEqual(order, ['private', 'playing', 'pause', 'private', 'speak', 'private', 'playing', 'resume']);
+  assert.deepEqual(order, ['private', 'playing', 'pause', 'private', 'speak', 'private', 'private', 'playing', 'resume']);
   order.length = 0; playing = true; resume = true; privateOutput = true;
   const changing = { ...env, speak: async () => { order.push('speak'); privateOutput = false; return true; } };
-  assert.deepEqual(await deliverObserverAlert('uyarı', changing), { spoken: true, paused: true, resumed: false });
+  assert.deepEqual(await deliverObserverAlert('uyarı', changing), { spoken: false, paused: true, resumed: false });
   assert.equal(order.includes('resume'), false, 'output loss during speech suppresses resume');
+  privateOutput = true; playing = false; order.length = 0;
+  assert.deepEqual(await deliverObserverAlert('uyarı', env), { spoken: true, paused: false, resumed: false });
+  assert.deepEqual(order, ['private', 'playing', 'private', 'speak', 'private'], 'idle playback does not trigger pause or resume');
   privateOutput = true; playing = true; order.length = 0;
   const interruptedDuringSpeech = { ...env, speak: async () => { order.push('speak'); interrupted = true; return true; } };
   assert.deepEqual(await deliverObserverAlert('uyarı', interruptedDuringSpeech), { spoken: true, paused: true, resumed: false });

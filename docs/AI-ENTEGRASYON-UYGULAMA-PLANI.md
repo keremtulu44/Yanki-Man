@@ -1,8 +1,10 @@
 # Yankı — AI entegrasyonu uygulama planı
 
-**Tarih:** 13 Aralık 2026  
-**Belge türü:** Kod tabanı incelenerek hazırlanmış uygulama planı  
-**Durum:** Plan; bu belge tek başına özelliklerin uygulanmış olduğu anlamına gelmez.
+**Tarih:** 14 Aralık 2026 (başlangıç: 13 Aralık)
+
+**Belge türü:** Kod tabanı incelenerek hazırlanmış uygulama ve kabul planı
+
+**Durum:** Yazılım uygulamaları ve yerel kontroller tamamlandı; Android derlemesi/artefakt doğrulaması ve gerçek cihaz kabulü aşağıda ayrı raporlanır. Bu belge, fiziksel doğrulama yapılmadan “her şey cihazda çalışıyor” anlamına gelmez.
 
 > Plan, mevcut dosyaları ve kullanıcıyla netleşen ürün tercihlerini ayırır. Android arka planı, HayaiTTS, alarm teslimi, mikrofon ve medya davranışı fiziksel cihaz testi olmadan “çalışıyor” kabul edilmeyecek.
 
@@ -10,31 +12,27 @@
 
 Bu tablo kod tabanındaki kanıtlanabilir ilerlemeyi gösterir; “kısmi” satırların kabul ölçütü tamamlanmış sayılmaz. Cihaz gerektiren adımlar yalnız gerçek cihaz denemesiyle kapatılabilir.
 
-| Faz | Durum | Kalan başlıca işler |
+| Faz | Durum | Kalan başlıca işler / kanıt |
 |---|---|---|
-| 0 — Uygulanabilirlik | **Cihazda bekliyor** | HayaiTTS/Google seçimi, arka plan AI, medya oturumu ve headset davranışı gerçek Android cihazda ölçülmedi. |
-| 1 — Yetenek sözleşmesi | **Kısmi** | Kayıt/backlog ile hatırlatıcı, kalıcı araştırma, gözlemci ve rutin artık aynı katalog/sonuç sözleşmesinde; şema, DB teyidi ve istek kimliği testli. Genel çoklu niyet ve uçtan uca cihaz kabulü açık. |
-| 2 — Ses/karşılama | **Yazılım akışı kısmi** | Yerel cümle/hitap ayarı, örnek dinletme, karşılama-önce-dinleme ve iptal/TTS hata kapıları var. Motor önceliği ve cihaz kabul testleri açık. |
-| 3 — Notlar | **Güvenli temel var** | Kalıcı ID, tek kayıt gövdesi, sürümlü/idempotent doğrudan not işlemleri ve belirsizlik kapıları testli. Büyük not kümelerinde sayfalama ve tüm uçtan uca devam diyalogları açık. |
-| 4 — Hatırlatıcılar | **Yerel akış kısmi** | Zaman/konu netleştirmesi, kayıt-önce-bildirim, istek kimliği ve hata ayrımı eklendi. Vade anında AI ve genel arka plan sesli sohbet cihaz/altyapı kapısına bağlı. |
-| 5 — Araştırma | **Sohbet akışı ve kalıcı derin araştırma mevcut; cihaz testi açık** | Açık araştırma rotası URL’leri ayrıştırır, güvenli bağlantıları sohbet balonunda gösterir, kısa TTS yanıtını URL’lerden arındırır; Detaylandır seçili sorgu/cevap/kaynak/zaman bağlamını yeniden kullanır ve web araması başlatmaz. Bağlantılar doğrulanmamış veri olarak etiketlenir. |
-| 6 — Gözlemci | **Sayısal eşik çekirdeği eklendi; teslim kısmi** | v4 migration, 30 dk altını reddetme, ardışık interval/eşik netleştirmesi, kaynak/zaman alanlı sayısal ölçüm, iki yönlü eşik ve son bildirim baseline’ı var; kurulum artık yetenek sözleşmesi ve kalıcı ID kullanıyor. Kaynak sağlayıcısının doğruluğu, UI’da bağlantı ve güvenli ses/medya/headset orkestrasyonu açık. |
-| 7 — Rutinler | **Kısmi altyapı** | UI/sohbet eksik alanları soruyor; bildirim ve kulaklıkta sesli teslim seçiliyor, doğrulanamayan özel çıkışta bildirim yedeği kullanılıyor. Hava kaynağı/konum kararı ve gerçek cihazda teslim doğrulaması açık. |
-| 8 — Release/kapsam | **Kısmi** | Kalıcı kişisel hafıza yalnız açık tetikle yazılıyor; otomatik sohbet özeti artık kişisel hafızaya kopyalanmıyor. Android Expo bundle export bu turda geçti; imzalı APK/gerçek cihaz kabulü ve eski görev/proje verisi envanteri sürüyor. |
+| 0 — Uygulanabilirlik | **Kod uygulandı; fiziksel ölçüm açık** | HayaiTTS/Google native motor seçimi, Android arka plan AI istemcisi ve medya/TTS sıralaması eklendi; gerçek motor, ağ, pil, alarm ve Bluetooth davranışı fiziksel cihazda ölçülmedi. |
+| 1 — Yetenek sözleşmesi | **Yazılım tamamlandı** | Kayıt/backlog, hatırlatıcı, kalıcı araştırma, gözlemci ve rutin aynı sözleşmede; strict şema, DB teyidi, istek kimliği, standart durum ve en fazla dört açık bağımsız niyetli cümle için seri yürütme testli. |
+| 2 — Ses/karşılama | **Yazılım tamamlandı; cihaz açık** | Yerel dönen cümle/hitap, örnek dinletme, karşılama tamamlanmadan STT açılmaması, iptal/generation, native Hayai → Google önceliği, hata/timeout ve hazır görünmeme kapıları var. |
+| 3 — Notlar | **Yazılım tamamlandı** | İlk turda en fazla 40 kısa indeks; doğrudan hedef araması 500 kayıt içinde, sayfalama `limit=5` (1–20), `offset=0…10000`, kalıcı ID doğrulaması ve seçili notun tam gövdesi; sürümlü/idempotent doğrudan yazma, belirsiz hedefte değişiklik yok ve son dört geçmiş turu. |
+| 4 — Hatırlatıcılar | **Yazılım tamamlandı; cihaz açık** | Konu/zaman netleştirme; kayıt önce, OS bildirim teyidi; vade anında yalnız kayıtlı metinle AI, hata veya ağ yoksa local fallback; native 5 sn pencerelerle genel takip, snooze/done ve ack dosyası; sistem bildirimi yedeği. Exact alarm, Android arka planı ve mikrofon gerçek cihazda doğrulanacak. |
+| 5 — Araştırma | **Yazılım tamamlandı** | Açık “araştır” hızlı web sohbeti; güvenli URL/kaynak UI’da, TTS URL okumaz; “detaylandır” seçili sorgu/cevap/kaynak/zamanı taşır ve yeni web araması açmaz; iki yakın araştırma birleştirilir, belirsizlikte soru. |
+| 6 — Gözlemci | **Yazılım tamamlandı; cihaz açık** | v7 migration; sayısal `%` / `°C`, 30 dk altını reddetme, iki yönlü eşik, ilk ölçüm baseline, `lastNotifiedValue` ve yalnız tamamlanan TTS sonrası `lastSpokenValue`; kaynak/zaman/birim doğrulaması, UI kaynak, özel çıkış, medya pause/resume ve 5 sn takip koruması. Kaynak doğruluğu bağımsız değil; fiziksel teslim ölçülmedi. |
+| 7 — Rutinler | **Yazılım tamamlandı; cihaz açık** | Eksik alanlar tek tek; kulaklıkta ses veya bildirim; özel çıkış doğrulanamazsa bildirim yedeği; sabit şehir ayarı (GPS yok), taze kaynak/zaman/şehir/birim kontrolü; hava rutini kişisel not/hafıza/sohbet göndermez. Kaynak doğruluğu ve cihaz teslimi ayrı doğrulanacak. |
+| 8 — Release/kapsam | **Yazılım tamamlandı; cihaz açık** | Kalıcı hafıza yalnız açık “hatırla/unutma”; sohbet özeti otomatik kişisel hafızaya kopyalanmaz. Görev/proje DB’si korunur; Telegram/başka uygulamanın bildirimi kapsam dışı. Yerel test, TypeScript ve Android export geçti; APK/cihaz durumu aşağıda ayrı izlenir. |
 
-**İlerleme notu:** Faz 1’in ilk dilimi olarak `lib/capabilities.ts` ile kayıt/backlog allowlist’i, şema doğrulaması ve standart sonuç eklendi; rutin sonuçları strict DB güncellemesiyle saklanır. Faz 5’te açık araştırma yanıtı için kaynak URL’leri sohbet içinde güvenli bağlantı olarak gösterilir; TTS URL’leri okumaz; Detaylandır seçili araştırma bağlamını taşır ve yeniden aramaz. Faz 8’de otomatik sohbet özeti kişisel hafızaya kopyalanmaz; yalnız açık “hatırla/unutma” talimatları hafıza kaydı oluşturur. Bu yazılım kontrolleri gerçek cihaz/ürün kabul testlerinin yerine geçmez.
+**14 Aralık yazılım doğrulaması:** `npm run test:all` ve `npx tsc --noEmit` geçti. Android `npx expo prebuild --platform android --clean`, `node scripts/patch-android.js` (41 kontrol) ve `npx expo export --platform android` (1514 modül, 5,44 MB Hermes bundle) geçti. `npm run test:agent` 195/195; not seçimi, sayfalama, eski hedef, sürüm/gövde koruması ve uydurulan ID reddi testli. Bunlar gerçek Android cihaz, Bluetooth ve canlı AI/API doğrulaması değildir.
 
-**Son inceleme:** Rutinlerde kapalı veya başarısız TTS ve bilinmeyen eylemler artık başarı olarak kaydedilmez; tanınan hava/kıyafet özeti talepleri hava kaynağı ve konumu tanımlanıncaya kadar kişisel bağlam okunmadan hata verir. Bu anahtar sözcük tabanlı koruma tüm ifade biçimlerini kapsayan bir hava rutini uygulaması değildir. Gözlemci ölçümlerinde geçersiz tarih aralığı ve kimlik bilgisi içeren ya da kesilmesi gerekecek kaynak URL’leri reddedilir. `test:all`, TypeScript ve Android Expo export geçti; bunlar cihaz testinin yerine geçmez. Diğer fazlar yukarıdaki durumlarıyla açık kalır.
+**Notlar (Faz 3):** `lib/note-context.ts`, `lib/agent-core.ts` ve `app/index.tsx` seçili notu yalnız `record.get` ile doğrulanmış kayıtla saklar. Önceki asistan metni yetkilendirme değildir. İndeks `40` ile sınırlı; kapsam sayısı açıkça söylenir. `record.list` SQL sayfalaması, sorgu/offset ve `hasMore` taşır; son dört sohbet turu kronolojik ve çift tam veri kullanmadan korunur. Açık hedefli ekleme/eski gövdeyi koruma, sürüm ve belirsizlik testleri vardır.
 
-**Devam çalışması:** Tekil ‘detaylandır’ son araştırma bağlamını kullanır; iki yakın araştırmaya ‘ikisini birlikte’ denirse iki bağlam birleştirilir, ikinci bağlam yoksa netleştirme istenir. Devam turu yalnız önceki web modeli nedeniyle yeni arama açmaz; seçili web modeliyle detay turu da web dışı yürütülür. Not yazma hedefi önceki asistan metniyle yetkilendirilmez. Hatırlatıcı zaman ayrıştırıcısı gün bölümü ve geçersiz saatleri kontrol eder. Sohbet bağlantıları için HTTP(S) ve kullanıcı bilgisi içermeme kontrolü eklendi. Gözlemcinin rotası doğrulanmamış otomatik TTS yolu, uyarının yanlışlıkla hoparlörden duyulmasını önlemek için kapatıldı; mevcut sistem bildirimi korunuyor. Mevcut eşik baseline’ı bildirim denemesine dayanır, son sesli teslim baseline’ı olarak kabul edilmez. Bu gelişmeler henüz açık olan fazları veya cihaz kapısını kapatmaz.
+**Native ses/hatırlatıcı (Faz 2 ve 4):** `android-native/YankiTtsEngine.kt` kurulu HayaiTTS/Google motorlarını ayrı seçer; `YankiTtsPackage.kt` React Native’e kaydedilir; Expo Speech yalnız native köprü bulunmayan platformda yedektir. `YankiReminderAi.kt` API anahtarını Android Keystore AES/GCM ile saklar; vade anında yalnız reminder metni gönderilir, sohbet geçmişi/not/hafıza gönderilmez. Başlangıç AI isteği 3 sn bağlantı/3,5 sn okuma sınırıyla yerel fallback’e düşebilir; ağ yoksa metin kaybolmaz. `YankiReminderVoice.kt` 5 sn takip pencerelerini her yanıt sonrası tekrar açar, en fazla sekiz konuşma turu kabul eder. Done/snooze JS ile ayrı ack dosyası üzerinden uzlaştırılır; native snooze ve done, JS yeniden eşitlerken geçerli kalır. İzin reddi, Android arka plan kısıtları ve gerçek kulaklık davranışı ayrı doğrulanacaktır.
 
-**Gözlemci bildirim hatası düzeltmesi:** Sistem bildirimini planlama çağrısı hata verirse sayısal eşiğin önceki referansı korunur ve sonraki kontrolde eşik yeniden değerlendirilir. Planlama çağrısının başarılı dönmesi, bildirimin gerçekten gösterildiği veya sesli teslim edildiği anlamına gelmez. Bildirim planlaması ile DB güncellemesi atomik değildir; DB hatasında yinelenen bildirim olasılığı ve gerçek sesli teslim baseline’ı hâlâ açıktır.
+**Gözlemci/hava (Faz 6 ve 7):** Ölçüm JSON’unda sayısal değer, birim, zaman ve kaynak URL’si gerekir; geçersiz/boş veri eşik bildirimine dönüşmez. `lastNotifiedValue` aynı sistem bildiriminin yinelenmesini önler, `lastSpokenValue` yalnız tamamlanan TTS sonrası referans olur. Gözlemci için konuşma öncesinde özel çıkış/medya durumu doğrulanır; yalnız gerçekten oynayan medya duraklatılır ve kesilmediyse yeniden oynatılır. Uyarı sonrasında 5 sn takip; “neden?” bağlamı son uyarı ve kaynakla sınırlıdır. Hava rutini Ayarlar’daki sabit şehirle çalışır; GPS izni kullanılmaz. Web JSON şehir, °C, 3 saat içindeki zaman ve güvenli kaynak URL’si doğrulanmadan kıyafet/hava özeti üretilmez. Hava rutininde kişisel bağlam gönderilmez.
 
-**Rutin güvenliği devamı:** Özet eylemi sohbet/hafızayı ancak rutin oluşturma ekranında açık izin seçildiyse okur ve AI hizmetine gönderir. Eski ve varsayılan özet rutinleri korunur fakat bu izinleri bulunmadığından güvenli biçimde hata verir; izinli bir özet için yeni rutin oluşturulabilir. Hava koruması izin verilse de geçerlidir. Araştırma başlatılması tamamlanma değil kısmi/bekleyen durum olarak kaydedilir; araştırma bitince rutin durumunu otomatik güncelleme henüz yoktur. Rutin kayıt hatası artık başarı gibi sunulmaz; 00:00 için bir sonraki çalışma hesabındaki 20:00 hatası düzeltildi. `test:all`, TypeScript ve Android Expo export geçti; fiziksel cihaz testi yerine geçmez.
-
-**Hatırlatıcı ve araştırma devamı:** Native erteleme JS'e aktarıldığında yeni vade kaydedilir, sistem bildirimi yeniden planlanır ve yeni kimlik kaydedilmeden eski bildirim iptal edilmez. Aynı ertelemenin tekrar işlenmesi zaten kayıtlı alarmı yinelemez; izin/planlama veya DB hatası işlem dosyasını yeniden deneme için bırakır. Bu, servis kapalıyken bildirim yedeğini korumayı hedefler; native dosya eşzamanlı yazımı, alarm teslimi ve ses/cihaz testi hâlâ açıktır. Araştırmada boş web sonucu veya boş sentez başarı sayılmaz; eşzamanlı başlayan işlerin RAM kimliklerine rastgele ek kondu. Bu değişiklikler vade anında AI sohbetini veya fiziksel cihaz kabulünü tamamlamaz.
-
-**Faz 1 ve rutin/hatırlatıcı entegrasyonu (14 Aralık 2026):** `lib/feature-capabilities.ts` ve `lib/feature-runners.ts` hatırlatıcı, kalıcı araştırma, gözlemci ve rutini katalog/çalıştırıcıya bağladı. Tarih, birim, izin ve kaydedilen kayıt doğrulanıyor; aynı istek kimliği tekrarlandığında mevcut sonuç yeniden kullanılıyor, farklı parametre reddediliyor. Normal “araştır X” sohbet/web yolunda kalıyor; yalnız açık “araştırma işi başlat” kalıcı iş açıyor. Sohbet ve ekranlardan hatırlatıcı/rutin kurulumları aynı adaptörleri kullanıyor; eksik hatırlatıcı konusu/zamanı ve rutin içeriği/zamanı/teslimi ayrı ayrı soruluyor. v6 migrasyonu hatırlatıcı zaman dilimi/teslimini ve rutin teslimini kaydediyor; eski boş tercihler korunuyor. Rutin sesli teslimi yalnız taze native kalp atışıyla açıkça özel çıkış doğrulandığında TTS’e gider; bilinmeyen/eskimiş çıkış, genel Bluetooth A2DP veya kapalı TTS’te bildirim yedeği kullanılır. Hava rutini kişisel bağlam okumadan açık hata verir; hava kaynağı ve konum hâlâ belirlenmedi. `npm run test:all`, `npx tsc --noEmit`, Android Expo export ve 34 native patch kontrolü geçti. Bu kontroller gerçek Android cihazda HayaiTTS/Google, arka plan AI, medya ve alarm teslimini doğrulamaz; JDK/Android SDK yokluğunda APK derlenmedi.
+**APK izleme:** Dal `arena/acb01985-yanki-man` uzak repoya yayınlandı. İlk GitHub Actions [#49328976961](https://github.com/keremtulu44/Yanki-Man/actions/runs/49328976961), commit `8ea4b66`, TypeScript/test/audit/export ve native patch kapılarını geçti; Gradle Kotlin `YankiReminderAi.config()` expression-body `return` hatasını yakaladı. Hata block-body ile düzeltildi; yeni derleme ve artefakt/indirme/imza sonucu aşağıda ayrıca kaydedilir. Yerel sandbox’ta JDK, Android SDK ve telefon/ADB yoktur.
 
 ## 1. Hedef
 
@@ -55,7 +53,7 @@ kulaklık / metin
 
 **Sorumluluk ayrımı:** AI niyeti, gerekli alanları ve doğal dili belirler. Uygulama veritabanını okur/yazar, zamanlamayı yapar, izinleri kontrol eder ve işlem sonucunu doğrular. Model çıktısı tek başına gerçek işlem sayılmaz.
 
-## 2. Dosya incelemesinden görülen mevcut temel
+## 2. Dosya incelemesinden görülen başlangıç temeli (tarihsel; güncel durum yukarıda)
 
 | Alan | Mevcut kod | Plan açısından sonucu |
 |---|---|---|
@@ -83,7 +81,7 @@ kulaklık / metin
 
 ### Notlar
 
-- Bütün notların kısa özetleri AI’a indeks olarak verilir.
+- Bütün notlar için kısa özet indeksi hazırlanır. Tek turda en fazla 40 özet gönderilir; daha fazlası varsa kapsam sayısı açıkça söylenir ve hedef arama/SQL sayfalamasıyla devam edilir.
 - AI ilgili kimliği seçer (`[3]` benzeri), uygulama kimliği doğrular ve yalnız seçilen notun tam metnini açar.
 - AI yanıtından sonra “Ne yapmak istersin?” diye sorabilir.
 - Hedefi ve değişikliği açık ekleme/düzenleme/silme isteği doğrudan uygulanır; geri alma/sürüm izi korunur. Belirsiz hedefte önce soru sorulur.
@@ -118,7 +116,7 @@ kulaklık / metin
 - Rutin kurulurken eksik zorunlu alanlar tek tek sorulur.
 - Rutin teslimi iki tür: sesli kulaklık veya bildirim. Sesli rutinde kulaklık yoksa bildirim yedeği.
 - Örnek rutin: sabah hava durumu ve kıyafet önerisi. Bu rutin için kişisel not/hafıza göndermek gerekmez; yalnız gerekli hava verisi kullanılır.
-- Hava rutininin konumu (kullanıcının seçtiği sabit konum mu, cihaz konumu mu) ayrıca belirlenmeli.
+- Hava rutini yalnız kullanıcının Ayarlar’dan girdiği sabit şehri kullanır; cihaz konumu/GPS otomatik okunmaz. Şehir yoksa açık hata verilir.
 
 ### Kapsam dışına alınan
 
@@ -186,7 +184,7 @@ kulaklık / metin
 3. “10 dk sonra bana su içmeyi hatırlat” artık `su içmeyi` olarak kaydolmalı. Aynı cümlede bağımsız ikinci niyet algılanırsa iki sonuç ayrı ele alınmalı; güvenli bölünemiyorsa netleştirme sorulmalı.
 4. Vade anında AI metni üretme denemesini Faz 0’da seçilen background yürütme yoluna bağla. Yalnız reminder metnini gönder; not/hafıza/sohbet geçmişi ekleme.
 5. AI/ağ hatasında mevcut hatırlatıcı metnini yerel TTS ile oku; sistem bildirimi yedeğini koru. Motor önceliği Faz 2 motor çözümüne bağlı.
-6. Native `YankiReminderVoice.kt` şu anda sabit metin okur ve en fazla yaklaşık 5,5 saniye tek yanıt penceresi açar. İstenen **tam AI sohbeti** için native bir serbest sohbet döngüsü veya güvenli JS/worker köprüsü tasarlanmalı; mevcut `done/snooze` dosya aksiyonu tek başına bunu sağlamaz.
+6. Native `YankiReminderVoice.kt` artık AI metni/yerel yedek, `done/snooze` ve her yanıttan sonra 5 sn genel sohbet penceresiyle çalışır; en fazla sekiz tur sınırı vardır. Native/JS dosya aksiyonları ve gerçek cihazdaki mikrofon/arka plan davranışı ayrı doğrulanır.
 7. Her AI yanıtından sonra aynı 5 saniyelik pencere yeniden kurulmalı; her konuşma turunda ilgili son reminder/mesaj bağlamı korunmalı; sessizlikte mikrofon kapatılmalı.
 
 **Kabul:** 10 dakikalık istek teyit edilir; kullanıcı hemen yeni bir soru sorabilir; vade geldiğinde AI metni veya kayıtlı metin yedeği okunur; kulaklıkta 5 saniyelik pencerelerle ek AI konuşması mümkün olur; exact alarm/bildirim izni kısıtı başarı gibi sunulmaz.
@@ -249,11 +247,19 @@ kulaklık / metin
 
 ## 6. Açık kararlar / uygulama öncesi kilitler
 
-- HayaiTTS’in cihazda bulunması ayrı; uygulamanın Hayai’yi ilk sırada seçip Google’a geçmesi ayrı teknik konular. Native motor seçimi prototipi gerekli.
-- Vade anında background AI isteğinin güvenilir çalışacağı garanti değil; Faz 0 sonucuna göre altyapı kararı gerekir.
-- Gözlemci uyarısında kulaklık yokken teslim davranışı seçilmedi.
-- Sabah hava rutininin şehir/konum kaynağı seçilmedi.
+- HayaiTTS’in fiziksel cihazda kurulması ve Türkçe sesinin çalışması ayrı; native kod Hayai’yi ilk sırada seçip Google’a geçer, ancak gerçek motor/cihaz doğrulaması açık.
+- Vade anında background AI yolunun gerçek Android ağ/Doze/pil koşullarında güvenilir çalışması ölçülmedi; yerel hatırlatma ve sistem bildirimi yedeği korunur.
+- Gözlemci kulaklık yokken otomatik ses kullanmaz; mevcut sistem bildirimi korunur. Bu davranışın ürün kararı/cihaz testi ayrıca doğrulanacak.
+- Sabah hava rutini sabit kullanıcı şehriyle çalışır; canlı hava kaynağının şehir/zaman/URL doğruluğu ve gerçek cihaz teslimi ayrı doğrulanacak.
 - Görev/proje modülünün kaldırılması kesinleşmedi.
 - Telegram ve diğer uygulama bildirimleri kapsam dışı/sonraki karar.
 
 Bu kilitler çözülmeden “Hayai önce”, “tam zamanında AI hatırlatma”, “her koşulda arka planda sesli asistan” gibi vaatler kullanıcıya sunulmamalı.
+
+
+## 7. APK ve fiziksel kabul kayıtları
+
+- **Yerel derleme sınırı:** `cd android && ./gradlew :app:assembleRelease --no-daemon` JDK olmadığı için başlatılamadı (`JAVA_HOME is not set and no 'java' command could be found`). Android SDK, `adb` ve fiziksel telefon da sandbox’ta yok. Bu nedenle APK GitHub Actions üzerinde üretilir; eski dalın APK’sı kullanılmaz.
+- **CI doğrulama kapısı:** `npm audit --audit-level=high`, TypeScript, tüm regresyon testleri, Android export, clean Android prebuild, native patch, Gradle release, paket/sürüm (`com.yanki.app` / `1.3.0` / `7`), `apksigner verify --print-certs`, izin/font/simge ve SHA-256.
+- **Artefakt:** GitHub Actions #49328976961; çalışma sonucuna göre indirme bağlantısı ve yerel doğrulama burada güncellenecektir.
+- **Fiziksel kabul (henüz yapılmadı):** Gerçek telefon ve Bluetooth kulaklık ile (1) Hayai → Google ve iki motor da yokken hazır görünmeme, (2) karşılama → STT → 5 sn takip ve iptal, (3) ekran kilitli/arka planda hatırlatma AI/yedek, (4) hatırlatıcı sonrası genel sohbet ve snooze, (5) Gözlemci özel çıkış/medya pause-resume ve “neden?”, (6) rutin ses/bildirim yedeği ve sabit şehirli hava, (7) izinler/Doze/pil ve uygulama yeniden başlatma. Sonuçlar cihaz modeli, Android sürümü, kulaklık, motor sürümü ve log/ekran kaydıyla ayrı kaydedilmelidir.

@@ -91,6 +91,8 @@ async function main() {
     { id: 'r-3', text: 'notify', dueAt: 1000, done: false, createdAt: 1, deliveryMode: 'notification' },
   ];
   eq(nativeReminderQueue(queueRows, actionRows), [{ id: 'r-1', text: 'water', dueAt: 2000, done: false }], 'queue preserves native snooze and suppresses done and notification-only reminders');
+  eq(nativeReminderQueue([{ ...queueRows[0], dueAt: 2000, notificationId: 'new-notification' }], actionRows), [{ id: 'r-1', text: 'water', dueAt: 2000, done: false, notificationId: 'new-notification' }], 'new native notification ID is retained after durable snooze');
+  eq(nativeReminderQueue([{ ...queueRows[0], notificationId: 'old-notification' }], actionRows), [{ id: 'r-1', text: 'water', dueAt: 2000, done: false }], 'old notification ID is not reused for an unacknowledged snooze');
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exit(1);

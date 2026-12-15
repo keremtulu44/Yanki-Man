@@ -32,8 +32,11 @@ import { createSpeechStartGate } from './speech-start-gate';
 
 export type SpeechState = 'idle' | 'listening' | 'processing';
 
+export type AudioInputRoute = { source: 'phone' | 'wired' | 'usb' | 'bluetooth' | 'headset'; name: string; selected: boolean };
+
 export type SpeechCallbacks = {
   onStart?: () => void;
+  onAudioInputRoute?: (route: AudioInputRoute) => void;
   onSpeechStart?: () => void;
   onEnd?: () => void;
   onResult?: (text: string, confidence?: number) => void;
@@ -125,6 +128,24 @@ function bind() {
           } catch {}
         }
       }, LISTEN_TIMEOUT);
+    })
+  );
+
+  subscriptions.push(
+    SR.addListener('audioinputroute' as any, (event: { source?: unknown; name?: unknown; selected?: unknown }) => {
+      const cb = live();
+      if (!cb) return;
+      const eventSource = event?.source;
+      const source = typeof eventSource === 'string' && ['phone', 'wired', 'usb', 'bluetooth', 'headset'].includes(eventSource)
+        ? eventSource as AudioInputRoute['source']
+        : 'phone';
+      const route: AudioInputRoute = {
+        source,
+        name: typeof event?.name === 'string' ? event.name : source === 'phone' ? 'Telefon mikrofonu' : 'Kulaklık mikrofonu',
+        selected: event?.selected === true,
+      };
+      dbg('mikrofon girişi:', route.source, route.name, 'selected=', route.selected);
+      cb.onAudioInputRoute?.(route);
     })
   );
 

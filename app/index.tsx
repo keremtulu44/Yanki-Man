@@ -232,6 +232,7 @@ export default function Home() {
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<AppMode>('idle');
   const [partialText, setPartialText] = useState('');
+  const [micInputRoute, setMicInputRoute] = useState('');
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [databaseNotice, setDatabaseNotice] = useState<{ title: string; body: string } | null>(null);
   const [routeLabel, setRouteLabel] = useState<string | undefined>(undefined);
@@ -1914,6 +1915,7 @@ export default function Home() {
   const listenOnce = useCallback(
     async (kind: 'first' | 'followup') => {
       setPartialRef('');
+      setMicInputRoute('Kulaklık mikrofonu seçiliyor…');
       setMode('listening');
       modeRef.current = 'listening';
       setVoiceOpen(true);
@@ -1951,6 +1953,22 @@ export default function Home() {
               setMode('listening');
               modeRef.current = 'listening';
               setVoiceOpen(true);
+            },
+            onAudioInputRoute: (route) => {
+              if (route.source === 'phone' || !route.selected) {
+                setMicInputRoute('Telefon mikrofonu · harici giriş seçilemedi');
+                return;
+              }
+              const kind = route.source === 'bluetooth'
+                ? 'Bluetooth kulaklık mikrofonu'
+                : route.source === 'wired'
+                  ? 'Kablolu kulaklık mikrofonu'
+                  : route.source === 'usb'
+                    ? 'USB kulaklık mikrofonu'
+                    : 'Harici kulaklık mikrofonu';
+              setMicInputRoute(route.name && !/kulaklık mikrofonu|headset microphone/i.test(route.name)
+                ? `${kind} · ${route.name}`
+                : kind);
             },
             onSpeechStart: () => {
               const active = voiceSessionRef.current;
@@ -2979,6 +2997,7 @@ export default function Home() {
         visible={voiceOpen && ['listening', 'thinking', 'speaking'].includes(mode)}
         state={mode}
         transcript={partialText}
+        inputSource={micInputRoute}
         onCancel={stopVoice}
         onStop={micPress}
         onEditTranscript={(t) => setPartialRef(t)}

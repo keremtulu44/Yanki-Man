@@ -11,6 +11,7 @@ export function VoiceOverlay({
   visible,
   state,
   transcript,
+  inputSource,
   routeLabel,
   onCancel,
   onStop,
@@ -20,6 +21,7 @@ export function VoiceOverlay({
   visible: boolean;
   state: OrbState;
   transcript: string;
+  inputSource?: string;
   routeLabel?: string;
   onCancel: () => void;
   onStop?: () => void;
@@ -29,7 +31,7 @@ export function VoiceOverlay({
   const insets = useSafeAreaInsets();
   const listening = state === 'listening';
   const guidance = listening
-    ? 'Mikrofon açık · Konuşmayı bitirince devam edeceğim'
+    ? `Mikrofon açık · ${inputSource || 'Kulaklık mikrofonu seçiliyor…'}`
     : state === 'thinking' ? 'Mikrofon kapalı · İsteğini hazırlıyorum' : state === 'speaking' ? 'Mikrofon kapalı · Yanıtını seslendiriyorum' : 'Mikrofon kapalı';
 
   return (

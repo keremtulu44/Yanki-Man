@@ -210,7 +210,7 @@ export function spokenApprovalSummary(p: PendingApproval, recordTitle?: string):
     case 'record.applyUpdate':
       // Short approval/rejection tokens are deliberately omitted: the echo
       // guard must still allow a genuine one-word spoken response.
-      return `${target} kaydını güncellemek istiyorum. Sözlü yanıt verebilir veya karttaki seçeneği kullanabilirsin.`;
+      return `${target} kaydını güncellemek istiyorum. Sözlü yanıt verebilir veya karttaki seçeneklerden birini kullanabilirsin.`;
     case 'record.create':
       return `Yeni kayıt oluşturmak istiyorum. Devam edeyim mi?`;
     case 'record.restore':

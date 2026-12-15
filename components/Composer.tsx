@@ -83,7 +83,7 @@ export function Composer({
             pressed && { opacity: 0.75 },
           ]}
           accessibilityRole="button"
-          accessibilityLabel={speaking ? 'Sesi durdur' : listening ? 'Dinlemeyi bitir' : 'Sesle sor'}
+          accessibilityLabel={speaking ? 'Yanıtı kes ve dinlemeye başla' : listening ? 'Dinlemeyi bitir ve gönder' : 'Sesle sor'}
         >
           <Ionicons
             name={speaking ? 'stop' : listening ? 'mic' : 'mic-outline'}

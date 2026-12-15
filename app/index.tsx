@@ -69,7 +69,8 @@ import { watchHeadphoneUnplug } from '../lib/media-diag';
 import { MEDIA_KEY_EVENT, isStatusFresh, parseTriggerPayload } from '../lib/keymap-parse';
 import { readServiceStatus, sendMediaCommand, sendBeep } from '../lib/keymap';
 import { parseMediaCommand, describeMediaCommand } from '../lib/media-cmd';
-import { beginVoiceTurn, completeVoiceReply, createVoiceSession, clampFollowUp } from '../lib/voice-session';
+import { beginVoiceTurn, completeVoiceReply, createVoiceSession, clampFollowUp, CONVERSATION_IDLE_DEFAULT_MS } from '../lib/voice-session';
+import { createVoiceProgress } from '../lib/voice-progress';
 import { ActionContext, runAction, cancelJob } from '../lib/actions';
 import { createGrantStore } from '../lib/grants';
 import { getDB, getDriver } from '../lib/storage';
@@ -170,6 +171,7 @@ import { parseWatchIntervalReply, parseWatchThreshold, WatchThresholdInput } fro
 import { getTodayUsage, subscribeUsage, UsageSummary } from '../lib/metrics';
 import { setHapticsEnabled, success as hapticSuccess, tap as hapticTap, press as hapticPress } from '../lib/haptics';
 import { speechForReply, toSpeech, uid } from '../lib/text';
+import { classifyVoiceConfirmation, classifyVoiceControl, conciseSpokenAnswer, needsVoiceRepeat } from '../lib/voice-commands';
 import { createQueuedSend, dispatchQueuedSend, queuedSendTexts, QueuedSend, SendHandler, SendOrigin } from '../lib/send-queue';
 import { observerContextMessage, resolveResearchFollowUp, researchContextMessage, type ResearchContextSnapshot } from '../lib/assistant-context';
 
@@ -181,6 +183,7 @@ type PendingWatchSetup = {
   awaiting: 'interval' | 'threshold';
   requestId: string;
 };
+type PendingReminderConfirmation = { setup: ReminderSetup; followUp?: string; createdAt: number };
 
 const MODEL_LABEL: Record<string, string> = {
   auto: 'Otomatik',
@@ -195,6 +198,15 @@ const MODEL_LABEL: Record<string, string> = {
  * "kabul" / "gerek yok" / "sonra" kısa yanıtlarını ayırır.
  * Uzun cümleler öneri yanıtı SAYILMAZ (belirsizlik yanlış işe bağlanmasın).
  */
+function formatReminderConfirmation(setup: ReminderSetup): string {
+  const title = setup.text?.trim() || 'Bu iş';
+  const due = setup.dueAt ? new Date(setup.dueAt) : null;
+  const dueLabel = due && Number.isFinite(due.getTime())
+    ? due.toLocaleString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+    : 'belirtilen zamanda';
+  return `${title} için ${dueLabel} zamanına hatırlatıcı kurayım mı? Onaylamak için evet, vazgeçmek için iptal de.`;
+}
+
 function parseSuggestionReply(text: string): 'accept' | 'reject' | 'later' | null {
   const t = text.trim().toLocaleLowerCase('tr-TR').replace(/[.!?]/g, '');
   if (t.split(' ').length > 3) return null;
@@ -220,6 +232,7 @@ export default function Home() {
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<AppMode>('idle');
   const [partialText, setPartialText] = useState('');
+  const [micInputRoute, setMicInputRoute] = useState('');
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [databaseNotice, setDatabaseNotice] = useState<{ title: string; body: string } | null>(null);
   const [routeLabel, setRouteLabel] = useState<string | undefined>(undefined);
@@ -236,6 +249,7 @@ export default function Home() {
   const pendingWatchSetupRef = useRef<PendingWatchSetup | null>(null);
   const pendingRoutineSetupRef = useRef<RoutineSetup | null>(null);
   const pendingReminderSetupRef = useRef<{ setup: ReminderSetup; followUp?: string } | null>(null);
+  const pendingReminderConfirmRef = useRef<PendingReminderConfirmation | null>(null);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [logs, setLogs] = useState<ObservationLog[]>([]);
   const [alerts, setAlerts] = useState<ObservationLog[]>([]);
@@ -603,7 +617,7 @@ export default function Home() {
         }
         return false;
       }
-      const clean = speechForReply(text, options.research === true);
+      const clean = speechForReply(text, options.research === true, Boolean(voiceSession));
       if (!clean.trim()) {
         closeVoiceSession();
         if (voiceSession) {
@@ -614,6 +628,9 @@ export default function Home() {
       }
 
       const token = ++speechTokenRef.current;
+      setMode('speaking');
+      modeRef.current = 'speaking';
+      if (voiceSession) setVoiceOpen(true);
       const speakText = async (): Promise<boolean> => {
         let failed = false;
         // YANKI KORUMASI yalnız gerçekten okumaya başladığımız yanıta bağlanır.
@@ -634,7 +651,7 @@ export default function Home() {
           failed = true;
           toast(e?.message || 'Ses okunamadı', 'error');
         }
-        if (token === speechTokenRef.current) {
+        if (token === speechTokenRef.current && !voiceSession) {
           setMode('idle');
           modeRef.current = 'idle';
         }
@@ -652,6 +669,33 @@ export default function Home() {
     [prefs?.tts, prefs?.rate, prefs?.pitch, prefs?.voiceId, prefs?.naturalVoice, toast]
   );
 
+  /** Short status speech is always outside the recognizer and never reopens it. */
+  const announceVoiceStatus = useCallback(async (text: string) => {
+    const current = prefsRef.current;
+    if (!current?.tts) {
+      await sendBeep('closed').catch(() => {});
+      return;
+    }
+    const token = ++speechTokenRef.current;
+    setMode('speaking');
+    modeRef.current = 'speaking';
+    try {
+      await speak(text, {
+        language: 'tr-TR',
+        rate: current.rate,
+        pitch: current.pitch,
+        preferVoiceId: current.naturalVoice ? null : current.voiceId,
+      });
+    } catch {
+      await sendBeep('closed').catch(() => {});
+    } finally {
+      if (token === speechTokenRef.current && modeRef.current === 'speaking') {
+        setMode('idle');
+        modeRef.current = 'idle';
+      }
+    }
+  }, []);
+
   /* ---------------------------------------------------------------- gönder --- */
   const send = useCallback(
     async (raw?: string, fromVoice = false, origin: SendOrigin = fromVoice ? 'voice' : 'typed', researchContext?: ResearchContextSnapshot) => {
@@ -660,6 +704,8 @@ export default function Home() {
       const voiceSession = fromVoice ? voiceSessionRef.current : null;
       let voiceTurn = false;
       let voiceReplyStarted = false;
+      let voiceProgress: ReturnType<typeof createVoiceProgress> | null = null;
+      let confirmedReminder: PendingReminderConfirmation | null = null;
       const speakForTurn = (reply: string, finishVoiceTurn = true, research = false) => {
         const replySession = voiceTurn && finishVoiceTurn ? voiceSession : null;
         if (replySession) voiceReplyStarted = true;
@@ -716,6 +762,7 @@ export default function Home() {
             voiceTurn = true;
             setMode('thinking');
             modeRef.current = 'thinking';
+            setVoiceOpen(true);
           }
           try {
             await sendMediaCommand(mediaCmd);
@@ -739,6 +786,99 @@ export default function Home() {
           voiceTurn = true;
           setMode('thinking');
           modeRef.current = 'thinking';
+          setVoiceOpen(true);
+        }
+
+        if (fromVoice) {
+          const control = classifyVoiceControl(text);
+          if (control) {
+            pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin: 'voice' });
+            setInput('');
+
+            if (control === 'conversation-on') {
+              const session = voiceSession ?? ensureVoiceSessionRef.current?.();
+              if (!session || !session.enableConversationMode()) {
+                const reply = 'Sohbet oturumunu açamadım. Kulaklık tuşuyla yeniden başlatır mısın?';
+                pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Sesli oturum' });
+                await speakForTurn(reply, false);
+                return;
+              }
+              const reply = 'Sohbet modu açık. Dinliyorum.';
+              pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Sesli oturum' });
+              await speakForTurn(reply);
+              return;
+            }
+
+            if (control === 'conversation-off') {
+              const hadUnconfirmedReminder = Boolean(pendingReminderConfirmRef.current || pendingReminderSetupRef.current);
+              pendingReminderConfirmRef.current = null;
+              pendingReminderSetupRef.current = null;
+              if (voiceSession && voiceSession.getState().phase !== 'ended') voiceSession.cancel();
+              setVoiceOpen(false);
+              const reply = hadUnconfirmedReminder
+                ? 'Sohbeti kapattım. Onaylanmamış hatırlatıcı kurulmadı; mikrofon artık dinlemiyor.'
+                : 'Sohbeti kapattım. Mikrofon artık dinlemiyor.';
+              pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Sesli oturum' });
+              await speakForTurn(reply, false);
+              return;
+            }
+
+            const approvalRepeat = pendingApproval ? spokenApprovalSummary(pendingApproval) : '';
+            const reminderRepeat = pendingReminderConfirmRef.current
+              ? formatReminderConfirmation(pendingReminderConfirmRef.current.setup)
+              : '';
+            const previous = approvalRepeat || reminderRepeat || previousAssistantText || lastSpokenRef.current || '';
+            const reply = !previous
+              ? 'Henüz tekrar edeceğim bir yanıt yok.'
+              : control === 'shorten'
+                ? conciseSpokenAnswer(previous)
+                : previous;
+            if (approvalRepeat) lastSpokenRef.current = approvalRepeat;
+            await speakForTurn(reply, true);
+            return;
+          }
+        }
+
+        if (pendingReminderConfirmRef.current) {
+          const pendingConfirm = pendingReminderConfirmRef.current;
+          const confirmation = classifyVoiceConfirmation(text);
+          if (Date.now() - pendingConfirm.createdAt > 120_000) {
+            pendingReminderConfirmRef.current = null;
+            const reply = 'Onay süresi geçti; hatırlatıcı kurulmadı.';
+            pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin: 'voice' });
+            pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Hatırlatıcı' });
+            setInput('');
+            await speakForTurn(reply);
+            return;
+          }
+          if (pendingApproval && confirmation === 'confirm') {
+            const reply = 'Hem bir kayıt işlemi hem de hatırlatıcı onayı bekliyor. Güvenlik için bu “evet”i hiçbirine uygulamadım; önce birini açıkça seç.';
+            pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin: 'voice' });
+            pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Onay · belirsiz' });
+            setInput('');
+            await speakForTurn(reply);
+            return;
+          }
+          if (confirmation === 'confirm') {
+            confirmedReminder = pendingConfirm;
+            pendingReminderConfirmRef.current = null;
+            pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin: 'voice' });
+          } else if (confirmation === 'reject') {
+            pendingReminderConfirmRef.current = null;
+            const reply = 'Tamam, hatırlatıcı kurmadım.';
+            pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin: 'voice' });
+            pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Hatırlatıcı' });
+            setInput('');
+            await speakForTurn(reply);
+            return;
+          } else {
+            const reply = formatReminderConfirmation(pendingConfirm.setup);
+            pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin: 'voice' });
+            pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · onay bekliyor' });
+            setInput('');
+            await speakForTurn(reply);
+            return;
+          }
         }
 
         if (researchFollowUp.needsClarification) {
@@ -947,8 +1087,8 @@ export default function Home() {
         const reminderParts = splitReminderRequest(text);
         const reminderText = reminderParts?.reminder ?? text;
         const pendingReminder = pendingReminderSetupRef.current;
-        const followUp = reminderParts?.followUp ?? pendingReminder?.followUp;
-        if (pendingReminder || isReminderIntent(reminderText)) {
+        const followUp = confirmedReminder?.followUp ?? reminderParts?.followUp ?? pendingReminder?.followUp;
+        if (confirmedReminder || pendingReminder || isReminderIntent(reminderText)) {
           busyRef.current = true;
           let createdReminder = false;
           try {
@@ -960,7 +1100,11 @@ export default function Home() {
               speakForTurn(message).catch(() => {});
               return;
             }
-            const setup = pendingReminder ? advanceReminderSetup(pendingReminder.setup, reminderText) : startReminderSetup(reminderText, uid('r-'));
+            const setup = confirmedReminder
+              ? confirmedReminder.setup
+              : pendingReminder
+                ? advanceReminderSetup(pendingReminder.setup, reminderText)
+                : startReminderSetup(reminderText, uid('r-'));
             if (!setup.text || setup.dueAt === undefined || setup.dueAt <= Date.now()) {
               if (setup.dueAt !== undefined && setup.dueAt <= Date.now()) { setup.dueAt = undefined; setup.invalidTime = true; if (setup.text) setup.awaiting = 'time'; }
               pendingReminderSetupRef.current = { setup, followUp };
@@ -968,6 +1112,23 @@ export default function Home() {
               const message = reminderSetupPrompt(setup);
               pushMessage({ id: uid('r-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · bilgi gerekli' });
               speakForTurn(message).catch(() => {});
+              return;
+            }
+            if (fromVoice && !confirmedReminder && pendingApproval) {
+              pendingReminderSetupRef.current = null;
+              const message = 'Önce bekleyen kayıt onayını sonuçlandıralım. Hatırlatıcı kurulmadı; ardından isteğini tekrar söyle.';
+              pushMessage({ id: uid('r-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · ertelendi' });
+              await speakForTurn(message);
+              return;
+            }
+            if (fromVoice && !confirmedReminder) {
+              pendingReminderSetupRef.current = null;
+              const confirmation = formatReminderConfirmation(setup);
+              pendingReminderConfirmRef.current = { setup, followUp, createdAt: Date.now() };
+              pushMessage({ id: uid('u-'), role: 'user', content: text, timestamp: Date.now(), origin: 'voice' });
+              pushMessage({ id: uid('r-'), role: 'assistant', content: confirmation, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · onay bekliyor' });
+              setInput('');
+              await speakForTurn(confirmation);
               return;
             }
             const result = await executeFeatureCapability('reminder.create', {
@@ -1009,6 +1170,7 @@ export default function Home() {
               setInput('');
               pushMessage({ id: uid('r-'), role: 'assistant', content: result.message, timestamp: Date.now(), routeLabel: 'Hatırlatıcı · hata', isError: true });
               toast(result.message, 'error');
+              if (voiceTurn) await speakForTurn(`Hatırlatıcıyı kuramadım. ${result.message}`);
               return;
             }
           } finally {
@@ -1317,8 +1479,33 @@ export default function Home() {
         ]);
 
         try {
+          if (fromVoice && voiceTurn && voiceSession) {
+            voiceProgress = createVoiceProgress(1400, async (statusText) => {
+              if (voiceSession.getState().phase !== 'thinking') return;
+              const current = prefsRef.current;
+              if (!current?.tts) return;
+              const token = ++speechTokenRef.current;
+              setMode('speaking');
+              modeRef.current = 'speaking';
+              setVoiceOpen(true);
+              try {
+                await speak(statusText, {
+                  language: 'tr-TR',
+                  rate: current.rate,
+                  pitch: current.pitch,
+                  preferVoiceId: current.naturalVoice ? null : current.voiceId,
+                });
+              } finally {
+                if (token === speechTokenRef.current && voiceSession.getState().phase === 'thinking') {
+                  setMode('thinking');
+                  modeRef.current = 'thinking';
+                }
+              }
+            });
+          }
           const res = await askYankiSmart({
             text,
+            conciseVoice: fromVoice,
             selectedModel: prefs?.model ?? 'auto',
             currentMessageId: userMsg.id,
             researchContext,
@@ -1331,12 +1518,16 @@ export default function Home() {
               lastRouteModelRef.current = r.model;
               lastRouteLabelRef.current = r.label;
               replaceMessage(assistantId, { routeLabel: r.label, model: r.model });
+              if (r.kind === 'web') voiceProgress?.schedule('Web kaynaklarını kontrol ediyorum.');
+              else if (r.kind === 'deep') voiceProgress?.schedule('Daha kapsamlı bir yanıt hazırlıyorum.');
             },
             onContext: (labels) => {
               if (labels.length) replaceMessage(assistantId, { routeLabel: `${lastRouteLabelRef.current ? `${lastRouteLabelRef.current} · ` : ''}Yerel: ${labels.join(' · ')}` });
             },
             onDelta: (_chunk, full) => replaceMessage(assistantId, { content: full }),
           });
+          await voiceProgress?.finish();
+          voiceProgress = null;
 
           const final: Message = {
             id: assistantId,
@@ -1352,7 +1543,10 @@ export default function Home() {
           };
           setMessages((prev) => prev.map((m) => (m.id === assistantId ? final : m)));
           persist(final);
-          setMode('idle');
+          if (!voiceTurn) {
+            setMode('idle');
+            modeRef.current = 'idle';
+          }
           setRouteLabel(undefined);
           hapticSuccess();
 
@@ -1388,6 +1582,8 @@ export default function Home() {
             setChatSuggestion(null);
           }
         } catch (e: any) {
+          await voiceProgress?.finish();
+          voiceProgress = null;
           const msg = e?.message || 'Bilinmeyen hata';
           replaceMessage(assistantId, {
             content: msg,
@@ -1399,8 +1595,15 @@ export default function Home() {
           setMode('idle');
           setRouteLabel(undefined);
           toast(msg, 'error');
-          if (lastRouteModelRef.current === 'web' && voiceTurn) await speakForTurn('Web araştırması tamamlanamadı. Tekrar deneyebilirsin.').catch(() => {});
+          if (voiceTurn && !voiceReplyStarted) {
+            const spokenError = lastRouteModelRef.current === 'web'
+              ? 'Web araştırmasını tamamlayamadım. Hata ayrıntısı ekranda.'
+              : 'İsteği tamamlayamadım. Hata ayrıntısı ekranda.';
+            await speakForTurn(spokenError).catch(() => {});
+          }
         } finally {
+          await voiceProgress?.finish();
+          voiceProgress = null;
           // Kuyrukta bekleyen varsa işlemeyi tetikle (aşağıdaki effect işler).
           releaseBusy();
         }
@@ -1712,6 +1915,7 @@ export default function Home() {
   const listenOnce = useCallback(
     async (kind: 'first' | 'followup') => {
       setPartialRef('');
+      setMicInputRoute('Kulaklık mikrofonu seçiliyor…');
       setMode('listening');
       modeRef.current = 'listening';
       setVoiceOpen(true);
@@ -1723,6 +1927,7 @@ export default function Home() {
         const active = voiceSessionRef.current;
         if (active && active.getState().phase !== 'ended') active.cancel();
         toast(message, 'error');
+        void announceVoiceStatus(message);
       };
 
       let errorReported = false;
@@ -1749,15 +1954,40 @@ export default function Home() {
               modeRef.current = 'listening';
               setVoiceOpen(true);
             },
+            onAudioInputRoute: (route) => {
+              if (route.source === 'phone' || !route.selected) {
+                setMicInputRoute('Telefon mikrofonu · harici giriş seçilemedi');
+                return;
+              }
+              const kind = route.source === 'bluetooth'
+                ? 'Bluetooth kulaklık mikrofonu'
+                : route.source === 'wired'
+                  ? 'Kablolu kulaklık mikrofonu'
+                  : route.source === 'usb'
+                    ? 'USB kulaklık mikrofonu'
+                    : 'Harici kulaklık mikrofonu';
+              setMicInputRoute(route.name && !/kulaklık mikrofonu|headset microphone/i.test(route.name)
+                ? `${kind} · ${route.name}`
+                : kind);
+            },
             onSpeechStart: () => {
               const active = voiceSessionRef.current;
               if (active?.getState().phase === 'followup') active.followUpSpeechStarted();
             },
             onPartial: (t) => setPartialRef(t),
-            onResult: (t) => {
+            onResult: (t, confidence) => {
               const transcript = t.trim();
               if (!transcript) return;
               setPartialRef(transcript);
+              if (needsVoiceRepeat(confidence)) {
+                setVoiceOpen(false);
+                setMode('idle');
+                modeRef.current = 'idle';
+                const active = voiceSessionRef.current;
+                if (active && active.getState().phase !== 'ended') active.cancel();
+                void announceVoiceStatus('Seni net anlayamadım. Mikrofon kapandı; tekrar denemek için kulaklık tuşuna bas.');
+                return;
+              }
               setVoiceOpen(false);
               setMode('idle');
               modeRef.current = 'idle';
@@ -1775,20 +2005,36 @@ export default function Home() {
             onEnd: () => {
               if (modeRef.current !== 'listening') return;
               const partial = partialRef.current.trim();
-              setMode('idle');
-              modeRef.current = 'idle';
-              setVoiceOpen(false);
               if (partial) {
-                // Servis FİNAL sonucu boş döndüğünde (Android 17 log'u ile
-                // kanıtlandı: partial dolu, onResults []) konuşma kaybolmasın —
-                // kısmi metni doğrudan gönder.
+                setMode('idle');
+                modeRef.current = 'idle';
+                setVoiceOpen(false);
+                // Android bazı sürümlerde partial dolu olsa da final boş gelebilir;
+                // duyulan metni kaybetmek yerine yalnızca bu durumda kullan.
                 void send(partial, true).catch((e: any) => {
                   toast(e?.message || 'Sesli istek gönderilemedi', 'error');
                 });
-              } else {
-                const active = voiceSessionRef.current;
-                if (active && active.getState().phase !== 'ended') active.cancel();
+                return;
               }
+
+              const active = voiceSessionRef.current;
+              // Native SpeechRecognizer kısa no-speech aralıklarında kendi kendine
+              // kapanır. Takip penceresi içinde yeniden başlat; session timerı
+              // sıfırlanmaz, dolunca mikrofon kesin kapanır.
+              if (active?.getState().phase === 'followup') {
+                setTimeout(() => {
+                  if (voiceSessionRef.current === active && active.getState().phase === 'followup') {
+                    void listenOnceRef.current?.('followup');
+                  }
+                }, 180);
+                return;
+              }
+
+              setMode('idle');
+              modeRef.current = 'idle';
+              setVoiceOpen(false);
+              if (active && active.getState().phase !== 'ended') active.cancel();
+              void announceVoiceStatus('Seni anlayamadım. Mikrofon kapandı; yeniden denemek için kulaklık tuşuna bas.');
             },
           },
           'tr-TR'
@@ -1800,7 +2046,7 @@ export default function Home() {
         }
       }
     },
-    [send, toast]
+    [send, toast, announceVoiceStatus]
   );
 
   /** Follow-up callback'inin her render'daki güncel send/toast closure'ını kullanması için köprü. */
@@ -1831,6 +2077,7 @@ export default function Home() {
       } else {
         const session = voiceSessionRef.current;
         if (session && session.getState().phase !== 'ended') session.cancel();
+        void sendBeep('closed').catch(() => {});
       }
       return;
     }
@@ -1838,11 +2085,23 @@ export default function Home() {
       voiceGreetingTriggerRef.current += 1;
       speechTokenRef.current += 1;
       const session = voiceSessionRef.current;
-      if (session && session.getState().phase !== 'ended') session.cancel();
+      const resumeVoiceTurn = session?.interruptSpeaking() === true;
       await stopSpeaking();
+      if (resumeVoiceTurn) {
+        // A headset press cuts the answer and opens the mic in the same session.
+        await listenOnce('first');
+        return;
+      }
+      if (session?.getState().phase === 'thinking') {
+        // A progress announcement can be silenced without discarding the task.
+        setMode('thinking');
+        modeRef.current = 'thinking';
+        return;
+      }
       setMode('idle');
       modeRef.current = 'idle';
-      return;
+      // A non-session TTS (for example a greeting or observer notice) was
+      // stopped; continue below and start a fresh voice request.
     }
     if (modeRef.current === 'thinking') return;
     const triggerGeneration = ++voiceGreetingTriggerRef.current;
@@ -1928,8 +2187,9 @@ export default function Home() {
     }
     const session = createVoiceSession(
       {
-        followUpMs: clampFollowUp(followUpMs ?? prefs?.voiceFollowUpMs ?? 5000),
+        followUpMs: clampFollowUp(followUpMs ?? prefs?.voiceFollowUpMs ?? 12000),
         micDuringSpeech: false,
+        conversationIdleMs: CONVERSATION_IDLE_DEFAULT_MS,
       },
       {
         onListeningReady: () => {
@@ -1939,19 +2199,6 @@ export default function Home() {
           sendBeep().catch(() => {});
           setMode('listening');
         },
-        /*
-         * TAKİP PENCERESİ — mikrofonu GERÇEKTEN açar.
-         *
-         * HATA DÜZELTMESİ: eskiden yalnız `setFollowUpActive(true)` vardı ve
-         * bu state HİÇBİR yerde okunmuyordu → pencere sadece bir zamanlayıcı
-         * olarak çalışıyor, mikrofon açılmıyordu. Yani "kısa takip" fiilen
-         * yoktu.
-         *
-         * `micPress` bu kapanıştan SONRA tanımlı olduğu için (TDZ) ref
-         * üzerinden çağrılıyor. `micPress` kendi içinde `startListening()`
-         * yapıyor; o da açık pencere zamanlayıcısını temizliyor → çift
-         * pencere oluşmaz.
-         */
         /*
          * TAKİP PENCERESİ — mikrofonu açar ama `startListening()` ÇAĞIRMAZ.
          *
@@ -1967,6 +2214,22 @@ export default function Home() {
         onFollowUpClose: () => {
           cancelListening().catch(() => {});
         },
+        onFollowUpExpired: () => {
+          if (pendingReminderConfirmRef.current || pendingReminderSetupRef.current) {
+            pendingReminderConfirmRef.current = null;
+            pendingReminderSetupRef.current = null;
+            pushMessage({ id: uid('r-'), role: 'assistant', content: 'Hatırlatıcı için yanıt gelmedi; hiçbir hatırlatıcı kurulmadı.', timestamp: Date.now(), routeLabel: 'Hatırlatıcı' });
+          }
+          // A two-beep native cue confirms the microphone is closed even when
+          // TTS is disabled or unreliable. The recognizer has already been aborted.
+          setTimeout(() => {
+            void sendBeep('closed').catch(async () => {
+              const current = prefsRef.current;
+              if (!current?.tts) return;
+              await speak('Dinleme kapandı.', { language: 'tr-TR', rate: current.rate, pitch: current.pitch }).catch(() => false);
+            });
+          }, 0);
+        },
         onEnded: () => {
           // A stale or replaced session must not close another request's overlay.
           if (voiceSessionRef.current !== session || busyRef.current) return;
@@ -1978,7 +2241,7 @@ export default function Home() {
     );
     voiceSessionRef.current = session;
     return session;
-  }, [prefs?.voiceFollowUpMs]);
+  }, [prefs?.voiceFollowUpMs, pushMessage]);
 
   /**
    * `ensureVoiceSession` ref'i — `listenOnce` bu fonksiyondan ÖNCE tanımlı
@@ -2052,13 +2315,21 @@ export default function Home() {
   }, [toast]);
 
   const stopVoice = useCallback(async () => {
+    speechTokenRef.current += 1;
+    const hadPendingReminder = Boolean(pendingReminderConfirmRef.current || pendingReminderSetupRef.current);
+    pendingReminderConfirmRef.current = null;
+    pendingReminderSetupRef.current = null;
+    if (hadPendingReminder) {
+      pushMessage({ id: uid('r-'), role: 'assistant', content: 'Sesli oturum kapatıldı; hatırlatıcı kurulmadı.', timestamp: Date.now(), routeLabel: 'Hatırlatıcı' });
+    }
     await cancelListening();
     const session = voiceSessionRef.current;
     if (session && session.getState().phase !== 'ended') session.cancel();
+    await stopSpeaking().catch(() => {});
     setMode('idle');
     modeRef.current = 'idle';
     setVoiceOpen(false);
-  }, []);
+  }, [pushMessage]);
 
   const stopSpeakingNow = useCallback(async () => {
     speechTokenRef.current += 1;
@@ -2120,13 +2391,9 @@ export default function Home() {
       const mode = modeRef.current;
       if (mode === 'listening' || mode === 'thinking') return;
       mediaTriggerAtRef.current = now;
-      const run = async () => {
-        if (modeRef.current === 'speaking') {
-          await micPressRef.current?.(); // TTS'i kes (speaking dalı)
-        }
-        await micPressRef.current?.(); // dinlemeye başla
-      };
-      void run().catch(() => {});
+      // A single press handler owns interruption + microphone reopening; do not
+      // invoke twice, which could submit an empty partial immediately.
+      void micPressRef.current?.().catch(() => {});
     });
     return () => sub.remove();
   }, []);
@@ -2535,7 +2802,7 @@ export default function Home() {
             setInput={setInput}
             onSend={send}
             onMic={micPress}
-            onStop={stopSpeakingNow}
+            onStop={micPress}
             onSpeak={(t, research) => speakReply(t, { research })}
             onExpand={expand}
             onQuickActions={() => setQuickSheet(true)}
@@ -2727,11 +2994,12 @@ export default function Home() {
       ) : null}
 
       <VoiceOverlay
-        visible={voiceOpen && (mode === 'listening' || mode === 'idle')}
+        visible={voiceOpen && ['listening', 'thinking', 'speaking'].includes(mode)}
         state={mode}
         transcript={partialText}
+        inputSource={micInputRoute}
         onCancel={stopVoice}
-        onStop={stopSpeakingNow}
+        onStop={micPress}
         onEditTranscript={(t) => setPartialRef(t)}
         onSend={async (t) => {
           // Edited transcript is authoritative; abort, don't request another final.

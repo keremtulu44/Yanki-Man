@@ -25,6 +25,8 @@ export interface AskSmartOptions {
   onContext?: (labels: string[]) => void;
   signal?: AbortSignal;
   tag?: string;
+  /** Short spoken-first answer policy for an active voice turn; screen text stays complete. */
+  conciseVoice?: boolean;
 }
 
 export interface AskSmartResult {
@@ -122,6 +124,7 @@ export async function askYankiSmart(opts: AskSmartOptions): Promise<AskSmartResu
   const messages: ChatMessage[] = [
     { role: 'system', content: systemAddon(route) },
     ...context,
+    ...(opts.conciseVoice ? [{ role: 'system' as const, content: 'Bu istek kulaklıktan dinlenecek. Önce 2–3 kısa, doğal Türkçe cümleyle en önemli yanıtı ver; önemli güvenlik/kanıt uyarılarını atlama. Kaynak listelerini sesli okuma. Gerçekten gerekliyse ayrıntıyı sonradan açabileceğimi belirt; her yanıta zorunlu bir soru ekleme.' }] : []),
     ...(contextSnapshot ? [{ role: 'system' as const, content: researchContextMessage(contextSnapshot) }] : []),
     { role: 'user', content: route.kind === 'web' ? topic : effectiveText },
   ];

@@ -1430,7 +1430,7 @@ class YankiMediaService : Service() {
                 "next" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
                 "prev" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                 "volume" -> runVolumeCmd(o)
-                "beep" -> playBeep()
+                "beep" -> playBeep(o.optString("tone", "open"))
                 else -> return
             }
             lastMediaCmdId = id
@@ -1446,15 +1446,19 @@ class YankiMediaService : Service() {
     }
 
     /**
-     * Dinleme başlangıç bip'i — JS `sendBeep()` ile çağrılır. TTS'den BAĞIMSIZ:
-     * motor bozukken bile kilitli ekranda duyulabilir başlangıç geri bildirimi.
-     * STREAM_MUSIC → medya sesi açıkken duyulur (ses 0 ise sessiz kalır).
+     * Sesli oturum durumu tonu — TTS'den bağımsızdır. Tek kısa bip = dinleme
+     * başladı; iki kısa bip = dinleme kapandı. STREAM_MUSIC kulaklıkta duyulur.
      */
-    private fun playBeep() {
+    private fun playBeep(tone: String = "open") {
         try {
             val tg = android.media.ToneGenerator(AudioManager.STREAM_MUSIC, 70)
-            tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120)
-            worker.postDelayed({ runCatching { tg.release() } }, 600)
+            tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 100)
+            if (tone == "closed") {
+                worker.postDelayed({
+                    runCatching { tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 100) }
+                }, 170)
+            }
+            worker.postDelayed({ runCatching { tg.release() } }, 500)
         } catch (e: Exception) {
             Log.w(TAG, "bip çalınamadı: ${e.message}")
         }

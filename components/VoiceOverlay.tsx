@@ -11,6 +11,7 @@ export function VoiceOverlay({
   visible,
   state,
   transcript,
+  inputSource,
   routeLabel,
   onCancel,
   onStop,
@@ -20,6 +21,7 @@ export function VoiceOverlay({
   visible: boolean;
   state: OrbState;
   transcript: string;
+  inputSource?: string;
   routeLabel?: string;
   onCancel: () => void;
   onStop?: () => void;
@@ -29,8 +31,8 @@ export function VoiceOverlay({
   const insets = useSafeAreaInsets();
   const listening = state === 'listening';
   const guidance = listening
-    ? 'Mikrofon açık · Konuşmayı bitirince devam edeceğim'
-    : state === 'thinking' ? 'İsteğini hazırlıyorum' : state === 'speaking' ? 'Yanıtını seslendiriyorum' : 'Söylediklerini düzenleyebilirsin';
+    ? `Mikrofon açık · ${inputSource || 'Kulaklık mikrofonu seçiliyor…'}`
+    : state === 'thinking' ? 'Mikrofon kapalı · İsteğini hazırlıyorum' : state === 'speaking' ? 'Mikrofon kapalı · Yanıtını seslendiriyorum' : 'Mikrofon kapalı';
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel} statusBarTranslucent>
@@ -60,9 +62,9 @@ export function VoiceOverlay({
           </View>
 
           <View style={styles.transcriptCard}>
-            {listening ? (
+            {listening || state === 'thinking' || state === 'speaking' ? (
               <Text style={styles.transcript} numberOfLines={5}>
-                {transcript || 'Seni dinliyorum. Ne yapmak istersin?'}
+                {listening ? transcript || 'Seni dinliyorum. Ne yapmak istersin?' : transcript || guidance}
               </Text>
             ) : (
               <TextInput
@@ -85,17 +87,22 @@ export function VoiceOverlay({
         </View>
 
         <View style={[styles.actions, { paddingBottom: Math.max(insets.bottom, 18) + 8 }]}>
-          <Pressable onPress={onCancel} style={styles.cancel} accessibilityRole="button" accessibilityLabel="Vazgeç">
+          <Pressable onPress={onCancel} style={styles.cancel} accessibilityRole="button" accessibilityLabel="Mikrofon oturumunu kapat">
             <Ionicons name="close" size={22} color={theme.colors.textMuted} />
           </Pressable>
 
           {state === 'speaking' && onStop ? (
-            <Pressable onPress={onStop} style={styles.main} accessibilityRole="button" accessibilityLabel="Durdur">
+            <Pressable onPress={onStop} style={styles.main} accessibilityRole="button" accessibilityLabel="Yanıtı kes ve dinlemeye başla">
               <LinearGradient colors={[...theme.gradients.amber]} style={styles.mainGradient}>
-                <Ionicons name="stop" size={22} color="#2A1904" />
-                <Text style={styles.mainText}>Durdur</Text>
+                <Ionicons name="mic" size={22} color="#2A1904" />
+                <Text style={styles.mainText}>Kes ve dinle</Text>
               </LinearGradient>
             </Pressable>
+          ) : state === 'thinking' ? (
+            <View style={[styles.main, styles.working]} accessibilityRole="progressbar" accessibilityLabel="Yanıt hazırlanıyor">
+              <Ionicons name="hourglass-outline" size={18} color={theme.colors.primary} />
+              <Text style={styles.workingText}>Hazırlanıyor</Text>
+            </View>
           ) : (
             <Pressable
               onPress={() => onSend?.(transcript)}
@@ -166,6 +173,8 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.border,
   },
   main: { flex: 1, maxWidth: 230, borderRadius: 27, overflow: 'hidden' },
+  working: { height: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: 'rgba(53,224,191,0.08)', borderWidth: 1, borderColor: 'rgba(53,224,191,0.22)' },
+  workingText: { ...theme.type.label, fontSize: 14, color: theme.colors.primary },
   mainGradient: {
     flexDirection: 'row',
     alignItems: 'center',

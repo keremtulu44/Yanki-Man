@@ -6,11 +6,12 @@
  *
  * NE: kullanıcı sesli bir tur başlattığında:
  *   1. dinleme gerçekten hazır olduğunda kısa bir "dinliyorum" sesi
- *   2. yanıt okunduktan sonra SINIRLI bir takip penceresi
+ *   2. yanıt okunduktan sonra sınırlı takip penceresi veya kullanıcı seçerse sohbet oturumu
  *   3. kullanıcı konuşmazsa oturum kendiliğinden kapanır
  *
- * SINIRLAR (kullanıcı şartları):
- *  • Takip penceresi ayarlanabilir (0–15 sn), sınırsız dinleme YOK.
+ * SINIRLAR:
+ *  • Tek istek takip penceresi ayarlanabilir (0–15 sn).
+ *  • Açık sohbet yalnız açık istekle çalışır ve sessizlikte (varsayılan 60 sn) kapanır.
  *  • Gereksiz kayıt yok: pencere dolunca mikrofon kapanır.
  *  • Kulaklık koparsa özel yanıt hoparlörden sürmez (bkz. lib/audio-route).
  *  • TTS'in kendi sesi komut sayılmaz (bkz. lib/ai-parse → isEcho).
@@ -36,17 +37,27 @@ export type SessionPhase =
   | 'ended';
 
 export interface SessionConfig {
-  /** Takip penceresi (ms). 0 = takip yok. Üst sınır FOLLOWUP_MAX_MS. */
+  /** Tek istekten sonraki takip penceresi. 0 = kapalı. */
   followUpMs: number;
   /** Yanıt okunurken mikrofonu açık tutma (audio focus çakışması) */
   micDuringSpeech: boolean;
+  /** Oturum içinde kullanıcı açıkça sohbet modunu açtı mı? */
+  conversationIdleMs?: number;
 }
 
 export const FOLLOWUP_MIN_MS = 0;
 export const FOLLOWUP_MAX_MS = 15_000;
-export const FOLLOWUP_DEFAULT_MS = 5_000;
+export const FOLLOWUP_DEFAULT_MS = 12_000;
+export const CONVERSATION_IDLE_DEFAULT_MS = 60_000;
+export const CONVERSATION_IDLE_MAX_MS = 120_000;
 /** Max wait for Android SpeechRecognizer to become ready before fail-closing. */
 export const FOLLOWUP_START_TIMEOUT_MS = 3_000;
+
+export function clampConversationIdle(ms: unknown): number {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return CONVERSATION_IDLE_DEFAULT_MS;
+  return Math.max(10_000, Math.min(CONVERSATION_IDLE_MAX_MS, Math.round(n)));
+}
 
 export function clampFollowUp(ms: unknown): number {
   const n = Number(ms);
@@ -67,6 +78,8 @@ export interface SessionEvents {
   onFollowUpOpen?: (ms: number) => void;
   /** Pencere kapandı; çağıran mikrofonu KAPATIR */
   onFollowUpClose?: () => void;
+  /** Takip süresi doldu ve mikrofon kapandı; çağıran kısa kapanış geri bildirimi verebilir. */
+  onFollowUpExpired?: (kind: 'followup' | 'conversation') => void;
   /** Oturum bitti */
   onEnded?: () => void;
 }
@@ -88,6 +101,11 @@ export function createVoiceSession(
   let state: SessionState = { phase: 'idle', turns: 0 };
   let followUpHandle: any = null;
   let followUpReady = false;
+  let conversationMode = false;
+
+  const activeWindowMs = () => conversationMode
+    ? clampConversationIdle(cfg.conversationIdleMs ?? CONVERSATION_IDLE_DEFAULT_MS)
+    : clampFollowUp(cfg.followUpMs);
 
   const set = (phase: SessionPhase) => {
     state = { ...state, phase };
@@ -109,7 +127,11 @@ export function createVoiceSession(
       try {
         events.onFollowUpClose?.();
       } finally {
-        end();
+        try {
+          events.onFollowUpExpired?.(conversationMode ? 'conversation' : 'followup');
+        } finally {
+          end();
+        }
       }
     }, ms);
   };
@@ -124,11 +146,29 @@ export function createVoiceSession(
   return {
     getState: (): SessionState => state,
 
-    /** Kullanıcı mikrofona bastı (ilk tur). */
+    /** Kullanıcı mikrofona bastı (ilk tur) veya yanıttan sonra sözü kesti. */
     startListening(): void {
       clearFollowUp();
       set('listening');
-      state = { ...state, turns: state.turns };
+    },
+
+    /** Açık ve açıkça istenmiş bir sohbet oturumuna geç. */
+    enableConversationMode(): boolean {
+      if (state.phase === 'ended') return false;
+      conversationMode = true;
+      return true;
+    },
+
+    isConversationMode(): boolean {
+      return conversationMode;
+    },
+
+    /** TTS'i fiziksel tetikle kesip mikrofonu yeniden açmak için phase claim'i. */
+    interruptSpeaking(): boolean {
+      if (state.phase !== 'speaking') return false;
+      clearFollowUp();
+      set('listening');
+      return true;
     },
 
     /** Tanıyıcı GERÇEKTEN hazır olduğunda çağrılır → kısa başlangıç sesi. */
@@ -153,7 +193,7 @@ export function createVoiceSession(
      * Kullanıcı konuşmazsa pencere dolunca oturum KAPANIR.
      */
     replyFinished(): void {
-      const ms = clampFollowUp(cfg.followUpMs);
+      const ms = activeWindowMs();
       if (ms <= 0) {
         end();
         return;
@@ -185,7 +225,7 @@ export function createVoiceSession(
       followUpHandle = null;
       followUpReady = true;
       events.onListeningReady?.('followup');
-      armFollowUpExpiry(clampFollowUp(cfg.followUpMs));
+      armFollowUpExpiry(activeWindowMs());
     },
 
     /** Actual user speech began; stop the no-speech window and process the turn. */
@@ -243,7 +283,9 @@ export async function completeVoiceReply(
   }
 
   if (!completed || session.getState().phase !== 'speaking') {
-    if (session.getState().phase !== 'ended') session.cancel();
+    // A headset interruption explicitly moved the session back to listening.
+    // Do not let the late TTS completion close that newly-opened microphone.
+    if (session.getState().phase !== 'ended' && session.getState().phase !== 'listening') session.cancel();
     return false;
   }
 

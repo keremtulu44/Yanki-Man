@@ -8,7 +8,7 @@
  */
 import * as SecureStore from 'expo-secure-store';
 import { getSecure, saveSecure } from './storage';
-import { FOLLOWUP_DEFAULT_MS } from './voice-session';
+import { FOLLOWUP_DEFAULT_MS, clampFollowUp } from './voice-session';
 
 export interface Prefs {
   /** auto | fast | fleet | deep | web | code */
@@ -37,7 +37,7 @@ export interface Prefs {
    * SESLİ TAKİP PENCERESİ (ms).
    *
    * Yanıt okunduktan sonra mikrofonun kaç ms açık kalacağı. 0 = kapalı.
-   * SINIRSIZ DİNLEME YOK: üst sınır 15 sn, varsayılan 5 sn. Süre dolunca
+   * SINIRSIZ DİNLEME YOK: üst sınır 15 sn, varsayılan 12 sn. Süre dolunca
    * oturum kendiliğinden kapanır (kullanıcı konuşmazsa kayıt sürmez).
    */
   voiceFollowUpMs: number;
@@ -117,6 +117,10 @@ async function legacyRaw(): Promise<string | null> {
 
 function normalizePrefs(parsed: Partial<Prefs>): Prefs {
   const merged = { ...DEFAULT_PREFS, ...parsed };
+  const storedFollowUp = clampFollowUp(parsed.voiceFollowUpMs);
+  // 5 seconds was the previous built-in default (not a selectable value).
+  // Upgrade only that implicit default; preserve explicit user choices.
+  const voiceFollowUpMs = storedFollowUp === 5000 ? FOLLOWUP_DEFAULT_MS : storedFollowUp;
   return {
     ...merged,
     weatherLocation: typeof parsed.weatherLocation === 'string' ? parsed.weatherLocation.trim().slice(0, 80) : '',
@@ -129,6 +133,7 @@ function normalizePrefs(parsed: Partial<Prefs>): Prefs {
     voiceGreetingCount: Number.isFinite(parsed.voiceGreetingCount) ? Math.max(0, Math.floor(parsed.voiceGreetingCount as number)) : 0,
     voiceGreetingLast: typeof parsed.voiceGreetingLast === 'string' ? parsed.voiceGreetingLast : '',
     voiceGreetingLastVocative: typeof parsed.voiceGreetingLastVocative === 'string' ? parsed.voiceGreetingLastVocative : '',
+    voiceFollowUpMs,
   };
 }
 

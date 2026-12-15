@@ -174,6 +174,9 @@ export function VoiceSheet({
           }}
         />
         <Text style={styles.hint}>
+          Kulaklıkla “biraz konuşalım” diyerek sohbet oturumu aç; “sohbeti kapat” diyerek bitir. Oturum açıkken Yankı yanıtlarından sonra dinler; 60 sn sessizlikte kapanır. Dinleme, yanıt hazırlama ve konuşma durumları bip ve ekrandaki göstergelerle ayrılır.
+        </Text>
+        <Text style={styles.hint}>
           Android’de HayaiTTS öncelikli, Google yedektir. Hız ve perde motorun desteklediği ölçüde uygulanır.
         </Text>
         {Platform.OS === 'android' && nativeTtsAvailable() && engines !== null ? (

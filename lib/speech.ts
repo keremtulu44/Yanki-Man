@@ -36,7 +36,7 @@ export type SpeechCallbacks = {
   onStart?: () => void;
   onSpeechStart?: () => void;
   onEnd?: () => void;
-  onResult?: (text: string) => void;
+  onResult?: (text: string, confidence?: number) => void;
   onPartial?: (text: string) => void;
   onError?: (error: string) => void;
   onVolume?: (vol: number) => void;
@@ -147,7 +147,8 @@ function bind() {
         // Tek final sonuç: çift gönderimi engelle
         sessionActive = false;
         clearTimers();
-        cb.onResult?.(transcript);
+        const confidence = event.results?.[0]?.confidence;
+        cb.onResult?.(transcript, typeof confidence === 'number' ? confidence : undefined);
       } else {
         cb.onPartial?.(transcript);
         armSilenceTimer();

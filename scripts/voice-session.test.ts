@@ -21,6 +21,7 @@ import {
   FOLLOWUP_MAX_MS,
   FOLLOWUP_DEFAULT_MS,
   FOLLOWUP_START_TIMEOUT_MS,
+  CONVERSATION_IDLE_DEFAULT_MS,
 } from '../lib/voice-session';
 import { createSpeechStartGate } from '../lib/speech-start-gate';
 
@@ -80,7 +81,9 @@ eq(clampFollowUp('6000'), 6000, 'sayı metni kabul');
 eq(clampFollowUp(NaN), FOLLOWUP_DEFAULT_MS, 'geçersiz → varsayılan');
 eq(clampFollowUp(undefined), FOLLOWUP_DEFAULT_MS, 'tanımsız → varsayılan');
 eq(clampFollowUp(4999.6), 5000, 'yuvarlama');
-ok(FOLLOWUP_MAX_MS <= 15000, 'üst sınır 15 sn (sürekli dinleme yok)');
+ok(FOLLOWUP_MAX_MS <= 15000, 'tek istek takip penceresi en fazla 15 sn');
+eq(FOLLOWUP_DEFAULT_MS, 12000, 'tek istek takip varsayılanı 12 sn');
+eq(CONVERSATION_IDLE_DEFAULT_MS, 60000, 'açık sohbet 60 sn sessizlikte kapanır');
 
 console.log('\n[ilk tur — dinleme gerçekten hazır olunca bildir]');
 {
@@ -143,6 +146,39 @@ console.log('\n[takip penceresi — sınırlı ve kapanır]');
   eq(seen, ['open:4000', 'close', 'ended'], 'pencere doldu → close + ended');
   eq(s.getState().phase, 'ended', 'oturum bitti');
   eq(t.pendingCount(), 0, 'zamanlayıcı sızıntısı YOK');
+}
+
+console.log('\n[açık sohbet — yanıt sonrası dinlemeye döner, sessizlikte kapanır]');
+{
+  const t = fakeTimer();
+  const seen: string[] = [];
+  const s = createVoiceSession(
+    { followUpMs: 12000, micDuringSpeech: false, conversationIdleMs: 60000 },
+    {
+      onFollowUpOpen: (ms) => seen.push(`open:${ms}`),
+      onFollowUpClose: () => seen.push('close'),
+      onFollowUpExpired: (kind) => seen.push(`expired:${kind}`),
+      onEnded: () => seen.push('ended'),
+    },
+    t.timer,
+  );
+  s.startListening();
+  s.thinking();
+  eq(s.enableConversationMode(), true, 'açık sohbet seçeneği etkinleştirilir');
+  eq(s.isConversationMode(), true, 'oturum sohbet modunu hatırlar');
+  s.speaking();
+  s.replyFinished();
+  eq(s.getState().phase, 'followup', 'yanıt bitince sohbette mikrofon yeniden açılır');
+  eq(seen, ['open:60000'], 'sohbet 60 saniyelik sessizlik süresini kullanır');
+  s.followUpListeningReady();
+  eq(t.pendingMs(), [60000], 'tanıyıcı hazır olunca sessizlik sayacı başlar');
+  // Native recognizer restart içinde ikinci ready olayı süreyi uzatmamalı.
+  s.followUpListeningReady();
+  eq(t.pendingMs(), [60000], 'tanıyıcı yeniden açılışı süreyi sıfırlamaz');
+  t.fire();
+  eq(seen, ['open:60000', 'close', 'expired:conversation', 'ended'], 'sessizlikte kapanış ve tür bildirimi bir kez gelir');
+  eq(s.getState().phase, 'ended', 'sessizlik süresi sonunda oturum kapanır');
+  eq(t.pendingCount(), 0, 'sohbet kapanışında timer sızıntısı yok');
 }
 
 console.log('\n[recognizer başlatılamazsa mikrofon sonsuza kadar açık kalmaz]');
@@ -342,6 +378,25 @@ console.log('\n[kullanıcı önce, sonra model — sıra dışı çağrılar]');
 }
 
 async function testVoiceTurnLifecycle() {
+  console.log('\n[kulaklıkla söz kesme — geç gelen TTS sonucu dinlemeyi kapatmaz]');
+  {
+    const t = fakeTimer();
+    const events: string[] = [];
+    const s = createVoiceSession({ followUpMs: 12000, micDuringSpeech: false }, { onFollowUpClose: () => events.push('close') }, t.timer);
+    s.startListening();
+    s.thinking();
+    let finishSpeech!: (success: boolean) => void;
+    const pending = completeVoiceReply(s, () => new Promise<boolean>((resolve) => { finishSpeech = resolve; }));
+    eq(s.getState().phase, 'speaking', 'yanıt TTS aşamasında');
+    eq(s.interruptSpeaking(), true, 'donanım tetiklemesi speaking durumunu böler');
+    eq(s.getState().phase, 'listening', 'kesme sonrası tanıma açık kalır');
+    finishSpeech(false);
+    eq(await pending, false, 'eski TTS başarıyla tamamlanmış sayılmaz');
+    eq(s.getState().phase, 'listening', 'geç TTS callback yeni dinleme turunu kapatmaz');
+    eq(events, [], 'kesme takip penceresi kapatması değildir');
+    s.cancel();
+  }
+
   console.log('\n[izin/başlatma beklerken iptal — geç gelen recognizer start engellenir]');
   {
     const gate = createSpeechStartGate();

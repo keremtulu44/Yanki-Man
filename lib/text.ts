@@ -110,9 +110,10 @@ export function toSpeech(markdown: string, limit = 1600): string {
   return text;
 }
 
-/** Auto and manual replay must use the exact same filter for research replies. */
-export function speechForReply(text: string, research = false): string {
-  return toSpeech(text, research ? 700 : 1600);
+/** Auto and manual replay share one filter; voice sessions get a brief first pass. */
+export function speechForReply(text: string, research = false, concise = false): string {
+  const spoken = toSpeech(text, concise ? 460 : research ? 700 : 1600);
+  return concise ? spoken.replace(/Devamı ekranda\.$/u, 'İstersen devamını anlatayım.') : spoken;
 }
 
 export function uid(prefix = ''): string {

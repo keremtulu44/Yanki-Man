@@ -106,14 +106,14 @@ export async function sendMediaCommand(cmd: MediaCmd): Promise<void> {
 }
 
 /** Komutları sıraya koyar; native servis onaylamadan sonraki dosya yazılmaz. */
-function sendNativeMediaCommand(cmd: MediaCmd | { kind: 'beep' }): Promise<void> {
+function sendNativeMediaCommand(cmd: MediaCmd | { kind: 'beep'; tone?: 'open' | 'closed' }): Promise<void> {
   const task = mediaCommandQueue.then(() => writeAndAwaitMediaCommand(cmd));
   // Bir başarısız komut kuyruğun geri kalanını kilitlemesin.
   mediaCommandQueue = task.catch(() => {});
   return task;
 }
 
-async function writeAndAwaitMediaCommand(cmd: MediaCmd | { kind: 'beep' }): Promise<void> {
+async function writeAndAwaitMediaCommand(cmd: MediaCmd | { kind: 'beep'; tone?: 'open' | 'closed' }): Promise<void> {
   if (Platform.OS !== 'android') throw new Error('Medya kontrolü yalnız Android’de desteklenir');
   const dir = docDir();
   if (!dir) throw new Error('dizin erişilemedi');
@@ -144,8 +144,8 @@ async function writeAndAwaitMediaCommand(cmd: MediaCmd | { kind: 'beep' }): Prom
  * BAĞIMSIZ (motor bozuksa bile kilitli ekranda duyulabilir geri bildirim
  * sağlar). Servis `media-cmd.json`'daki `kind:"beep"`i görünce bip'i çalar.
  */
-export async function sendBeep(): Promise<void> {
-  await sendNativeMediaCommand({ kind: 'beep' });
+export async function sendBeep(tone: 'open' | 'closed' = 'open'): Promise<void> {
+  await sendNativeMediaCommand({ kind: 'beep', tone });
 }
 
 /** Tuş olayları + tetik kayıtları (en yeni başta). */

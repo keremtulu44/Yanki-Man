@@ -396,16 +396,15 @@ export function SettingsSheet({
           <Segmented
             options={[
               { id: '0', label: 'Kapalı' },
-              { id: '4000', label: '4 sn' },
               { id: '6000', label: '6 sn' },
-              { id: '10000', label: '10 sn' },
+              { id: '12000', label: '12 sn' },
+              { id: '15000', label: '15 sn' },
             ]}
             value={String(prefs.voiceFollowUpMs)}
             onChange={(v) => onChangePrefs({ voiceFollowUpMs: Number(v) })}
           />
           <Text style={styles.hint}>
-            Yankı yanıtı bitince bu kadar süre dinler; sonra kendiliğinden kapanır. Sürekli dinleme yok
-            ({FOLLOWUP_MIN_MS / 1000}–{FOLLOWUP_MAX_MS / 1000} sn aralığı).
+            Normal sesli istekte yanıt sonrası dinleme süresi ({FOLLOWUP_MIN_MS / 1000}–{FOLLOWUP_MAX_MS / 1000} sn). “Biraz konuşalım” dersen sohbet oturumu açılır; 60 sn sessizlikte kapanır. Yanıt hazırlanırken ve okunurken mikrofon kapalıdır.
           </Text>
         </View>
         <View style={styles.field}>

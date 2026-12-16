@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -29,10 +29,13 @@ export function VoiceOverlay({
   onEditTranscript?: (text: string) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const starting = state === 'starting';
   const listening = state === 'listening';
-  const guidance = listening
-    ? `Mikrofon açık · ${inputSource || 'Kulaklık mikrofonu seçiliyor…'}`
-    : state === 'thinking' ? 'Mikrofon kapalı · İsteğini hazırlıyorum' : state === 'speaking' ? 'Mikrofon kapalı · Yanıtını seslendiriyorum' : 'Mikrofon kapalı';
+  const guidance = starting
+    ? `Mikrofon hazırlanıyor · ${inputSource || 'giriş kaynağı doğrulanıyor'}`
+    : listening
+      ? `Mikrofon açık · ${inputSource || 'giriş kaynağı doğrulanmadı'}`
+      : state === 'thinking' ? 'Mikrofon kapalı · İsteğini hazırlıyorum' : state === 'speaking' ? 'Mikrofon kapalı · Yankı konuşuyor' : 'Mikrofon kapalı';
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel} statusBarTranslucent>
@@ -47,7 +50,7 @@ export function VoiceOverlay({
         <View style={[styles.top, { paddingTop: insets.top + 16 }]}>
           <Text style={styles.brand}>YANKI</Text>
           <Text style={styles.state}>
-            {listening ? 'DİNLİYORUM' : state === 'thinking' ? 'DÜŞÜNÜYORUM' : state === 'speaking' ? 'OKUYORUM' : 'HAZIR'}
+            {starting ? 'MİKROFON HAZIRLANIYOR' : listening ? 'DİNLİYORUM' : state === 'thinking' ? 'DÜŞÜNÜYORUM' : state === 'speaking' ? 'KONUŞUYORUM' : 'HAZIR'}
           </Text>
           <View style={styles.statusPill} accessibilityLiveRegion="polite">
             <View style={[styles.statusDot, !listening && styles.statusDotMuted]} />
@@ -62,9 +65,9 @@ export function VoiceOverlay({
           </View>
 
           <View style={styles.transcriptCard}>
-            {listening || state === 'thinking' || state === 'speaking' ? (
+            {starting || listening || state === 'thinking' || state === 'speaking' ? (
               <Text style={styles.transcript} numberOfLines={5}>
-                {listening ? transcript || 'Seni dinliyorum. Ne yapmak istersin?' : transcript || guidance}
+                {starting ? transcript || 'Mikrofonu hazırlıyorum. Hazır olduğunu doğrulayınca seni dinleyeceğim.' : listening ? transcript || 'Seni dinliyorum. Ne yapmak istersin?' : transcript || guidance}
               </Text>
             ) : (
               <TextInput
@@ -92,16 +95,21 @@ export function VoiceOverlay({
           </Pressable>
 
           {state === 'speaking' && onStop ? (
-            <Pressable onPress={onStop} style={styles.main} accessibilityRole="button" accessibilityLabel="Yanıtı kes ve dinlemeye başla">
+            <Pressable onPress={onStop} style={styles.main} accessibilityRole="button" accessibilityLabel="Konuşmayı kes ve dinlemeye başla">
               <LinearGradient colors={[...theme.gradients.amber]} style={styles.mainGradient}>
                 <Ionicons name="mic" size={22} color="#2A1904" />
                 <Text style={styles.mainText}>Kes ve dinle</Text>
               </LinearGradient>
             </Pressable>
           ) : state === 'thinking' ? (
-            <View style={[styles.main, styles.working]} accessibilityRole="progressbar" accessibilityLabel="Yanıt hazırlanıyor">
+            <View style={[styles.main, styles.working]} accessibilityRole="progressbar" accessibilityLabel="Yanıt hazırlanıyor, mikrofon kapalı">
               <Ionicons name="hourglass-outline" size={18} color={theme.colors.primary} />
-              <Text style={styles.workingText}>Hazırlanıyor</Text>
+              <Text style={styles.workingText}>Yanıt hazırlanıyor</Text>
+            </View>
+          ) : starting ? (
+            <View style={[styles.main, styles.working]} accessibilityRole="progressbar" accessibilityLabel="Mikrofon hazırlanıyor; henüz dinlemiyor">
+              <ActivityIndicator size="small" color={theme.colors.warning} />
+              <Text style={[styles.workingText, { color: theme.colors.warning }]}>Mikrofon açılıyor</Text>
             </View>
           ) : (
             <Pressable

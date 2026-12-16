@@ -36,6 +36,7 @@ export function ChatScreen({
   messages,
   mode,
   partialText,
+  inputSource,
   routeLabel,
   loading,
   input,
@@ -54,6 +55,7 @@ export function ChatScreen({
   messages: Message[];
   mode: AppMode;
   partialText: string;
+  inputSource?: string;
   routeLabel?: string;
   loading: boolean;
   input: string;
@@ -131,17 +133,19 @@ export function ChatScreen({
           />
           <View style={styles.heroBadge}>
             <View style={styles.heroBadgeDot} />
-            <Text style={styles.heroBadgeText}>{mode === 'listening' ? 'MİKROFON AÇIK · DİNLİYORUM' : mode === 'thinking' ? 'YANIT HAZIRLANIYOR' : mode === 'speaking' ? 'YANIT SESLENDİRİLİYOR' : 'GECE RADYOSU · HAZIR'}</Text>
+            <Text style={styles.heroBadgeText}>{mode === 'starting' ? 'MİKROFON HAZIRLANIYOR' : mode === 'listening' ? 'MİKROFON AÇIK · DİNLİYORUM' : mode === 'thinking' ? 'YANIT HAZIRLANIYOR · MİKROFON KAPALI' : mode === 'speaking' ? 'YANKI KONUŞUYOR · MİKROFON KAPALI' : 'GECE RADYOSU · HAZIR'}</Text>
           </View>
           <Orb state={mode} size={188} onPress={onMic} accessibilityLabel="Dokun ve konuş" />
           <View style={styles.heroText}>
             <Text style={styles.heroGreeting}>{greeting()}</Text>
             <Text style={styles.heroSub}>
-              {mode === 'listening'
-                ? 'Seni dinliyorum. Konuşmayı bitirince isteğini göndereceğim.'
-                : mode === 'thinking' ? 'İsteğini değerlendiriyorum; birazdan yanıtlayacağım.'
-                : mode === 'speaking' ? 'Yanıtını seslendiriyorum.'
-                : 'Dokun ve konuş, ya da yaz. Yankı seninle birlikte düşünsün.'}
+              {mode === 'starting'
+                ? 'Mikrofonu ve kulaklık girişini hazırlıyorum. Dinlemeye hazır olduğumu doğrulayınca haber vereceğim.'
+                : mode === 'listening'
+                  ? 'Seni dinliyorum. Konuşmayı bitirince isteğini göndereceğim.'
+                  : mode === 'thinking' ? 'İsteğini değerlendiriyorum; mikrofon kapalı, yanıtını hazırlıyorum.'
+                  : mode === 'speaking' ? 'Yankı konuşuyor; mikrofon kapalı.'
+                  : 'Dokun ve konuş, ya da yaz. Yankı aklındakini adım adım toparlamana yardım etsin.'}
             </Text>
           </View>
           <Waveform active={mode !== 'idle'} height={26} color={mode === 'speaking' ? theme.colors.accent : theme.colors.primary} />
@@ -195,11 +199,13 @@ export function ChatScreen({
                   </View>
                 </View>
               ) : null}
-              {mode === 'listening' ? (
-                <View style={styles.listeningRow}>
-                  <Ionicons name="mic" size={12} color={theme.colors.primary} />
-                  <Text style={styles.listeningText} numberOfLines={1}>
-                    {partialText || 'Mikrofon açık · Seni dinliyorum…'}
+              {mode === 'starting' || mode === 'listening' ? (
+                <View style={styles.listeningRow} accessibilityLiveRegion="polite">
+                  <Ionicons name={mode === 'starting' ? 'hourglass-outline' : 'mic'} size={12} color={theme.colors.primary} />
+                  <Text style={styles.listeningText} numberOfLines={2}>
+                    {mode === 'starting'
+                      ? `Mikrofon hazırlanıyor · ${inputSource || 'giriş kaynağı doğrulanıyor'}`
+                      : `${partialText || 'Mikrofon açık · seni dinliyorum'}${inputSource ? ` · ${inputSource}` : ''}`}
                   </Text>
                 </View>
               ) : null}
@@ -226,6 +232,7 @@ export function ChatScreen({
         onStop={onStop}
         onQuickActions={onQuickActions}
         mode={mode}
+        inputSource={inputSource}
         queued={queued}
         onClearQueue={onClearQueue}
       />

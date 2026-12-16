@@ -32,7 +32,15 @@ import { createSpeechStartGate } from './speech-start-gate';
 
 export type SpeechState = 'idle' | 'listening' | 'processing';
 
-export type AudioInputRoute = { source: 'phone' | 'wired' | 'usb' | 'bluetooth' | 'headset'; name: string; selected: boolean };
+export type AudioInputRoute = {
+  source: 'phone' | 'wired' | 'usb' | 'bluetooth' | 'headset';
+  name: string;
+  /** Android selected the communication route; this alone may not confirm capture input. */
+  selected: boolean;
+  requested: boolean;
+  /** True only when Android reports the requested communication route as active. */
+  confirmed: boolean;
+};
 
 export type SpeechCallbacks = {
   onStart?: () => void;
@@ -49,6 +57,8 @@ export type SpeechCallbacks = {
 const LISTEN_TIMEOUT = 20_000;
 /** Son kısmi sonuçtan sonra sessizlik: otomatik bitir (ms) */
 const SILENCE_TIMEOUT = 2_600;
+/** Fail closed if Android never reports SpeechRecognizer ready after SR.start. */
+const RECOGNIZER_READY_TIMEOUT = 10_000;
 
 /**
  * Teşhis logu — release APK'da logcat `ReactNativeJS` etiketiyle okunur:
@@ -76,6 +86,8 @@ let currentCallbacks: SpeechCallbacks | null = null;
 const subscriptions: { remove: () => void }[] = [];
 let hardTimer: ReturnType<typeof setTimeout> | null = null;
 let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+let readyTimer: ReturnType<typeof setTimeout> | null = null;
+let recognitionRequestedAt = 0;
 
 function live() {
   return sessionActive ? currentCallbacks : null;
@@ -84,8 +96,10 @@ function live() {
 function clearTimers() {
   if (hardTimer) clearTimeout(hardTimer);
   if (silenceTimer) clearTimeout(silenceTimer);
+  if (readyTimer) clearTimeout(readyTimer);
   hardTimer = null;
   silenceTimer = null;
+  readyTimer = null;
 }
 
 /** Oturumu güvenli kapat: tek sefer çağrılır. */
@@ -118,7 +132,9 @@ function bind() {
 
   subscriptions.push(
     SR.addListener('start', () => {
-      dbg('olay: start (tanıyıcı hazır)');
+      if (readyTimer) clearTimeout(readyTimer);
+      readyTimer = null;
+      dbg('olay: start (tanıyıcı hazır)', `elapsedMs=${recognitionRequestedAt ? Date.now() - recognitionRequestedAt : 'unknown'}`);
       live()?.onStart?.();
       if (hardTimer) clearTimeout(hardTimer);
       hardTimer = setTimeout(() => {
@@ -132,7 +148,7 @@ function bind() {
   );
 
   subscriptions.push(
-    SR.addListener('audioinputroute' as any, (event: { source?: unknown; name?: unknown; selected?: unknown }) => {
+    SR.addListener('audioinputroute' as any, (event: { source?: unknown; name?: unknown; selected?: unknown; requested?: unknown; confirmed?: unknown }) => {
       const cb = live();
       if (!cb) return;
       const eventSource = event?.source;
@@ -143,15 +159,19 @@ function bind() {
         source,
         name: typeof event?.name === 'string' ? event.name : source === 'phone' ? 'Telefon mikrofonu' : 'Kulaklık mikrofonu',
         selected: event?.selected === true,
+        requested: event?.requested === true,
+        confirmed: event?.confirmed === true,
       };
-      dbg('mikrofon girişi:', route.source, route.name, 'selected=', route.selected);
+      dbg('mikrofon rotası:', route.source, route.name, `requested=${route.requested}`, `selected=${route.selected}`, `confirmed=${route.confirmed}`, `elapsedMs=${recognitionRequestedAt ? Date.now() - recognitionRequestedAt : 'unknown'}`);
       cb.onAudioInputRoute?.(route);
     })
   );
 
   subscriptions.push(
     SR.addListener('speechstart', () => {
-      dbg('olay: speechstart (ses algılandı)');
+      if (readyTimer) clearTimeout(readyTimer);
+      readyTimer = null;
+      dbg('olay: speechstart (ses algılandı)', `elapsedMs=${recognitionRequestedAt ? Date.now() - recognitionRequestedAt : 'unknown'}`);
       live()?.onSpeechStart?.();
       armSilenceTimer();
     })
@@ -328,9 +348,10 @@ export function isListening(): boolean {
 }
 
 export async function startListening(callbacks: SpeechCallbacks, locale: string = 'tr-TR') {
-  dbg('startListening →', locale);
+  recognitionRequestedAt = Date.now();
+  dbg('startListening →', locale, `at=${recognitionRequestedAt}`);
   // Önceki oturum takılı kaldıysa temizle; yeni istek eskisini geçersiz kılsın.
-  if (sessionActive) await cancelListening();
+  if (sessionActive) await cancelListening({ releaseAudioRoute: false });
   const generation = startGate.begin();
   bind();
   currentCallbacks = callbacks;
@@ -347,7 +368,7 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
   }
 
   const micOk = await ensureMicPermission();
-  dbg('mikrofon izni:', micOk, '· gate güncel:', startGate.isCurrent(generation));
+  dbg('mikrofon izni:', micOk, '· gate güncel:', startGate.isCurrent(generation), `elapsedMs=${Date.now() - recognitionRequestedAt}`);
   // Permission sheet may outlive the bounded follow-up window or user cancel.
   // Never start a native recognizer after that request has been invalidated.
   if (!startGate.isCurrent(generation)) return;
@@ -388,13 +409,19 @@ export async function startListening(callbacks: SpeechCallbacks, locale: string 
       },
     };
     lastStartOptions = startOptions;
+    readyTimer = setTimeout(() => {
+      if (!sessionActive || currentCallbacks !== callbacks) return;
+      dbg('tanıyıcı hazır olma zaman aşımı', `elapsedMs=${Date.now() - recognitionRequestedAt}`);
+      finishSession('error', 'Android tanıyıcısı 10 saniye içinde hazır olduğunu bildirmedi; mikrofonun açıldığı doğrulanamadı. Tekrar dene.');
+    }, RECOGNIZER_READY_TIMEOUT);
     await SR.start(startOptions as any);
-    dbg('SR.start döndü (native olaylar bekleniyor)');
+    dbg('SR.start döndü (native olaylar bekleniyor)', `elapsedMs=${Date.now() - recognitionRequestedAt}`);
   } catch (e: any) {
     dbg('SR.start HATASI:', e?.message ?? e);
     // A cancelled/stale native start must not notify a later UI turn.
     if (!startGate.isCurrent(generation)) return;
     sessionActive = false;
+    clearTimers();
     if (currentCallbacks === callbacks) currentCallbacks = null;
     const msg = e?.message || 'Mikrofon başlatılamadı';
     callbacks.onError?.(msg);
@@ -410,8 +437,18 @@ export async function stopListening() {
   } catch {}
 }
 
+/** Keep the selected Bluetooth/communication route across recognizer restarts in one voice session. */
+export async function releaseSpeechAudioRoute(): Promise<void> {
+  try {
+    const release = (SR as any).releaseAudioInputRoute;
+    if (typeof release === 'function') await release.call(SR);
+  } catch (error: any) {
+    dbg('ses rotası serbest bırakılamadı:', error?.message ?? error);
+  }
+}
+
 /** Sonucu beklemeden iptal eder (arayüz kapandığında). */
-export async function cancelListening() {
+export async function cancelListening(options: { releaseAudioRoute?: boolean } = {}) {
   dbg('cancelListening (iptal edildi)');
   startGate.invalidate();
   sessionActive = false;
@@ -420,6 +457,7 @@ export async function cancelListening() {
   try {
     SR.abort();
   } catch {}
+  if (options.releaseAudioRoute !== false) await releaseSpeechAudioRoute();
 }
 
 export function cleanupSpeech() {
@@ -427,6 +465,7 @@ export function cleanupSpeech() {
   sessionActive = false;
   currentCallbacks = null;
   clearTimers();
+  void releaseSpeechAudioRoute();
   subscriptions.forEach((s) => {
     try {
       s.remove();

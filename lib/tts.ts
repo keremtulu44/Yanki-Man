@@ -52,9 +52,25 @@ let lastLocalTtsError: string | null = null;
 let cancelLocal: (() => void) | null = null;
 // A delayed stop must not overtake a later speak/stop call.
 let stopQueue: Promise<void> = Promise.resolve();
+let pendingStopCount = 0;
 function stopDeviceSpeech(): Promise<void> {
-  stopQueue = stopQueue.then(async () => { await Promise.all([nativeTtsStop().catch(() => {}), Speech.stop().catch(() => {})]); });
+  pendingStopCount += 1;
+  const operation = stopQueue.then(async () => { await Promise.all([nativeTtsStop().catch(() => {}), Speech.stop().catch(() => {})]); });
+  stopQueue = operation.finally(() => { pendingStopCount = Math.max(0, pendingStopCount - 1); });
   return stopQueue;
+}
+
+async function stopPreviousSpeechBeforeSpeaking() {
+  const stopAlreadyInFlight = pendingStopCount > 0;
+  const speechWasActive = ttsState !== 'idle' || cancelLocal !== null;
+  cancelLocal?.();
+  if (stopAlreadyInFlight) {
+    // A stop is already queued for the shared device engine; wait for it rather
+    // than adding another stop that can delay the new utterance.
+    await stopQueue;
+  } else if (speechWasActive) {
+    await stopDeviceSpeech();
+  }
 }
 
 /* ------------------------------------------------------------------ durum --- */
@@ -92,13 +108,17 @@ function guessGender(id: string, name: string): VoiceGender {
  * Android'in TTS servisi soğuk açılışta bazen ilk sorguda boş liste döndürür.
  * Boş yanıtı "paket silinmiş" diye yorumlamayız: kısa aralıklarla yeniden
  * sorgularız, son sağlam listeyi boş yanıtla ezmeyiz ve aynı anda gelen
- * sorguları tek native çağrıda birleştiririz.
+ * sorguları tek native çağrıda birleştiririz. Başarılı liste 60 sn önbellekte
+ * tutulur; her TTS turunda motorları yeniden taramak yanıtı geciktirebilir.
  */
 let voiceListRequest: Promise<VoiceOption[]> | null = null;
+let lastVoiceCacheAt = 0;
+const VOICE_LIST_CACHE_MS = 60_000;
 const VOICE_LIST_RETRY_DELAYS = [0, 250, 650, 1200];
 
-export async function getVoicesList(): Promise<VoiceOption[]> {
+export async function getVoicesList(options: { forceRefresh?: boolean } = {}): Promise<VoiceOption[]> {
   if (voiceListRequest) return voiceListRequest;
+  if (!options.forceRefresh && lastVoiceCache && Date.now() - lastVoiceCacheAt < VOICE_LIST_CACHE_MS) return lastVoiceCache;
   const request = (async () => {
     for (const delayMs of VOICE_LIST_RETRY_DELAYS) {
       if (delayMs) await sleep(delayMs);
@@ -108,6 +128,7 @@ export async function getVoicesList(): Promise<VoiceOption[]> {
           if (native.length) {
             const options = native.map((voice) => ({ ...voice, gender: guessGender(voice.id, voice.name) }));
             lastVoiceCache = options;
+            lastVoiceCacheAt = Date.now();
             return options;
           }
           continue;
@@ -127,6 +148,7 @@ export async function getVoicesList(): Promise<VoiceOption[]> {
         const turkish = options.filter((v) => /^tr(?:-|$)/i.test(v.language));
         if (turkish.length > 0) {
           lastVoiceCache = turkish;
+          lastVoiceCacheAt = Date.now();
           return turkish;
         }
       } catch {
@@ -137,7 +159,11 @@ export async function getVoicesList(): Promise<VoiceOption[]> {
     // present. An uninstalled engine must not look ready from stale UI data.
     if (nativeTtsAvailable()) {
       const installed = await nativeTtsEngines();
-      if (!installed.some((engine) => engine.priority < 2)) return [];
+      if (!installed.some((engine) => engine.priority < 2)) {
+        lastVoiceCache = null;
+        lastVoiceCacheAt = 0;
+        return [];
+      }
     }
     return lastVoiceCache ?? [];
   })();
@@ -151,7 +177,7 @@ export async function getVoicesList(): Promise<VoiceOption[]> {
 
 /** Eski API adı — geriye dönük uyum için korunur. */
 export async function getTurkishVoices(): Promise<VoiceOption[]> {
-  return getVoicesList();
+  return getVoicesList({ forceRefresh: true });
 }
 
 /**
@@ -287,10 +313,9 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<bool
   if (!text) return false;
 
   const token = ++runToken;
-  // Önceki çağrıyı yerel callback gelmese bile tamamla.
-  cancelLocal?.();
-  if (token !== runToken) return false;
-  await stopDeviceSpeech();
+  // Durdurulmamış bir TTS varsa kapat; motor zaten boşsa native stop çağrıları
+  // ek gecikme yaratmasın. Bekleyen bir stop varsa yenisi onun arkasını bekler.
+  await stopPreviousSpeechBeforeSpeaking();
   if (token !== runToken) return false;
 
   const rate = clamp(opts.rate ?? parseFloat(process.env.EXPO_PUBLIC_TTS_RATE || '0.97'), 0.5, 1.5);
@@ -363,7 +388,8 @@ export async function speakSample(
 export async function stopSpeaking() {
   const token = ++runToken;
   cancelLocal?.();
-  await stopDeviceSpeech();
+  if (pendingStopCount > 0) await stopQueue;
+  else await stopDeviceSpeech();
   if (token === runToken) notify('idle');
 }
 

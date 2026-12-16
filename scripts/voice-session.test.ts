@@ -84,6 +84,7 @@ eq(clampFollowUp(4999.6), 5000, 'yuvarlama');
 ok(FOLLOWUP_MAX_MS <= 15000, 'tek istek takip penceresi en fazla 15 sn');
 eq(FOLLOWUP_DEFAULT_MS, 12000, 'tek istek takip varsayılanı 12 sn');
 eq(CONVERSATION_IDLE_DEFAULT_MS, 60000, 'açık sohbet 60 sn sessizlikte kapanır');
+eq(FOLLOWUP_START_TIMEOUT_MS, 8000, 'Bluetooth/tanıyıcı hazırlığı için kısa ama yeterli başlangıç üst sınırı');
 
 console.log('\n[ilk tur — dinleme gerçekten hazır olunca bildir]');
 {

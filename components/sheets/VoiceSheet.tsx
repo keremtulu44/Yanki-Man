@@ -174,7 +174,7 @@ export function VoiceSheet({
           }}
         />
         <Text style={styles.hint}>
-          Kulaklıkla “biraz konuşalım” diyerek sohbet oturumu aç; “sohbeti kapat” diyerek bitir. Oturum açıkken Yankı yanıtlarından sonra dinler; 60 sn sessizlikte kapanır. Bağlı mikrofonlu Bluetooth, kablolu veya USB kulaklık varsa Android onu giriş olarak seçer; dinleme ekranında seçili mikrofon kaynağını görürsün. Dinleme, yanıt hazırlama ve konuşma durumları bip ve ekrandaki göstergelerle ayrılır.
+          Kulaklıkla “biraz konuşalım” diyerek sohbeti aç. Her yanıttan sonra yeniden dinler; 60 sn sessizlikte kendiliğinden kapanır. “Tamam” veya “sohbeti kapat” mikrofon oturumunu bitirir; Yankı Bluetooth eşleşmesini kapatmaz. “Mikrofon hazırlanıyor” ile “Dinliyorum” ayrıdır; yanıt hazırlanıp okunurken mikrofon kapalıdır. Android giriş kaynağını doğrulayamazsa bunu ekranda açıkça belirtir.
         </Text>
         <Text style={styles.hint}>
           Android’de HayaiTTS öncelikli, Google yedektir. Hız ve perde motorun desteklediği ölçüde uygulanır.
@@ -193,9 +193,9 @@ export function VoiceSheet({
           value={prefs.voiceGreetingEnabled}
           onChange={(value) => onChangePrefs({ voiceGreetingEnabled: value })}
           label="Mikrofon açılmadan önce kısa karşıla"
-          hint="Karşılama tamamlanınca tanıma başlar. TTS kapalıysa doğrudan dinleme açılır."
+          hint="Kısa bir selamdan sonra mikrofon açılır; ekran, tanıyıcı gerçekten hazır olunca 'Dinliyorum' der."
         />
-        <Text style={styles.hint}>Her satıra bir cümle yaz. Son kullanılan cümle art arda tekrarlanmaz.</Text>
+        <Text style={styles.hint}>Kısa, doğal cümleler daha çabuk duyulur. Her satıra bir cümle yaz; son kullanılan cümle art arda tekrarlanmaz.</Text>
         <TextInput
           value={greetingDraft}
           onChangeText={setGreetingDraft}
@@ -203,7 +203,7 @@ export function VoiceSheet({
           editable={prefs.voiceGreetingEnabled}
           multiline
           textAlignVertical="top"
-          placeholder="Buradayım, seni dinliyorum."
+          placeholder="Buradayım, birlikte bakalım."
           placeholderTextColor={theme.colors.textDim}
           style={styles.textArea}
           accessibilityLabel="Sesli karşılama cümleleri"

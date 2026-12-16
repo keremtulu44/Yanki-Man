@@ -27,8 +27,9 @@ const CONVERSATION_ON = new Set([
 ]);
 
 const CONVERSATION_OFF = new Set([
-  'sohbet modunu kapat', 'sohbeti kapat',
+  'sohbet modunu kapat', 'sohbeti kapat', 'sohbeti bitir',
   'oturumu kapat', 'dinlemeyi kapat', 'dinlemeyi bitir',
+  'mikrofonu kapat', 'tamam', 'tamamdır', 'tamamdir', 'bitti',
   'şimdilik yeter', 'simdilik yeter', 'yeterli teşekkürler',
 ]);
 

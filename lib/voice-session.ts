@@ -50,8 +50,8 @@ export const FOLLOWUP_MAX_MS = 15_000;
 export const FOLLOWUP_DEFAULT_MS = 12_000;
 export const CONVERSATION_IDLE_DEFAULT_MS = 60_000;
 export const CONVERSATION_IDLE_MAX_MS = 120_000;
-/** Max wait for Android SpeechRecognizer to become ready before fail-closing. */
-export const FOLLOWUP_START_TIMEOUT_MS = 3_000;
+/** Bounded Android recognizer/SCO route startup allowance; the configured listen window begins only after readiness. */
+export const FOLLOWUP_START_TIMEOUT_MS = 8_000;
 
 export function clampConversationIdle(ms: unknown): number {
   const n = Number(ms);

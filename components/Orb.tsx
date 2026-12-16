@@ -8,7 +8,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../lib/theme';
 
-export type OrbState = 'idle' | 'listening' | 'thinking' | 'speaking';
+export type OrbState = 'idle' | 'starting' | 'listening' | 'thinking' | 'speaking';
 
 export function Orb({
   state = 'idle',
@@ -29,7 +29,7 @@ export function Orb({
 
   const active = state !== 'idle';
   const tone = state === 'speaking' ? theme.gradients.amber : theme.gradients.teal;
-  const icon = state === 'speaking' ? 'volume-high' : state === 'thinking' ? 'sparkles' : state === 'listening' ? 'mic' : 'mic-outline';
+  const icon = state === 'speaking' ? 'volume-high' : state === 'thinking' ? 'sparkles' : state === 'starting' ? 'hourglass-outline' : state === 'listening' ? 'mic' : 'mic-outline';
 
   useEffect(() => {
     const loop = Animated.loop(

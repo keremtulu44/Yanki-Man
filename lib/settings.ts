@@ -82,7 +82,7 @@ export const DEFAULT_PREFS: Prefs = {
   // Background microphone activation must be an explicit user opt-in.
   handsFreeReminderReplies: false,
   voiceGreetingEnabled: true,
-  voiceGreetingPool: ['Buradayım, seni dinliyorum.', 'Yankı burada, buyur.', 'Dinliyorum, nasıl yardımcı olayım?'],
+  voiceGreetingPool: ['Buradayım, birlikte bakalım.', 'Seni dinliyorum. Nereden başlayalım?', 'Yankı burada; aklındakini anlatabilirsin.', 'Buradayım. Acelemiz yok.'],
   voiceVocatives: [],
   voiceGreetingCount: 0,
   voiceGreetingLast: '',
@@ -121,12 +121,19 @@ function normalizePrefs(parsed: Partial<Prefs>): Prefs {
   // 5 seconds was the previous built-in default (not a selectable value).
   // Upgrade only that implicit default; preserve explicit user choices.
   const voiceFollowUpMs = storedFollowUp === 5000 ? FOLLOWUP_DEFAULT_MS : storedFollowUp;
+  const previousDefaultGreetings = ['Buradayım, seni dinliyorum.', 'Yankı burada, buyur.', 'Dinliyorum, nasıl yardımcı olayım?'];
+  const savedGreetings = Array.isArray(parsed.voiceGreetingPool)
+    ? parsed.voiceGreetingPool.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 160)).filter(Boolean).slice(0, 12)
+    : null;
+  const isPreviousDefault = savedGreetings?.length === previousDefaultGreetings.length &&
+    savedGreetings.every((item, index) => item === previousDefaultGreetings[index]);
+  const voiceGreetingPool = !savedGreetings || isPreviousDefault
+    ? [...DEFAULT_PREFS.voiceGreetingPool]
+    : savedGreetings;
   return {
     ...merged,
     weatherLocation: typeof parsed.weatherLocation === 'string' ? parsed.weatherLocation.trim().slice(0, 80) : '',
-    voiceGreetingPool: Array.isArray(parsed.voiceGreetingPool)
-      ? parsed.voiceGreetingPool.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 160)).filter(Boolean).slice(0, 12)
-      : [...DEFAULT_PREFS.voiceGreetingPool],
+    voiceGreetingPool,
     voiceVocatives: Array.isArray(parsed.voiceVocatives)
       ? parsed.voiceVocatives.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 32)).filter(Boolean).slice(0, 8)
       : [...DEFAULT_PREFS.voiceVocatives],

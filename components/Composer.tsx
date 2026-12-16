@@ -13,6 +13,7 @@ export function Composer({
   onStop,
   onQuickActions,
   mode,
+  inputSource,
   disabled,
   queued,
   onClearQueue,
@@ -24,11 +25,13 @@ export function Composer({
   onStop?: () => void;
   onQuickActions: () => void;
   mode: AppMode;
+  inputSource?: string;
   disabled?: boolean;
   /** İş sürerken sıraya alınmış mesajlar — GÖRÜNÜR olmalı */
   queued?: string[];
   onClearQueue?: () => void;
 }) {
+  const starting = mode === 'starting';
   const listening = mode === 'listening';
   const thinking = mode === 'thinking';
   const speaking = mode === 'speaking';
@@ -61,12 +64,12 @@ export function Composer({
           <TextInput
             value={value}
             onChangeText={onChangeText}
-            placeholder={listening ? 'Dinliyorum…' : 'Bir şey sor…'}
+            placeholder={starting ? 'Mikrofon hazırlanıyor…' : listening ? 'Dinliyorum…' : 'Bir şey sor…'}
             placeholderTextColor={theme.colors.textDim}
             style={styles.input}
             multiline
             maxLength={2000}
-            editable={!listening}
+            editable={!listening && !starting}
             blurOnSubmit={false}
             onSubmitEditing={() => canSend && onSend()}
             returnKeyType="send"
@@ -78,17 +81,18 @@ export function Composer({
           onPress={speaking && onStop ? onStop : onMic}
           style={({ pressed }) => [
             styles.mic,
+            starting && styles.micStarting,
             listening && styles.micActive,
             speaking && styles.micSpeaking,
             pressed && { opacity: 0.75 },
           ]}
           accessibilityRole="button"
-          accessibilityLabel={speaking ? 'Yanıtı kes ve dinlemeye başla' : listening ? 'Dinlemeyi bitir ve gönder' : 'Sesle sor'}
+          accessibilityLabel={speaking ? 'Konuşmayı kes ve dinlemeye başla' : starting ? 'Mikrofon başlatılıyor; dokunarak iptal et' : listening ? 'Dinlemeyi bitir ve gönder' : 'Sesle sor'}
         >
           <Ionicons
-            name={speaking ? 'stop' : listening ? 'mic' : 'mic-outline'}
+            name={speaking ? 'stop' : starting ? 'hourglass-outline' : listening ? 'mic' : 'mic-outline'}
             size={19}
-            color={listening ? theme.colors.textOnPrimary : speaking ? '#2A1904' : theme.colors.textWarm}
+            color={listening ? theme.colors.textOnPrimary : speaking ? '#2A1904' : starting ? theme.colors.warning : theme.colors.textWarm}
           />
         </Pressable>
 
@@ -111,7 +115,15 @@ export function Composer({
           )}
         </Pressable>
       </View>
-      {listening ? <Text style={styles.hint}>Dinliyorum — bitirmek için mikrofon simgesine dokun</Text> : null}
+      {starting || listening || thinking || speaking ? (
+        <Text style={styles.hint} accessibilityLiveRegion="polite">
+          {starting
+            ? `Mikrofon hazırlanıyor; henüz hazır olduğunu doğrulamadım${inputSource ? ` · ${inputSource}` : ''}. İptal etmek için mikrofona dokun.`
+            : listening
+              ? `Mikrofon açık · ${inputSource || 'giriş kaynağı doğrulanmadı'} · bitirmek için mikrofona dokun.`
+              : thinking ? 'Mikrofon kapalı · yanıtını hazırlıyorum.' : 'Mikrofon kapalı · Yankı konuşuyor.'}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -174,6 +186,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
+  micStarting: { backgroundColor: 'rgba(240,180,120,0.10)', borderColor: theme.colors.warning },
   micActive: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
   micSpeaking: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
   sendWrap: { width: 42, height: 42, borderRadius: 14, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },

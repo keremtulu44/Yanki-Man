@@ -4,7 +4,7 @@ import { classifyVoiceControl, classifyVoiceConfirmation, conciseSpokenAnswer, n
 for (const phrase of ['sohbet modunu aç', 'Sohbeti aç!', 'biraz konuşalım', 'biraz sohbet edelim']) {
   assert.equal(classifyVoiceControl(phrase), 'conversation-on', phrase);
 }
-for (const phrase of ['sohbet modunu kapat', 'dinlemeyi bitir', 'şimdilik yeter']) {
+for (const phrase of ['sohbet modunu kapat', 'dinlemeyi bitir', 'şimdilik yeter', 'Tamam', 'tamamdır!', 'mikrofonu kapat']) {
   assert.equal(classifyVoiceControl(phrase), 'conversation-off', phrase);
 }
 for (const phrase of ['tekrarla', 'son cevabı tekrar et', 'ne dedin']) {
@@ -13,7 +13,7 @@ for (const phrase of ['tekrarla', 'son cevabı tekrar et', 'ne dedin']) {
 for (const phrase of ['daha kısa', 'kısa anlat', 'özetle']) {
   assert.equal(classifyVoiceControl(phrase), 'shorten', phrase);
 }
-for (const phrase of ['sohbet modunu neden seviyorum?', 'hatırlatıcı kur', 'evet ama bekle']) {
+for (const phrase of ['sohbet modunu neden seviyorum?', 'hatırlatıcı kur', 'evet ama bekle', 'tamam, hava durumuna bakalım']) {
   assert.equal(classifyVoiceControl(phrase), null, phrase);
 }
 

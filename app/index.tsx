@@ -61,7 +61,7 @@ import {
 import { askYankiSmart } from '../lib/assistant';
 import { detailInstruction, formatRouteLabel } from '../lib/router';
 import { localFactIntent } from '../lib/local-facts';
-import { startListening, cancelListening, isSpeechAvailable, hasMicPermission } from '../lib/speech';
+import { startListening, cancelListening, cleanupSpeech, releaseSpeechAudioRoute, isSpeechAvailable, hasMicPermission } from '../lib/speech';
 import { runAssistantTurnLive, looksLikeAction } from '../lib/agent';
 import { listJobs, isActiveState, reconcileInterruptedJobs } from '../lib/jobs';
 import { stateLabel } from '../lib/agent-core';
@@ -91,7 +91,7 @@ import {
   spokenJobResult,
   PendingApproval,
 } from '../lib/approval';
-import { speak, stopSpeaking, addTTSListener, warmUpTTS } from '../lib/tts';
+import { speak, stopSpeaking, addTTSListener, getTTSState, warmUpTTS } from '../lib/tts';
 import {
   clearHistory,
   ensureDefaultRoutines,
@@ -336,10 +336,21 @@ export default function Home() {
   const lastRouteLabelRef = useRef<string | undefined>(undefined);
   const speechTokenRef = useRef(0);
   const voiceGreetingTriggerRef = useRef(0);
+  const voiceTriggerAtRef = useRef(0);
+  const audioRouteGenerationRef = useRef(0);
+  const deferAudioRouteReleaseRef = useRef(false);
 
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  useEffect(() => () => {
+    const active = voiceSessionRef.current;
+    voiceSessionRef.current = null;
+    if (active && active.getState().phase !== 'ended') active.cancel();
+    void cancelListening();
+    cleanupSpeech();
+  }, []);
 
   /* ------------------------------------------------------------ yükleme --- */
   const loadHistory = useCallback(async () => {
@@ -803,7 +814,7 @@ export default function Home() {
                 await speakForTurn(reply, false);
                 return;
               }
-              const reply = 'Sohbet modu açık. Dinliyorum.';
+              const reply = 'Tamam, sohbet modundayız. Her yanıtımdan sonra yeniden dinlerim; bitirmek için “tamam” diyebilirsin.';
               pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Sesli oturum' });
               await speakForTurn(reply);
               return;
@@ -811,15 +822,33 @@ export default function Home() {
 
             if (control === 'conversation-off') {
               const hadUnconfirmedReminder = Boolean(pendingReminderConfirmRef.current || pendingReminderSetupRef.current);
+              const routeGeneration = audioRouteGenerationRef.current;
+              deferAudioRouteReleaseRef.current = true;
               pendingReminderConfirmRef.current = null;
               pendingReminderSetupRef.current = null;
               if (voiceSession && voiceSession.getState().phase !== 'ended') voiceSession.cancel();
-              setVoiceOpen(false);
+              // Keep the phase overlay visible through the close confirmation.
+              setVoiceOpen(true);
               const reply = hadUnconfirmedReminder
-                ? 'Sohbeti kapattım. Onaylanmamış hatırlatıcı kurulmadı; mikrofon artık dinlemiyor.'
-                : 'Sohbeti kapattım. Mikrofon artık dinlemiyor.';
+                ? 'Tamam, sohbeti kapattım. Hatırlatıcı kurulmadı; mikrofon artık dinlemiyor. Bluetooth eşleşmeni değiştirmedim.'
+                : 'Tamam, mikrofon oturumunu kapattım. Artık dinlemiyorum; Bluetooth eşleşmeni değiştirmedim.';
               pushMessage({ id: uid('a-'), role: 'assistant', content: reply, timestamp: Date.now(), routeLabel: 'Sesli oturum' });
-              await speakForTurn(reply, false);
+              try {
+                const confirmed = await speakForTurn(reply, false);
+                if (!confirmed && audioRouteGenerationRef.current === routeGeneration) {
+                  await sendBeep('closed').catch(() => {});
+                }
+              } finally {
+                deferAudioRouteReleaseRef.current = false;
+                // Keep the headset communication route long enough to deliver
+                // the close confirmation; a new voice turn takes ownership.
+                if (audioRouteGenerationRef.current === routeGeneration) {
+                  setVoiceOpen(false);
+                  setMode('idle');
+                  modeRef.current = 'idle';
+                  await releaseSpeechAudioRoute();
+                }
+              }
               return;
             }
 
@@ -1923,10 +1952,16 @@ export default function Home() {
    */
   const listenOnce = useCallback(
     async (kind: 'first' | 'followup') => {
+      const listenRequestedAt = Date.now();
+      const triggerAt = voiceTriggerAtRef.current;
+      let inputRouteReported = false;
+      audioRouteGenerationRef.current += 1;
+      console.log('[SES] recognizer request', `kind=${kind}`, `triggerElapsedMs=${triggerAt ? listenRequestedAt - triggerAt : 'unknown'}`, `at=${listenRequestedAt}`);
+      deferAudioRouteReleaseRef.current = false;
       setPartialRef('');
-      setMicInputRoute('Kulaklık mikrofonu seçiliyor…');
-      setMode('listening');
-      modeRef.current = 'listening';
+      setMicInputRoute('Giriş kaynağı bildirimi bekleniyor…');
+      setMode('starting');
+      modeRef.current = 'starting';
       setVoiceOpen(true);
 
       const failRecognition = (message: string) => {
@@ -1959,13 +1994,16 @@ export default function Home() {
               }
               if (active.getState().phase === 'followup') active.followUpListeningReady();
               else active.listeningReady(kind);
+              console.log('[SES] recognizer ready', `kind=${kind}`, `recognizerElapsedMs=${Date.now() - listenRequestedAt}`, `triggerElapsedMs=${triggerAt ? Date.now() - triggerAt : 'unknown'}`);
+              if (!inputRouteReported) setMicInputRoute('Giriş kaynağı bildirimi yok · doğrulanamadı');
               setMode('listening');
               modeRef.current = 'listening';
               setVoiceOpen(true);
             },
             onAudioInputRoute: (route) => {
-              if (route.source === 'phone' || !route.selected) {
-                setMicInputRoute('Telefon mikrofonu · harici giriş seçilemedi');
+              inputRouteReported = true;
+              if (route.source === 'phone') {
+                setMicInputRoute('Telefon mikrofonu · sistem varsayılanı');
                 return;
               }
               const kind = route.source === 'bluetooth'
@@ -1975,13 +2013,24 @@ export default function Home() {
                   : route.source === 'usb'
                     ? 'USB kulaklık mikrofonu'
                     : 'Harici kulaklık mikrofonu';
-              setMicInputRoute(route.name && !/kulaklık mikrofonu|headset microphone/i.test(route.name)
-                ? `${kind} · ${route.name}`
-                : kind);
+              const device = route.name && !/kulaklık mikrofonu|headset microphone/i.test(route.name)
+                ? ` · ${route.name}`
+                : '';
+              const certainty = route.confirmed
+                ? ' · iletişim rotası doğrulandı; tanıma girişi doğrulanamaz'
+                : route.requested
+                  ? ' · iletişim rotası bağlanıyor'
+                  : ' · giriş rotası doğrulanamadı';
+              setMicInputRoute(`${kind}${device}${certainty}`);
             },
             onSpeechStart: () => {
               const active = voiceSessionRef.current;
               if (active?.getState().phase === 'followup') active.followUpSpeechStarted();
+              // Speech detection is stronger evidence than a pending start event.
+              if (modeRef.current === 'starting') {
+                setMode('listening');
+                modeRef.current = 'listening';
+              }
             },
             onPartial: (t) => setPartialRef(t),
             onResult: (t, confidence) => {
@@ -2012,7 +2061,7 @@ export default function Home() {
               failRecognition(speechError(err));
             },
             onEnd: () => {
-              if (modeRef.current !== 'listening') return;
+              if (modeRef.current !== 'listening' && modeRef.current !== 'starting') return;
               const partial = partialRef.current.trim();
               if (partial) {
                 setMode('idle');
@@ -2031,11 +2080,11 @@ export default function Home() {
               // kapanır. Takip penceresi içinde yeniden başlat; session timerı
               // sıfırlanmaz, dolunca mikrofon kesin kapanır.
               if (active?.getState().phase === 'followup') {
-                setTimeout(() => {
-                  if (voiceSessionRef.current === active && active.getState().phase === 'followup') {
-                    void listenOnceRef.current?.('followup');
-                  }
-                }, 180);
+                // The recognizer has ended; show a truthful restart state and
+                // reopen immediately. The session's original deadline is unchanged.
+                setMode('starting');
+                modeRef.current = 'starting';
+                void listenOnceRef.current?.('followup');
                 return;
               }
 
@@ -2071,12 +2120,26 @@ export default function Home() {
    * penceresi ile elle basma AYNI tanıyıcı kurulumunu kullanır (kopya yok).
    */
   const micPress = useCallback(async () => {
+    voiceTriggerAtRef.current = Date.now();
+    console.log('[SES] voice trigger', `mode=${modeRef.current}`, `at=${voiceTriggerAtRef.current}`);
     observerInterruptionRef.current += 1;
+    let speechStopped = false;
+    if (modeRef.current === 'starting') {
+      voiceGreetingTriggerRef.current += 1;
+      await cancelListening();
+      const session = voiceSessionRef.current;
+      if (session && session.getState().phase !== 'ended') session.cancel();
+      setMode('idle');
+      modeRef.current = 'idle';
+      setVoiceOpen(false);
+      void sendBeep('closed').catch(() => {});
+      return;
+    }
     if (modeRef.current === 'listening') {
       voiceGreetingTriggerRef.current += 1;
       // The user is explicitly submitting the partial transcript. Abort the
       // native recognizer so a later final event cannot submit it a second time.
-      await cancelListening();
+      await cancelListening({ releaseAudioRoute: false });
       const t = partialRef.current.trim();
       setMode('idle');
       modeRef.current = 'idle';
@@ -2096,6 +2159,7 @@ export default function Home() {
       const session = voiceSessionRef.current;
       const resumeVoiceTurn = session?.interruptSpeaking() === true;
       await stopSpeaking();
+      speechStopped = true;
       if (resumeVoiceTurn) {
         // A headset press cuts the answer and opens the mic in the same session.
         await listenOnce('first');
@@ -2115,7 +2179,9 @@ export default function Home() {
     if (modeRef.current === 'thinking') return;
     const triggerGeneration = ++voiceGreetingTriggerRef.current;
     const isCurrentTrigger = () => voiceGreetingTriggerRef.current === triggerGeneration;
+    const availabilityStartedAt = Date.now();
     const ok = await isSpeechAvailable();
+    console.log('[SES] speech service check', `available=${ok}`, `elapsedMs=${Date.now() - availabilityStartedAt}`, `triggerElapsedMs=${Date.now() - voiceTriggerAtRef.current}`);
     if (!isCurrentTrigger()) return;
     if (!ok) {
       toast('Konuşma tanıma servisi bulunamadı. Speech Recognition & Synthesis uygulamasını etkinleştir veya güncelle; klavyeden de yazabilirsin.', 'error');
@@ -2123,10 +2189,12 @@ export default function Home() {
     }
     hapticPress();
     // TTS konuşurken mikrofonu açmak bazı cihazlarda tanıyıcıyı çökertiyor.
-    // Önce sesi kes, kısa bir nefes bırak, sonra dinle.
-    try {
-      await stopSpeaking();
-    } catch {}
+    // Yalnız gerçekten konuşuyorsa kes; ikinci kez stop edip gereksiz bekleme yaratma.
+    if (!speechStopped && getTTSState() === 'speaking') {
+      try {
+        await stopSpeaking();
+      } catch {}
+    }
     if (!isCurrentTrigger()) return;
 
     // A new headset/button turn speaks the local greeting completely before
@@ -2152,13 +2220,21 @@ export default function Home() {
       greeting: greetingText,
       isCurrent: isCurrentTrigger,
       speak: async (text) => {
+        const greetingStartedAt = Date.now();
         setMode('speaking');
         modeRef.current = 'speaking';
-        return speakReply(text);
+        setVoiceOpen(true);
+        console.log('[SES] greeting started', `triggerElapsedMs=${greetingStartedAt - voiceTriggerAtRef.current}`);
+        const played = await speakReply(text);
+        console.log('[SES] greeting finished', `played=${played}`, `elapsedMs=${Date.now() - greetingStartedAt}`, `triggerElapsedMs=${Date.now() - voiceTriggerAtRef.current}`);
+        return played;
       },
       listen: () => listenOnce('first'),
     });
-    if (!started) return;
+    if (!started) {
+      if (isCurrentTrigger()) setVoiceOpen(false);
+      return;
+    }
   }, [send, toast, listenOnce, prefs?.tts, prefs?.voiceGreetingEnabled, prefs?.voiceGreetingPool, prefs?.voiceVocatives, prefs?.voiceGreetingCount, prefs?.voiceGreetingLast, prefs?.voiceGreetingLastVocative, speakReply]);
 
   /**
@@ -2207,6 +2283,8 @@ export default function Home() {
           hapticTap();
           sendBeep().catch(() => {});
           setMode('listening');
+          modeRef.current = 'listening';
+          setVoiceOpen(true);
         },
         /*
          * TAKİP PENCERESİ — mikrofonu açar ama `startListening()` ÇAĞIRMAZ.
@@ -2218,10 +2296,14 @@ export default function Home() {
          * `onFollowUpClose` mikrofonu kapatır.
          */
         onFollowUpOpen: () => {
+          voiceTriggerAtRef.current = Date.now();
+          console.log('[SES] follow-up window opened', `at=${voiceTriggerAtRef.current}`);
           void listenOnceRef.current?.('followup');
         },
         onFollowUpClose: () => {
-          cancelListening().catch(() => {});
+          // Keep the communication route through the session; onEnded releases
+          // it after the last microphone turn instead of toggling SCO per reply.
+          cancelListening({ releaseAudioRoute: false }).catch(() => {});
         },
         onFollowUpExpired: () => {
           if (pendingReminderConfirmRef.current || pendingReminderSetupRef.current) {
@@ -2240,8 +2322,11 @@ export default function Home() {
           }, 0);
         },
         onEnded: () => {
-          // A stale or replaced session must not close another request's overlay.
-          if (voiceSessionRef.current !== session || busyRef.current) return;
+          // A stale or replaced session must not close another request's overlay
+          // or release its route lease.
+          if (voiceSessionRef.current !== session) return;
+          if (!deferAudioRouteReleaseRef.current) void releaseSpeechAudioRoute();
+          if (busyRef.current) return;
           setVoiceOpen(false);
           setMode('idle');
           modeRef.current = 'idle';
@@ -2805,6 +2890,7 @@ export default function Home() {
             messages={messages}
             mode={mode}
             partialText={partialText}
+            inputSource={micInputRoute}
             routeLabel={routeLabel}
             loading={!historyLoaded}
             input={input}
@@ -3003,7 +3089,7 @@ export default function Home() {
       ) : null}
 
       <VoiceOverlay
-        visible={voiceOpen && ['listening', 'thinking', 'speaking'].includes(mode)}
+        visible={voiceOpen && ['starting', 'listening', 'thinking', 'speaking'].includes(mode)}
         state={mode}
         transcript={partialText}
         inputSource={micInputRoute}
@@ -3012,7 +3098,7 @@ export default function Home() {
         onEditTranscript={(t) => setPartialRef(t)}
         onSend={async (t) => {
           // Edited transcript is authoritative; abort, don't request another final.
-          await cancelListening();
+          await cancelListening({ releaseAudioRoute: false });
           setVoiceOpen(false);
           setMode('idle');
           modeRef.current = 'idle';

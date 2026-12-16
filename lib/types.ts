@@ -1,4 +1,4 @@
-export type AppMode = 'idle' | 'listening' | 'thinking' | 'speaking';
+export type AppMode = 'idle' | 'starting' | 'listening' | 'thinking' | 'speaking';
 export interface Message {
   id:string;
   role:'user'|'assistant';

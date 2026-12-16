@@ -10,6 +10,7 @@
  * v5 = rutin son çalışma durumu/hata alanları
  * v6 = hatırlatıcı zaman dilimi/teslim tercihi ve rutin teslim tercihi
  * v7 = gözlemci kaynak/zaman ve gerçek sesli teslim baseline'ı
+ * v8 = görevlerin sürümlü açık/tamamlandı durumu
  *
  * `CREATE TABLE IF NOT EXISTS` YALNIZCA aynı sürümü tekrar uygularken
  * kullanılır (idempotent). Sürüm yükseltmesi ayrı adımdır — böylece yeni bir
@@ -20,7 +21,7 @@
  */
 
 /** Şema sürümü — yeni migrasyon eklerken artır. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /**
  * v1 — mevcut tablolar. Mevcut kurulumlarda `IF NOT EXISTS` sayesinde zararsız.
@@ -252,6 +253,13 @@ ALTER TABLE observation_logs ADD COLUMN numericValue REAL;
 ALTER TABLE observation_logs ADD COLUMN measurementUnit TEXT;
 `;
 
+/** v8 — görevler için durum kaydı; mevcut görevler güvenli biçimde açık başlar. */
+const V8 = `
+ALTER TABLE records ADD COLUMN taskStatus TEXT;
+UPDATE records SET taskStatus = 'open' WHERE type = 'task' AND taskStatus IS NULL;
+CREATE INDEX IF NOT EXISTS idx_records_task_status ON records(type, taskStatus, updatedAt);
+`;
+
 export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: V1 },
   { version: 2, sql: V2 },
@@ -260,6 +268,7 @@ export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 5, sql: V5 },
   { version: 6, sql: V6 },
   { version: 7, sql: V7 },
+  { version: 8, sql: V8 },
 ];
 
 /**

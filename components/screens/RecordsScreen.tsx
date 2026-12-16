@@ -16,6 +16,8 @@ import { useToast } from '../ui/Toast';
 import {
   YankiRecord,
   RecordType,
+  TaskStatus,
+  taskStatusLabel,
   listRecords,
   searchRecords,
   getRecord,
@@ -84,6 +86,8 @@ export function RecordsScreen({
   const [records, setRecords] = useState<YankiRecord[] | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<RecordType | 'all'>('all');
+  const [taskStatusFilter, setTaskStatusFilter] = useState<TaskStatus | 'all'>('open');
+  const [newType, setNewType] = useState<RecordType>('note');
   const [selected, setSelected] = useState<YankiRecord | null>(null);
   const [versions, setVersions] = useState<RecordVersion[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -114,9 +118,13 @@ export function RecordsScreen({
     }
     setBusy(true);
     try {
+      const options = {
+        ...(filter === 'all' ? {} : { type: filter }),
+        ...(filter === 'task' && taskStatusFilter !== 'all' ? { taskStatus: taskStatusFilter } : {}),
+      };
       const list = query.trim()
-        ? await searchRecords(d, query, 50)
-        : await listRecords(d, { ...(filter === 'all' ? {} : { type: filter }), limit: 50 });
+        ? await searchRecords(d, query, 50, options)
+        : await listRecords(d, { ...options, limit: 50 });
       setRecords(list);
       const j = await listJobs(d, { limit: 12 });
       setJobs(j);
@@ -128,7 +136,7 @@ export function RecordsScreen({
     } finally {
       setBusy(false);
     }
-  }, [query, filter, toast]);
+  }, [query, filter, taskStatusFilter, toast]);
 
   useEffect(() => {
     load();
@@ -337,7 +345,7 @@ export function RecordsScreen({
       const ctx = uiContext(d);
       const first = await runAction(ctx, {
         actionId: 'record.create',
-        params: { type: 'note', title: t, body: '' },
+        params: { type: newType, title: t, body: '' },
         source: 'manual',
         requestedApproval: 'required',
       });
@@ -345,7 +353,7 @@ export function RecordsScreen({
         // Kullanıcı zaten "oluştur"a bastı: bu onayı iş kimliğiyle ver.
         const applied = await runAction(ctx, {
           actionId: 'record.create',
-          params: { type: 'note', title: t, body: '' },
+          params: { type: newType, title: t, body: '' },
           source: 'manual',
           approvedJobId: first.job.id,
         });
@@ -373,7 +381,40 @@ export function RecordsScreen({
     } finally {
       setBusy(false);
     }
-  }, [busy, newTitle, toast, load]);
+  }, [busy, newTitle, newType, toast, load]);
+
+  const toggleTaskStatus = useCallback(async (record: YankiRecord) => {
+    if (busy) return;
+    const d = await getDriver();
+    if (!d) {
+      toast(dbState.reason || 'Veritabanı kullanılamıyor; görev değiştirilmedi', 'error');
+      return;
+    }
+    const status: TaskStatus = record.taskStatus === 'done' ? 'open' : 'done';
+    const params = { recordId: record.id, expectedVersion: record.version, status };
+    setBusy(true);
+    try {
+      const ctx = uiContext(d);
+      const first = await runAction(ctx, { actionId: 'task.setStatus', params, source: 'manual', requestedApproval: 'required' });
+      let applied = first;
+      if (!first.ok && first.job?.state === 'awaiting_approval') {
+        applied = await runAction(ctx, { actionId: 'task.setStatus', params, source: 'manual', approvedJobId: first.job.id });
+      }
+      if (!applied.ok || !applied.verify?.ok) {
+        toast(applied.reason || `Görev durumu doğrulanamadı: ${applied.verify?.detail ?? ''}`, 'error');
+        await load();
+        return;
+      }
+      const fresh = await getRecord(d, record.id);
+      if (selected?.id === record.id && fresh) setSelected(fresh);
+      toast(`“${record.title}” ${taskStatusLabel(status)} olarak işaretlendi`, 'success');
+      await load();
+    } catch (error: any) {
+      toast(error?.message || 'Görev durumu değiştirilemedi', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, load, selected?.id, toast]);
 
   return (
     <View style={styles.root}>
@@ -418,6 +459,17 @@ export function RecordsScreen({
               </Pressable>
             ))}
           </View>
+          {filter === 'task' ? (
+            <View style={styles.filters}>
+              {(['open', 'done', 'all'] as const).map((status) => (
+                <Pressable key={status} onPress={() => setTaskStatusFilter(status)} style={[styles.chip, taskStatusFilter === status && styles.chipActive]}>
+                  <Text style={[styles.chipText, taskStatusFilter === status && styles.chipTextActive]}>
+                    {status === 'open' ? 'Açık' : status === 'done' ? 'Tamamlandı' : 'Tümü'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
         </Card>
 
         {/* yeni */}
@@ -426,13 +478,22 @@ export function RecordsScreen({
             <TextInput
               value={newTitle}
               onChangeText={setNewTitle}
-              placeholder="Yeni kayıt başlığı"
+              placeholder={newType === 'task' ? 'Yeni görev başlığı' : newType === 'project' ? 'Yeni proje başlığı' : 'Yeni not başlığı'}
               placeholderTextColor={theme.colors.textDim}
               style={styles.newInput}
               autoFocus
               onSubmitEditing={addRecord}
               returnKeyType="done"
             />
+            <View style={styles.filters}>
+              {(['note', 'task', 'project'] as const).map((type) => (
+                <Pressable key={type} onPress={() => setNewType(type)} style={[styles.chip, newType === type && styles.chipActive]}>
+                  <Text style={[styles.chipText, newType === type && styles.chipTextActive]}>
+                    {type === 'note' ? 'Not' : type === 'task' ? 'Görev' : 'Proje'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             <View style={styles.newActions}>
               <Pressable onPress={() => setShowNew(false)} style={styles.ghostBtn}>
                 <Text style={styles.ghostText}>Vazgeç</Text>
@@ -447,7 +508,7 @@ export function RecordsScreen({
             </View>
           </Card>
         ) : (
-          <Pressable onPress={() => setShowNew(true)} style={styles.addRow}>
+          <Pressable onPress={() => { setNewType(filter === 'all' || filter === 'backlog' ? 'note' : filter); setShowNew(true); }} style={styles.addRow}>
             <Ionicons name="add-circle-outline" size={17} color={theme.colors.primary} />
             <Text style={styles.addText}>Yeni kayıt</Text>
           </Pressable>
@@ -535,24 +596,39 @@ export function RecordsScreen({
           </Card>
         ) : (
           records.map((r) => (
-            <Pressable key={r.id} onPress={() => openRecord(r)} style={styles.recordRow}>
-              <View style={styles.recordIcon}>
-                <Ionicons
-                  name={r.type === 'task' ? 'checkbox-outline' : r.type === 'project' ? 'folder-outline' : 'document-text-outline'}
-                  size={15}
-                  color={theme.colors.primary}
-                />
-              </View>
-              <View style={styles.recordInfo}>
-                <Text style={styles.recordTitle} numberOfLines={1}>
-                  {r.title || '(başlıksız)'}
-                </Text>
-                <Text style={styles.recordMeta} numberOfLines={1}>
-                  {r.type} · v{r.version} · {new Date(r.updatedAt).toLocaleDateString('tr-TR')}
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={15} color={theme.colors.textDim} />
-            </Pressable>
+            <View key={r.id} style={styles.recordRow}>
+              <Pressable onPress={() => openRecord(r)} style={styles.recordMain}>
+                <View style={styles.recordIcon}>
+                  <Ionicons
+                    name={r.type === 'task' ? r.taskStatus === 'done' ? 'checkmark-circle-outline' : 'ellipse-outline' : r.type === 'project' ? 'folder-outline' : 'document-text-outline'}
+                    size={15}
+                    color={r.type === 'task' && r.taskStatus === 'done' ? theme.colors.textDim : theme.colors.primary}
+                  />
+                </View>
+                <View style={styles.recordInfo}>
+                  <Text style={[styles.recordTitle, r.type === 'task' && r.taskStatus === 'done' && styles.taskDoneTitle]} numberOfLines={1}>
+                    {r.title || '(başlıksız)'}
+                  </Text>
+                  <Text style={styles.recordMeta} numberOfLines={1}>
+                    {r.type === 'task' ? `Görev · ${taskStatusLabel(r.taskStatus)} · v${r.version}` : `${r.type} · v${r.version}`} · {new Date(r.updatedAt).toLocaleDateString('tr-TR')}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={15} color={theme.colors.textDim} />
+              </Pressable>
+              {r.type === 'task' ? (
+                <Pressable
+                  onPress={() => void toggleTaskStatus(r)}
+                  disabled={busy}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: r.taskStatus === 'done', disabled: busy }}
+                  accessibilityLabel={`${r.title} görevini ${r.taskStatus === 'done' ? 'yeniden aç' : 'tamamla'}`}
+                  hitSlop={8}
+                  style={styles.taskToggle}
+                >
+                  <Ionicons name={r.taskStatus === 'done' ? 'checkmark-circle' : 'ellipse-outline'} size={21} color={r.taskStatus === 'done' ? theme.colors.primary : theme.colors.textDim} />
+                </Pressable>
+              ) : null}
+            </View>
           ))
         )}
 
@@ -753,6 +829,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border,
   },
+  recordMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  taskToggle: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   recordIcon: {
     width: 27,
     height: 27,
@@ -763,6 +841,7 @@ const styles = StyleSheet.create({
   },
   recordInfo: { flex: 1, gap: 1 },
   recordTitle: { ...theme.type.bodySm, color: theme.colors.text },
+  taskDoneTitle: { textDecorationLine: 'line-through', color: theme.colors.textDim },
   recordMeta: { ...theme.type.caption, color: theme.colors.textDim },
   jobRow: {
     flexDirection: 'row',

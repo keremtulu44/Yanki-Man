@@ -113,6 +113,8 @@ async function main() {
     ok(looksLikeAction('kayıtları göster'), 'kayıt + göster → araç yolu');
     ok(looksLikeAction('market notu ekle'), 'not + ekle → araç yolu');
     ok(looksLikeAction('yapılacakları listele'), 'liste + listele → araç yolu');
+    ok(looksLikeAction('Açık görevlerimi göster'), 'görev + göster → araç yolu');
+    ok(looksLikeAction('Alışveriş görevini tamamlandı olarak işaretle'), 'görev tamamla komutları araç yoluna girer');
     ok(!looksLikeAction('merhaba nasılsın'), 'düz sohbet → araç yolu değil');
     ok(!looksLikeAction('bana bir şiir yaz'), 'şiir → araç yolu değil');
   }
@@ -339,6 +341,77 @@ async function main() {
     ok(ambiguous.needsInput && !ambiguous.result, 'yinelenen başlıkta kullanıcıdan hedef seçmesi istendi');
     eq((await getRecord(d, firstSameTitle.id))?.body, 'İlk kopya', 'belirsiz hedefte hiçbir not değiştirilmedi');
     ok(!!duplicateTitle.id, 'ikinci eşleşen not test verisi mevcut');
+    d.close();
+  }
+
+  /* --------------------- Görev listesi ve onaylı tamamlandı durumu --- */
+  console.log('\n[görev durumu — filtreleme, tam hedef ve onay]');
+  {
+    const d = await fresh();
+    const ctx = await ctxFor(d);
+    const task = await createRecord(d, { type: 'task', title: 'Alışveriş', body: 'Süt ve ekmek al', now: 1000 });
+    let indexPrompt = '';
+    const listed = await runAssistantTurn({
+      db: d, action: ctx, apiReady: true,
+      chat: async (messages) => {
+        indexPrompt = messages.find((message) => message.role === 'system')?.content ?? '';
+        return JSON.stringify({ action: 'record.list', params: { type: 'task', taskStatus: 'open' } });
+      },
+    }, { text: 'Açık görevlerimi göster' });
+    ok(listed.used && listed.text.includes('Alışveriş') && listed.text.includes('açık'), 'açık görevler modelden bağımsız filtrelenip listelenir');
+    ok(indexPrompt.includes(`ID=${task.id}`) && indexPrompt.includes('durum=açık'), 'görev indeksi başlık, durum ve kalıcı ID taşır');
+
+    const params = { recordId: task.id, expectedVersion: task.version, status: 'done' };
+    const pending = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Alışveriş görevini tamamlandı olarak işaretle',
+      requestId: 'task-done-1',
+      propose: () => ({ action: 'task.setStatus', params }),
+    });
+    ok(pending.needsApproval && pending.job?.state === 'awaiting_approval', 'görev tamamlamak için onay işi açılır');
+    eq((await getRecord(d, task.id))?.taskStatus, 'open', 'onay öncesi görev açık kalır');
+    const applied = await runAction(ctx, { actionId: 'task.setStatus', params, source: 'ai', approvedJobId: pending.job!.id });
+    ok(applied.ok && applied.verify?.ok, 'onaydan sonra görev durumu doğrulanır');
+    eq((await getRecord(d, task.id))?.taskStatus, 'done', 'görev tamamlandı durumuna geçti');
+    eq((await getRecord(d, task.id))?.version, 2, 'durum değişikliği sürüm oluşturdu');
+    const stale = await runAction(ctx, {
+      actionId: 'task.setStatus',
+      params: { recordId: task.id, expectedVersion: 1, status: 'open' },
+      source: 'ai',
+      requestedApproval: 'required',
+    });
+    ok(!stale.ok && /değişmiş/u.test(stale.reason || ''), 'görevde bayat sürüm onay öncesi reddedilir');
+    eq((await getRecord(d, task.id))?.taskStatus, 'done', 'bayat istek görevi ezmez');
+
+    const reopened = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Alışveriş görevini yeniden aç',
+      // Bilerek yanlış durum öner: yerel istek doğrulaması bunu 'open' yapmalı.
+      propose: () => ({ action: 'task.setStatus', params: { recordId: task.id, expectedVersion: 1, status: 'done' } }),
+    });
+    ok(reopened.needsApproval, 'yeniden açma da aynı onay yolunu kullanır');
+    eq((await getRecord(d, task.id))?.taskStatus, 'done', 'yeniden açma onaydan önce uygulanmaz');
+    const reopenedApply = await runAction(ctx, {
+      actionId: 'task.setStatus',
+      params: { recordId: task.id, expectedVersion: 2, status: 'open' },
+      source: 'ai',
+      approvedJobId: reopened.job!.id,
+    });
+    ok(reopenedApply.ok && reopenedApply.verify?.ok, 'kullanıcı isteği modelin ters durum önerisini ezip yeniden açar');
+    eq((await getRecord(d, task.id))?.taskStatus, 'open', 'yeniden açma onay sonrası uygulanır');
+
+    const noExplicitTarget = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Bu görevi tamamla',
+      propose: () => ({ action: 'task.setStatus', params: { recordId: task.id, expectedVersion: 3, status: 'done' } }),
+    });
+    ok(noExplicitTarget.needsInput && !noExplicitTarget.result, 'başlığı açıkça belirtmeyen görev değişikliği netleştirilir');
+    eq((await getRecord(d, task.id))?.taskStatus, 'open', 'belirsiz talep görev durumunu değiştirmez');
+
+    const duplicate = await createRecord(d, { type: 'task', title: 'Alışveriş', now: 2000 });
+    const ambiguous = await runAssistantTurn({ db: d, action: ctx }, {
+      text: 'Alışveriş görevini tamamla',
+      propose: () => ({ action: 'task.setStatus', params: { recordId: duplicate.id, expectedVersion: 1, status: 'done' } }),
+    });
+    ok(ambiguous.needsInput && !ambiguous.result, 'aynı başlıklı birden çok görevde netleştirme istenir');
+    eq((await getRecord(d, duplicate.id))?.taskStatus, 'open', 'belirsiz görev hedefi değişmez');
     d.close();
   }
 
@@ -787,8 +860,8 @@ async function main() {
   console.log('\n[AI_ACTIONS — kapsam dar ve sabit]');
   {
     // Kapsam listesi SABİT ve dar: her eleman gerçekten bir aksiyon olmalı.
-    ok(AI_ACTIONS.length >= 7 && AI_ACTIONS.length <= 12, `kapsam dar (${AI_ACTIONS.length} aksiyon)`);
-    for (const id of ['record.list', 'record.get', 'record.create', 'record.applyUpdate', 'record.restore', 'record.softDelete', 'record.restoreDeleted', 'job.status', 'backlog.list', 'backlog.add']) {
+    ok(AI_ACTIONS.length >= 7 && AI_ACTIONS.length <= 14, `kapsam dar (${AI_ACTIONS.length} aksiyon)`);
+    for (const id of ['record.list', 'record.get', 'record.create', 'record.applyUpdate', 'record.restore', 'record.softDelete', 'record.restoreDeleted', 'job.status', 'backlog.list', 'backlog.add', 'task.setStatus']) {
       ok(AI_ACTIONS.includes(id as any), `${id} kapsamda`);
     }
     ok(!(AI_ACTIONS as readonly string[]).includes('shell.exec'), 'shell yok');

@@ -54,6 +54,7 @@ export interface CapabilityDefinition {
 const ALLOWED_ACTION_IDS = [
   'record.list', 'record.get', 'record.create', 'record.previewUpdate',
   'record.applyUpdate', 'record.restore', 'record.softDelete', 'record.restoreDeleted',
+  'task.setStatus',
   'job.status', 'backlog.list', 'backlog.add', 'backlog.get',
 ] as const;
 
@@ -68,9 +69,10 @@ const RESULT_STATUSES: readonly CapabilityStatus[] = [
 ];
 
 const EXAMPLES: Record<RecordCapabilityActionId, readonly string[]> = {
-  'record.list': ['Notlarımı göster', 'Süt notunu bul'],
+  'record.list': ['Notlarımı göster', 'Açık görevlerimi göster', 'Süt notunu bul'],
   'record.get': ['İşler notumu oku', 'Seçtiğim notun tamamını aç'],
-  'record.create': ['Şunu yeni nota ekle: ...'],
+  'record.create': ['Şunu yeni nota ekle: ...', 'Yeni görev oluştur: ...'],
+  'task.setStatus': ['Alışveriş görevini tamamlandı olarak işaretle', 'Alışveriş görevini yeniden aç'],
   'record.previewUpdate': ['Notumu güncellemeden önce önizle'],
   'record.applyUpdate': ['Alışveriş notuna süt ekle'],
   'record.restore': ['Notun önceki sürümünü geri al'],

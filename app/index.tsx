@@ -1016,7 +1016,7 @@ export default function Home() {
         const pendingRoutine = pendingRoutineSetupRef.current;
         if (pendingRoutine) {
           setInput('');
-          if (/^(iptal|vazgeç|vazgec|hayır|hayir)$/iu.test(text.trim())) {
+          if (/^(iptal|vazgeç|vazgec)$/iu.test(text.trim()) || (pendingRoutine.awaiting !== 'personalContext' && /^(hayır|hayir)$/iu.test(text.trim()))) {
             pendingRoutineSetupRef.current = null;
             releaseBusy();
             const message = 'Rutin kurulumu iptal edildi; hiçbir rutin eklemedim.';
@@ -1024,7 +1024,16 @@ export default function Home() {
             await speakForTurn(message).catch(() => {});
             return;
           }
-          await handleRoutineSetup(advanceRoutineSetup(pendingRoutine, text));
+          const advanced = advanceRoutineSetup(pendingRoutine, text);
+          if (advanced.awaiting === 'declined') {
+            pendingRoutineSetupRef.current = null;
+            releaseBusy();
+            const message = routineSetupPrompt(advanced);
+            pushMessage({ id: uid('rt-'), role: 'assistant', content: message, timestamp: Date.now(), routeLabel: 'Rutin · kişisel bağlam izni' });
+            await speakForTurn(message).catch(() => {});
+            return;
+          }
+          await handleRoutineSetup(advanced);
           return;
         }
         if (isRoutineSetupIntent(text)) {

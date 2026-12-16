@@ -6,6 +6,9 @@ assert.equal(explicitFeatureIntent('hatırlatma kur: 10 dk sonra su'), 'reminder
 assert.equal(explicitFeatureIntent('rutin oluştur: her sabah hava'), 'routine');
 assert.equal(explicitFeatureIntent('doları takip et'), 'observer');
 assert.equal(explicitFeatureIntent('notlarıma bak'), 'record');
+assert.equal(explicitFeatureIntent('Alışveriş görevini tamamlandı olarak işaretle'), 'record');
+assert.equal(explicitFeatureIntent('Alışveriş görevini yeniden aç'), 'record');
+assert.equal(explicitFeatureIntent('görev nedir?'), null, 'general task questions stay in conversation');
 assert.equal(explicitFeatureIntent('araştır güneş enerjisi'), 'research');
 assert.deepEqual(splitIndependentIntents('10 dk sonra su içmeyi hatırlat ve market notu ekle'), ['10 dk sonra su içmeyi hatırlat', 'market notu ekle']);
 assert.deepEqual(splitIndependentIntents('her sabah 08:00 rutin oluştur, ayrıca doları takip et'), ['her sabah 08:00 rutin oluştur', 'doları takip et']);

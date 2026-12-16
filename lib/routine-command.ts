@@ -38,7 +38,8 @@ export interface RoutineSetup {
   trigger?: Routine['trigger'];
   delivery?: DeliveryMode;
   action?: 'notify' | 'speak' | 'summary' | 'research';
-  awaiting: 'content' | 'trigger' | 'delivery';
+  includePersonalContext?: boolean;
+  awaiting: 'content' | 'trigger' | 'delivery' | 'personalContext' | 'ready' | 'declined';
   requestId: string;
 }
 
@@ -94,10 +95,24 @@ export function isRoutineSetupIntent(text: string): boolean {
   return (/(?:rutin|otomasyon)/u.test(lower) && /(?:oluştur|olustur|ekle|kur|ayarla|zamanla)/u.test(lower)) || /\bher\s+(?:sabah|akşam|aksam|gün|gun|gece|saat|\d+)/u.test(lower);
 }
 
+function needsPersonalContextConsent(pending: RoutineSetup): boolean {
+  return pending.action === 'summary' && !isWeatherRoutine(pending.content || '') && pending.includePersonalContext !== true;
+}
+
 function nextField(pending: RoutineSetup): RoutineSetup['awaiting'] {
   if (!pending.content) return 'content';
   if (!pending.trigger) return 'trigger';
-  return 'delivery';
+  if (!pending.delivery) return 'delivery';
+  if (needsPersonalContextConsent(pending)) return 'personalContext';
+  return 'ready';
+}
+
+/** Only a short, explicit yes/no can authorize sending private context to AI. */
+export function parseRoutineContextConsent(text: string): boolean | null {
+  const value = text.toLocaleLowerCase('tr-TR').trim().replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (/^(?:evet|onaylıyorum|onayliyorum|izin veriyorum|gönderilsin|gonderilsin|paylaşabilirsin|paylasabilirsin)$/u.test(value)) return true;
+  if (/^(?:hayır|hayir|istemiyorum|izin verme|izin vermiyorum|gönderme|gonderme|paylaşma|paylasma|kullanma)$/u.test(value)) return false;
+  return null;
 }
 
 export function startRoutineSetup(text: string, requestId: string): RoutineSetup | null {
@@ -121,7 +136,15 @@ export function advanceRoutineSetup(pending: RoutineSetup, text: string): Routin
       next.action = /(?:araştır|arastir)/u.test(lower) ? 'research' : isWeatherRoutine(lower) || /(?:özet|ozet|brifing)/u.test(lower) ? 'summary' : undefined;
     }
   } else if (pending.awaiting === 'trigger') next.trigger = routineTriggerReply(text);
-  else next.delivery = routineDeliveryReply(text);
+  else if (pending.awaiting === 'delivery') next.delivery = routineDeliveryReply(text);
+  else if (pending.awaiting === 'personalContext') {
+    const consent = parseRoutineContextConsent(text);
+    if (consent === true) next.includePersonalContext = true;
+    else if (consent === false) {
+      next.awaiting = 'declined';
+      return next;
+    }
+  }
   next.awaiting = nextField(next);
   return next;
 }
@@ -129,7 +152,10 @@ export function advanceRoutineSetup(pending: RoutineSetup, text: string): Routin
 export function routineSetupPrompt(pending: RoutineSetup): string {
   if (pending.awaiting === 'content') return 'Rutin ne yapsın? Mesajı veya konusu söyler misin?';
   if (pending.awaiting === 'trigger') return 'Rutin ne zaman çalışsın? Kesin saat (ör. 08:00) veya en az 30 dakikalık aralık belirt.';
-  return 'Rutini nasıl ileteyim: bildirim mi, kulaklıkta sesli mi?';
+  if (pending.awaiting === 'delivery') return 'Rutini nasıl ileteyim: bildirim mi, kulaklıkta sesli mi?';
+  if (pending.awaiting === 'personalContext') return 'Bu kişisel özet için son sohbetlerinin ve hafızandaki ilgili metinlerin bir kısmı özet üretmek üzere AI hizmetine gönderilecek. İzin veriyor musun? Yalnız “evet” veya “hayır” yanıtı ver.';
+  if (pending.awaiting === 'declined') return 'Kişisel içerik AI hizmetine gönderilmeden bu özet rutini çalışamaz; izin vermediğin için rutin kurulmadı.';
+  return '';
 }
 
 export function routineVoiceAvailable(delivery: DeliveryMode | undefined, privateOutput: boolean | undefined): boolean {
@@ -141,7 +167,14 @@ export function isWeatherRoutine(text: string): boolean {
   return /(?:^|[^\p{L}])hava(?:sı|si|yı|yi|ya|da|dan|nın|nin)?(?:$|[^\p{L}])|sıcaklık|sicaklik|yağmur|yagmur|ne\s+giyeyim|ne\s+giymeliyim|kıyafet|kiyafet/iu.test(text);
 }
 
-export function completeRoutineSetup(pending: RoutineSetup): { name: string; trigger: Routine['trigger']; delivery: DeliveryMode; content: string; action: 'notify' | 'speak' | 'summary' | 'research' } | null {
-  if (!pending.content || !pending.trigger || !pending.delivery) return null;
-  return { name: pending.content.slice(0, 100), trigger: pending.trigger, delivery: pending.delivery, content: pending.content, action: pending.action ?? (pending.delivery === 'headphone_voice' ? 'speak' : 'notify') };
+export function completeRoutineSetup(pending: RoutineSetup): { name: string; trigger: Routine['trigger']; delivery: DeliveryMode; content: string; action: 'notify' | 'speak' | 'summary' | 'research'; includePersonalContext?: boolean } | null {
+  if (pending.awaiting !== 'ready' || !pending.content || !pending.trigger || !pending.delivery) return null;
+  return {
+    name: pending.content.slice(0, 100),
+    trigger: pending.trigger,
+    delivery: pending.delivery,
+    content: pending.content,
+    action: pending.action ?? (pending.delivery === 'headphone_voice' ? 'speak' : 'notify'),
+    ...(pending.includePersonalContext === true ? { includePersonalContext: true } : {}),
+  };
 }

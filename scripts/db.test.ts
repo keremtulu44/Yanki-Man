@@ -80,6 +80,8 @@ async function main() {
     for (const column of ['timezone', 'deliveryMode']) ok(reminderColumns.some((item) => item.name === column), `reminders kolonu var: ${column}`);
     const routineColumns = await d.all<{ name: string }>('PRAGMA table_info(routines)');
     ok(routineColumns.some((item) => item.name === 'delivery'), 'routines delivery kolonu var');
+    const recordColumns = await d.all<{ name: string }>('PRAGMA table_info(records)');
+    ok(recordColumns.some((item) => item.name === 'taskStatus'), 'records görev durumu kolonu var');
     const repaired = createNodeDriver();
     await migrate(repaired);
     await repaired.exec('DROP TABLE kv; DROP TABLE jobs; DROP TABLE job_items;');
@@ -88,11 +90,16 @@ async function main() {
     const columnsLegacy = createNodeDriver();
     for (const migration of MIGRATIONS.filter((item) => item.version <= 6)) await columnsLegacy.exec(migration.sql);
     await columnsLegacy.exec('PRAGMA user_version = 7');
+    await columnsLegacy.run("INSERT INTO records (id, type, title, body, meta, version, createdAt, updatedAt, archived, deletedAt) VALUES ('repair-task','task','Repair görev','',NULL,1,1,1,0,NULL)");
     const missingColumns = await ensureSchema(columnsLegacy);
     ok(missingColumns.includes('watchlist.lastspokenvalue') && missingColumns.includes('observation_logs.sourceurl'), 'sürüm yüksek olsa da eksik v7 kolonları tespit edilir');
     eq(await ensureSchema(columnsLegacy), [], 'eksik kolon onarımı ikinci kez idempotent');
     const v7 = await columnsLegacy.all<{ name: string }>('PRAGMA table_info(observation_logs)');
     ok(v7.some((item) => item.name === 'sourceUrl') && v7.some((item) => item.name === 'measurementAt'), 'kaynak ve ölçüm zamanı kolonları gerçekten eklenir');
+    const v8 = await columnsLegacy.all<{ name: string }>('PRAGMA table_info(records)');
+    ok(v8.some((item) => item.name === 'taskStatus'), 'eksik v8 görev durumu kolonu da sürüm onarımında eklenir');
+    eq((await getRecord(columnsLegacy, 'repair-task'))?.taskStatus, 'open', 'v8 şema onarımı mevcut görevi açık duruma getirir');
+    eq((await listRecords(columnsLegacy, { type: 'task', taskStatus: 'open' })).map((item) => item.id), ['repair-task'], 'onarılmış eski görev açık filtresinde görünür');
     columnsLegacy.close(); repaired.close(); d.close();
 
     const legacy = createNodeDriver();
@@ -101,6 +108,7 @@ async function main() {
     await legacy.run("INSERT INTO watchlist (id, query, source, intervalMinutes, alertThreshold, createdAt) VALUES ('old-watch','dolar','web',60,'değişirse',1)");
     await legacy.run("INSERT INTO routines (id, name, description, icon, triggerType, actions, createdAt) VALUES ('old-routine','Eski rutin','açıklama','timer','time','[]',1)");
     await legacy.run("INSERT INTO reminders (id, text, dueAt, done, createdAt) VALUES ('old-reminder','Eski hatırlatıcı',1000,0,1)");
+    await legacy.run("INSERT INTO records (id, type, title, body, meta, version, createdAt, updatedAt, archived, deletedAt) VALUES ('old-task','task','Eski görev','',NULL,1,1,1,0,NULL)");
     await migrate(legacy);
     const oldWatchColumns = await legacy.all<any>('SELECT * FROM watchlist WHERE id = ?', ['old-watch']);
     eq(oldWatchColumns[0]?.thresholdValue, null, 'v3 watch eşiksiz/null güvenli varsayılanla korunur');
@@ -112,6 +120,8 @@ async function main() {
     const oldReminder = await legacy.one<any>('SELECT * FROM reminders WHERE id = ?', ['old-reminder']);
     eq(oldReminder?.timezone, null, 'v3 hatırlatıcı zaman dilimi boş kalır');
     eq(oldReminder?.deliveryMode, null, 'v3 hatırlatıcı teslimi eski davranış için boş kalır');
+    eq((await getRecord(legacy, 'old-task'))?.taskStatus, 'open', 'v7’den yükselen eski görev açık duruma çevrilir');
+    eq((await listRecords(legacy, { type: 'task', taskStatus: 'open' })).map((item) => item.id), ['old-task'], 'eski görev açık filtresinde görünür');
     legacy.close();
   }
 
@@ -151,8 +161,21 @@ async function main() {
     eq(snap.title, 'İlk not', 'v1 anlık görüntüsü başlığı taşıyor');
     eq(snap.body, 'içerik', 'v1 anlık görüntüsü gövdeyi taşıyor');
 
-    await createRecord(d, { type: 'task', title: 'Görev', now: 2000 });
+    const task = await createRecord(d, { type: 'task', title: 'Görev', now: 2000 });
     await createRecord(d, { type: 'note', title: 'İkinci not', now: 3000 });
+
+    eq(task.taskStatus, 'open', 'yeni görev açık başlar');
+    eq((await listRecords(d, { type: 'task', taskStatus: 'open' })).length, 1, 'açık görev filtresi çalışır');
+    eq((await listRecords(d, { type: 'task', taskStatus: 'done' })).length, 0, 'tamamlanmış görev filtresi boş başlar');
+    const doneTask = await updateRecord(d, task.id, { taskStatus: 'done' }, task.version, 'test', 2500);
+    eq(doneTask.record?.taskStatus, 'done', 'görev durumu sürümlü güncellenir');
+    eq((await listRecords(d, { type: 'task', taskStatus: 'done' })).length, 1, 'tamamlanmış görev filtresi çalışır');
+    eq((await listRecords(d, { type: 'task', taskStatus: 'open' })).length, 0, 'tamamlanan görev açık filtresinden çıkar');
+    eq((await searchRecords(d, 'Görev', 10, { type: 'task', taskStatus: 'done' })).map((item) => item.id), [task.id], 'arama görev durumuna göre filtrelenir');
+    eq((await searchRecords(d, 'Görev', 10, { type: 'task', taskStatus: 'open' })).length, 0, 'arama açık filtresi tamamlanmış görevi içermez');
+    const taskRestore = await restoreVersion(d, task.id, 1, 2, 2600);
+    eq(taskRestore.record?.taskStatus, 'open', 'görev durumu sürüm geri yüklemesinde korunur');
+    eq(taskRestore.record?.version, 3, 'görev durumunu geri alma yeni sürüm oluşturur');
 
     eq((await listRecords(d)).length, 3, 'tüm kayıtlar: 3');
     eq((await listRecords(d, { type: 'note' })).length, 2, 'note filtresi: 2');

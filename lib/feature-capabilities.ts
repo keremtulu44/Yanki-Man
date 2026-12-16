@@ -233,6 +233,9 @@ export function validateFeatureParams(id: FeatureCapabilityId, raw: unknown, now
     if (input.includePersonalContext !== undefined && input.action !== 'summary') return invalid('includePersonalContext', 'yalnız summary eyleminde kullanılabilir');
     if (isWeatherRoutine(`${input.name} ${input.content}`) && input.action !== 'summary') return invalid('action', 'hava/kıyafet rutini için summary gerekli');
     if (isWeatherRoutine(`${input.name} ${input.content}`) && input.includePersonalContext === true) return invalid('includePersonalContext', 'hava rutini kişisel bağlam kullanamaz');
+    if (input.action === 'summary' && !isWeatherRoutine(`${input.name} ${input.content}`) && input.includePersonalContext !== true) {
+      return missing('includePersonalContext');
+    }
   }
   return { ok: true, params: input };
 }

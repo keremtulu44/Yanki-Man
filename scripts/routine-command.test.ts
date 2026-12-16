@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { advanceRoutineSetup, completeRoutineSetup, isRoutineSetupIntent, isWeatherRoutine, nextRoutineOccurrence, parseRoutineCommand, routineDeliveryReply, routineSetupPrompt, routineVoiceAvailable, startRoutineSetup } from '../lib/routine-command';
+import { advanceRoutineSetup, completeRoutineSetup, isRoutineSetupIntent, isWeatherRoutine, nextRoutineOccurrence, parseRoutineCommand, parseRoutineContextConsent, routineDeliveryReply, routineSetupPrompt, routineVoiceAvailable, startRoutineSetup } from '../lib/routine-command';
 
 assert.equal(parseRoutineCommand('Her sabah hava ve ne giyeyim?'), null, 'unspecified time must ask instead of assuming a default');
 assert.equal(parseRoutineCommand('Her gün rutin oluştur'), null);
@@ -20,7 +20,27 @@ assert.equal(timed.awaiting, 'delivery');
 assert.match(routineSetupPrompt(timed), /bildirim mi/);
 const final = advanceRoutineSetup(timed, 'kulaklıkta sesli');
 assert.equal(final.requestId, 'turn-routine');
+assert.equal(final.awaiting, 'ready', 'weather briefing needs no personal-context consent');
 assert.deepEqual(completeRoutineSetup(final), { name: 'hava ve ne giyeyim', trigger: { type: 'time', time: '08:00' }, delivery: 'headphone_voice', content: 'hava ve ne giyeyim', action: 'summary' });
+
+const personal = startRoutineSetup('Her akşam 20:00 günün sohbet özeti', 'private-routine');
+assert.ok(personal);
+assert.equal(personal!.awaiting, 'delivery');
+const personalDelivery = advanceRoutineSetup(advanceRoutineSetup(personal!, 'Günün sohbet özeti'), '20:00');
+assert.equal(personalDelivery.awaiting, 'delivery');
+const needsConsent = advanceRoutineSetup(personalDelivery, 'bildirim');
+assert.equal(needsConsent.awaiting, 'personalContext', 'personal summary asks for consent only after required setup fields');
+assert.match(routineSetupPrompt(needsConsent), /AI hizmetine gönderilecek/);
+assert.equal(completeRoutineSetup(needsConsent), null, 'routine cannot be completed before explicit consent');
+assert.equal(advanceRoutineSetup(needsConsent, 'evet lütfen').awaiting, 'personalContext', 'ambiguous consent is not accepted');
+assert.equal(parseRoutineContextConsent('EVET!'), true);
+assert.equal(parseRoutineContextConsent('hayır'), false);
+const consented = advanceRoutineSetup(needsConsent, 'evet');
+assert.equal(consented.awaiting, 'ready');
+assert.equal(completeRoutineSetup(consented)?.includePersonalContext, true);
+const declined = advanceRoutineSetup(needsConsent, 'hayır');
+assert.equal(declined.awaiting, 'declined');
+assert.equal(completeRoutineSetup(declined), null);
 assert.equal(startRoutineSetup('Rutin oluştur', 'empty')?.awaiting, 'content');
 assert.equal(routineDeliveryReply('bildirim'), 'notification');
 assert.equal(routineDeliveryReply('sesli kulaklık'), 'headphone_voice');

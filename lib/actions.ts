@@ -38,6 +38,8 @@ import {
   softDeleteRecord,
   restoreDeletedRecord,
   RecordChange,
+  TaskStatus,
+  taskStatusLabel,
 } from './records';
 import { addBacklogItem } from './backlog';
 import {
@@ -223,6 +225,7 @@ export const ACTIONS: Record<string, ActionDef> = {
     params: {
       query: { type: 'string', maxLength: 200 },
       type: { type: 'string', maxLength: 20, enum: ['note', 'project', 'task', 'backlog'] },
+      taskStatus: { type: 'string', maxLength: 10, enum: ['open', 'done', 'all'] },
       limit: { type: 'number', integer: true, min: 1, max: 20 },
       offset: { type: 'number', integer: true, min: 0, max: 10000 },
     },
@@ -230,7 +233,11 @@ export const ACTIONS: Record<string, ActionDef> = {
       const limit = Number.isFinite(p.limit) ? Math.max(1, Math.min(Math.floor(p.limit), 20)) : 5;
       const offset = Number.isFinite(p.offset) && p.offset >= 0 ? Math.min(Math.floor(p.offset), 10000) : 0;
       const q = String(p.query ?? '').trim();
-      const options = { ...(p.type ? { type: p.type } : {}), offset };
+      const options = {
+        ...(p.type ? { type: p.type } : {}),
+        ...(p.taskStatus && p.taskStatus !== 'all' ? { taskStatus: p.taskStatus as TaskStatus } : {}),
+        offset,
+      };
       const rows = q
         ? await searchRecords(ctx.db, q, limit + 1, options)
         : await listRecords(ctx.db, { ...options, limit: limit + 1 });
@@ -240,6 +247,62 @@ export const ACTIONS: Record<string, ActionDef> = {
         detail: `${page.length} kayıt`,
         data: { records: page, pagination: { limit, offset, hasMore: rows.length > limit, nextOffset: rows.length > limit ? offset + limit : null } },
       };
+    },
+  },
+
+  'task.setStatus': {
+    id: 'task.setStatus',
+    version: 1,
+    title: 'Görev durumunu değiştir',
+    policy: 'required',
+    sideEffect: 'write',
+    params: {
+      recordId: { type: 'string', required: true, maxLength: 120 },
+      expectedVersion: { type: 'number', required: true, integer: true, min: 1 },
+      status: { type: 'string', required: true, maxLength: 8, enum: ['open', 'done'] },
+    },
+    async precheck(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec || rec.type !== 'task' || rec.deletedAt != null || rec.archived) return 'görev bulunamadı veya etkin değil';
+      if (rec.version !== p.expectedVersion) return `görev değişmiş (beklenen v${p.expectedVersion}, güncel v${rec.version})`;
+      return null;
+    },
+    async preview(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec || rec.type !== 'task' || rec.deletedAt != null || rec.archived) {
+        return { summary: 'Görev bulunamadı', recordId: p.recordId, expectedVersion: p.expectedVersion, exists: false };
+      }
+      const status = p.status as TaskStatus;
+      return {
+        summary: `“${rec.title || '(başlıksız)'}” görevi: ${taskStatusLabel(rec.taskStatus)} → ${taskStatusLabel(status)}`,
+        changes: [{ field: 'taskStatus', before: rec.taskStatus ?? 'open', after: status }],
+        recordId: rec.id,
+        expectedVersion: rec.version,
+        exists: true,
+      };
+    },
+    async execute(p, ctx) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      if (!rec || rec.type !== 'task' || rec.deletedAt != null || rec.archived) return { ok: false, reason: 'görev bulunamadı', recordId: p.recordId };
+      const status = p.status as TaskStatus;
+      const updated = await updateRecord(ctx.db, p.recordId, { taskStatus: status }, p.expectedVersion, ctx.source, ctx.now);
+      if (!updated.ok || !updated.record) {
+        return { ok: false, reason: updated.reason === 'conflict' ? 'conflict: görev siz çalışırken değişti' : String(updated.reason), recordId: p.recordId };
+      }
+      return {
+        ok: true,
+        recordId: p.recordId,
+        previousVersion: p.expectedVersion,
+        newVersion: updated.record.version,
+        detail: `“${updated.record.title || '(başlıksız)'}” görevi ${taskStatusLabel(status)} olarak işaretlendi.`,
+      };
+    },
+    async verify(p, ctx, out) {
+      const rec = await getRecord(ctx.db, p.recordId);
+      return rec?.type === 'task' && rec.deletedAt == null && !rec.archived && rec.taskStatus === p.status &&
+        (out.newVersion == null || rec.version === out.newVersion)
+        ? { ok: true, detail: `${taskStatusLabel(rec.taskStatus)} · v${rec.version}` }
+        : { ok: false, detail: 'Görev durumu doğrulanamadı.' };
     },
   },
 

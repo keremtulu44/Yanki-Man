@@ -57,6 +57,13 @@ async function main() {
   assert.equal(validateFeatureParams('routine.create', { ...routineParams, action: 'speak' }, now).ok, false, 'speak cannot silently use a notification delivery');
   assert.equal(validateFeatureParams('routine.create', { ...routineParams, trigger: { type: 'time', time: '25:00' } }, now).ok, false);
   assert.equal(validateFeatureParams('routine.create', { ...routineParams, trigger: { type: 'interval', intervalMinutes: 15 } }, now).ok, false);
+  const privateSummary: RoutineCreateParams = { ...routineParams, name: 'Gün özeti', content: 'Günün özeti', action: 'summary' };
+  const missingSummaryConsent = validateFeatureParams('routine.create', privateSummary, now);
+  assert.equal(missingSummaryConsent.ok, false, 'personal summary needs explicit consent before scheduling');
+  if (!missingSummaryConsent.ok) { assert.equal(missingSummaryConsent.missing, true); assert.equal(missingSummaryConsent.field, 'includePersonalContext'); }
+  assert.equal(validateFeatureParams('routine.create', { ...privateSummary, includePersonalContext: true }, now).ok, true);
+  assert.equal(validateFeatureParams('routine.create', { ...privateSummary, name: 'Hava', content: 'Hava durumu', includePersonalContext: true }, now).ok, false, 'weather never accepts personal context');
+  assert.equal(validateFeatureParams('routine.create', { ...privateSummary, name: 'Hava', content: 'Hava durumu' }, now).ok, true, 'weather summary does not need private-context consent');
 
   assert.equal(featureRequestId('reminder', '  turn-1  '), 'feature-reminder-turn-1');
   assert.equal(featureRequestId('routine', ''), undefined);

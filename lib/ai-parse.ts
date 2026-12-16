@@ -121,6 +121,7 @@ const RECORD_VERBS = [
   'bul', 'ara', 'oku', 'listele', 'aç', 'ac', 'getir', 'geri al', 'geri dön',
   'geri don', 'ne var', 'kaç tane', 'kac tane',
   'değişiklik', 'degisiklik', 'onayla', 'uygula',
+  'tamamla', 'tamamlandı', 'tamamlandi', 'bitir', 'bitti', 'işaretle', 'isaretle', 'yeniden aç', 'yeniden ac',
 ];
 
 /**

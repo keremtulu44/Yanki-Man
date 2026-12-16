@@ -72,6 +72,10 @@ async function main() {
   assert.equal(outcome.status, 'failed');
   assert.match(outcome.error, /açık izin/);
   assert.equal(contextReads, 0, 'legacy and ambiguous summaries cannot silently read private context');
+  const { validateFeatureParams } = require('../lib/feature-capabilities') as typeof import('../lib/feature-capabilities');
+  const personalRoutineParams = { name: 'Genel özet', trigger: { type: 'time', time: '20:00' }, delivery: 'notification', content: 'Genel bir özet', action: 'summary' };
+  assert.equal(validateFeatureParams('routine.create', personalRoutineParams, Date.now()).ok, false, 'personal-summary routine cannot be created without explicit consent');
+  assert.equal(validateFeatureParams('routine.create', { ...personalRoutineParams, includePersonalContext: true }, Date.now()).ok, true, 'explicit consent permits routine creation');
   actions = [{ type: 'summary', content: 'Sohbet özeti', includePersonalContext: true }];
   await runRoutineNow('r1');
   assert.equal(outcome.status, 'completed');

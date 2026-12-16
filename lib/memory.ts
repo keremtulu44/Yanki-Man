@@ -9,7 +9,7 @@ import {
   searchMemories, getSummaries, getLatestSummary, saveSummary, MemoryRecord, searchChatHistory,
   getDriver, getPendingReminders, getWatchlist, getRoutines, getObservationLogs,
 } from './storage';
-import { listRecords } from './records';
+import { listRecords, taskStatusLabel } from './records';
 import { rankDiverseRecords, contextKeywords, personalDomains, personalContextQuery, normalizeContextText, assemblePersonalContext } from './context-filter';
 import { getResearchJobs } from './research';
 import { sanitizeUntrusted } from './untrusted';
@@ -145,7 +145,8 @@ async function buildRelevantPersonalContext(input: string, light: boolean): Prom
         if (!selected.length) lines.push('- Eşleşen açık kayıt bulunamadı; içerik uydurma.');
         for (const record of selected) {
           const kind = record.type === 'task' ? 'Görev' : record.type === 'project' ? 'Proje' : record.type === 'backlog' ? 'Geliştirme maddesi' : 'Not';
-          lines.push(`- ${kind}: ${safe(record.title || '(başlıksız)', 120)}${record.body ? ` — ${safe(record.body, light ? 260 : 620)}` : ''}`);
+          const status = record.type === 'task' ? ` [${taskStatusLabel(record.taskStatus)}]` : '';
+          lines.push(`- ${kind}${status}: ${safe(record.title || '(başlıksız)', 120)}${record.body ? ` — ${safe(record.body, light ? 260 : 620)}` : ''}`);
         }
       } else {
         lines.push('\nNOT/GÖREV KAYITLARI: Bu turda veritabanı açılamadı; kayıtların yok olduğunu varsayma.');

@@ -34,6 +34,8 @@ assert.equal(validateCapabilityProposal({ action: 'record.get', params: { record
 assert.equal(validateCapabilityProposal({ action: 'record.get', params: {} }).ok, false);
 assert.equal(validateCapabilityProposal({ action: 'shell.exec', params: {} }).ok, false);
 assert.equal(validateCapabilityProposal({ action: 'record.get', params: { recordId: 'n1' }, approval: 'none' }).ok, false);
+assert.equal(validateCapabilityProposal({ action: 'task.setStatus', params: { recordId: 'task-1', expectedVersion: 2, status: 'done' } }).ok, true);
+assert.equal(validateCapabilityProposal({ action: 'task.setStatus', params: { recordId: 'task-1', expectedVersion: 2, status: 'unknown' } }).ok, false);
 
 const approval = capabilityResultFromAction('record.create', {
   ok: false,

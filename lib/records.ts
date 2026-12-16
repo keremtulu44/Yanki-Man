@@ -24,6 +24,11 @@
 import { SqlDriver } from './db/driver';
 
 export type RecordType = 'note' | 'project' | 'task' | 'backlog';
+export type TaskStatus = 'open' | 'done';
+
+export function taskStatusLabel(status: TaskStatus | null | undefined): string {
+  return status === 'done' ? 'tamamlandı' : 'açık';
+}
 
 export const RECORD_TYPES: readonly RecordType[] = ['note', 'project', 'task', 'backlog'];
 
@@ -42,6 +47,8 @@ export interface YankiRecord {
   updatedAt: number;
   archived: boolean;
   deletedAt: number | null;
+  /** Task-only state; legacy tasks without a stored state are treated as open. */
+  taskStatus?: TaskStatus;
 }
 
 export interface RecordVersion {
@@ -65,6 +72,7 @@ function toRecord(row: any): YankiRecord {
     updatedAt: Number(row.updatedAt),
     archived: Number(row.archived) === 1,
     deletedAt: row.deletedAt == null ? null : Number(row.deletedAt),
+    ...(row.type === 'task' ? { taskStatus: row.taskStatus === 'done' ? 'done' as const : 'open' as const } : {}),
   };
 }
 
@@ -79,6 +87,7 @@ export interface CreateRecordInput {
   title?: string;
   body?: string;
   meta?: string | null;
+  taskStatus?: TaskStatus;
   /** Verilmezse üretilir (test için sabitlenebilir) */
   id?: string;
   now?: number;
@@ -115,12 +124,13 @@ export async function createRecord(
     updatedAt: now,
     archived: false,
     deletedAt: null,
+    ...(input.type === 'task' ? { taskStatus: input.taskStatus ?? 'open' } : {}),
   };
   return d.tx(async (t) => {
     await t.run(
-      `INSERT INTO records (id, type, title, body, meta, version, createdAt, updatedAt, archived, deletedAt)
-       VALUES (?,?,?,?,?,?,?,?,0,NULL)`,
-      [rec.id, rec.type, rec.title, rec.body, rec.meta, rec.version, rec.createdAt, rec.updatedAt]
+      `INSERT INTO records (id, type, title, body, meta, version, createdAt, updatedAt, archived, deletedAt, taskStatus)
+       VALUES (?,?,?,?,?,?,?,?,0,NULL,?)`,
+      [rec.id, rec.type, rec.title, rec.body, rec.meta, rec.version, rec.createdAt, rec.updatedAt, rec.taskStatus ?? null]
     );
     await t.run(
       `INSERT OR REPLACE INTO record_versions (recordId, version, snapshot, at, source)
@@ -138,6 +148,7 @@ export async function getRecord(d: SqlDriver, id: string): Promise<YankiRecord |
 
 export interface ListRecordsOptions {
   type?: RecordType;
+  taskStatus?: TaskStatus | 'all';
   includeArchived?: boolean;
   includeDeleted?: boolean;
   limit?: number;
@@ -153,6 +164,11 @@ export async function listRecords(
   if (opts.type) {
     where.push('type = ?');
     params.push(opts.type);
+  }
+  if (opts.taskStatus && opts.taskStatus !== 'all') {
+    where.push("type = 'task'");
+    where.push('taskStatus = ?');
+    params.push(opts.taskStatus);
   }
   if (!opts.includeArchived) where.push('archived = 0');
   if (!opts.includeDeleted) where.push('deletedAt IS NULL');
@@ -204,7 +220,7 @@ export async function searchRecords(
   d: SqlDriver,
   query: string,
   limit = 20,
-  options: { type?: string; includeArchived?: boolean; includeDeleted?: boolean; offset?: number } = {},
+  options: { type?: string; taskStatus?: TaskStatus | 'all'; includeArchived?: boolean; includeDeleted?: boolean; offset?: number } = {},
 ): Promise<YankiRecord[]> {
   const key = searchKey(query.trim());
   if (!key) return [];
@@ -221,9 +237,14 @@ export async function searchRecords(
     ...(options.includeDeleted ? [] : ['deletedAt IS NULL']),
     ...(options.includeArchived ? [] : ['archived = 0']),
     ...(options.type ? ['type = ?'] : []),
+    ...(options.taskStatus && options.taskStatus !== 'all' ? ["type = 'task'", 'taskStatus = ?'] : []),
     `(${norm('title')} LIKE ? ESCAPE '\\' OR ${norm('body')} LIKE ? ESCAPE '\\')`,
   ];
-  const params = [...(options.type ? [options.type] : []), like, like, Math.max(1, Math.min(limit, 100)), Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset!)) : 0];
+  const params = [
+    ...(options.type ? [options.type] : []),
+    ...(options.taskStatus && options.taskStatus !== 'all' ? [options.taskStatus] : []),
+    like, like, Math.max(1, Math.min(limit, 100)), Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset!)) : 0,
+  ];
   const rows = await d.all(`SELECT * FROM records WHERE ${filters.join(' AND ')} ORDER BY updatedAt DESC, id DESC LIMIT ? OFFSET ?`, params);
   return rows.filter((r: any) =>
     searchKey(String(r.title ?? '')).includes(key) || searchKey(String(r.body ?? '')).includes(key)
@@ -232,7 +253,7 @@ export async function searchRecords(
 
 /** Değişiklik planı: hangi alanlar değişecek, önce/sonra. */
 export interface RecordChange {
-  field: 'title' | 'body' | 'meta' | 'archived';
+  field: 'title' | 'body' | 'meta' | 'archived' | 'taskStatus';
   before: unknown;
   after: unknown;
 }
@@ -242,6 +263,7 @@ export interface RecordPatch {
   body?: string;
   meta?: string | null;
   archived?: boolean;
+  taskStatus?: TaskStatus | null;
 }
 
 /** Patch'i mevcut kayda uygular ve DEĞİŞEN alanları döner (saf, DB'siz). */
@@ -259,6 +281,11 @@ export function diffRecord(rec: YankiRecord, patch: RecordPatch): RecordChange[]
   if (patch.archived !== undefined && patch.archived !== rec.archived) {
     out.push({ field: 'archived', before: rec.archived, after: patch.archived });
   }
+  if (rec.type === 'task' && patch.taskStatus !== undefined) {
+    const before = rec.taskStatus ?? 'open';
+    const after = patch.taskStatus ?? 'open';
+    if (after !== before) out.push({ field: 'taskStatus', before, after });
+  }
   return out;
 }
 
@@ -267,9 +294,11 @@ export function describeChanges(changes: RecordChange[]): string | null {
   if (changes.length === 0) return null;
   return changes
     .map((c) => {
-      const fmt = (v: unknown) =>
-        typeof v === 'boolean' ? (v ? 'evet' : 'hayır') : v == null ? '—' : String(v);
-      return `${c.field}: "${fmt(c.before)}" → "${fmt(c.after)}"`;
+      const fmt = (v: unknown) => c.field === 'taskStatus'
+        ? taskStatusLabel(v === 'done' ? 'done' : 'open')
+        : typeof v === 'boolean' ? (v ? 'evet' : 'hayır') : v == null ? '—' : String(v);
+      const label = c.field === 'taskStatus' ? 'durum' : c.field;
+      return `${label}: "${fmt(c.before)}" → "${fmt(c.after)}"`;
     })
     .join(' | ');
 }
@@ -330,13 +359,14 @@ export async function updateRecord(
     const nextMeta = patch.meta !== undefined ? patch.meta : rec.meta;
     const nextArchived =
       patch.archived !== undefined ? (patch.archived ? 1 : 0) : rec.archived ? 1 : 0;
+    const nextTaskStatus = rec.type === 'task' ? patch.taskStatus ?? rec.taskStatus ?? 'open' : null;
 
     // 4) Koşullu yazma — WHERE version = ? ile yarışı kaybederiz, ezmeyiz
     const res = await t.run(
       `UPDATE records
-         SET title = ?, body = ?, meta = ?, archived = ?, version = version + 1, updatedAt = ?
+         SET title = ?, body = ?, meta = ?, archived = ?, taskStatus = ?, version = version + 1, updatedAt = ?
        WHERE id = ? AND version = ? AND deletedAt IS NULL`,
-      [nextTitle, nextBody, nextMeta, nextArchived, now, rec.id, rec.version]
+      [nextTitle, nextBody, nextMeta, nextArchived, nextTaskStatus, now, rec.id, rec.version]
     );
 
     if (res.changes !== 1) {
@@ -408,6 +438,7 @@ export async function restoreVersion(
       body: String(old.body ?? ''),
       meta: old.meta == null ? null : String(old.meta),
       archived: old.archived === true,
+      ...(old.type === 'task' ? { taskStatus: old.taskStatus === 'done' ? 'done' as const : 'open' as const } : {}),
     },
     expectedVersion,
     `restore:v${targetVersion}`,

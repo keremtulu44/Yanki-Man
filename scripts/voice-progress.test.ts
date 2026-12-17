@@ -24,6 +24,13 @@ async function main() {
   fast.fire();
   assert.equal(fastAnnouncements, 0, 'fast answer cancels pending status');
 
+  const race = fakeTimer();
+  const cancelled = createVoiceProgress(1200, () => { fastAnnouncements++; }, race.timer);
+  cancelled.schedule('Bekle');
+  race.fire();
+  await cancelled.finish();
+  assert.equal(fastAnnouncements, 0, 'finish before microtask prevents stale speech');
+
   const slow = fakeTimer();
   const messages: string[] = [];
   let complete!: () => void;
@@ -31,7 +38,9 @@ async function main() {
     messages.push(message);
     return new Promise<void>((resolve) => { complete = resolve; });
   }, slow.timer);
-  slowProgress.schedule('Web kaynaklarını kontrol ediyorum.');
+  let route = 'Yanıtını hazırlıyorum.';
+  slowProgress.schedule(() => route);
+  route = 'Web kaynaklarını kontrol ediyorum.';
   slow.fire();
   await Promise.resolve();
   assert.deepEqual(messages, ['Web kaynaklarını kontrol ediyorum.']);

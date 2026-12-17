@@ -14,12 +14,14 @@ export function createVoiceProgress(
   let announcement: Promise<unknown> | null = null;
 
   return {
-    schedule(message: string) {
+    schedule(message: string | (() => string)) {
       if (done || handle != null || announcement) return;
       handle = timer.set(() => {
         handle = null;
         if (done) return;
-        announcement = Promise.resolve().then(() => announce(message));
+        announcement = Promise.resolve().then(() => {
+          if (!done) return announce(typeof message === 'function' ? message() : message);
+        });
         // The caller observes and logs/report errors through its own announce fn.
         void announcement.catch(() => {});
       }, Math.max(0, delayMs));

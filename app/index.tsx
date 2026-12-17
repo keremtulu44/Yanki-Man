@@ -691,14 +691,15 @@ export default function Home() {
     setMode('speaking');
     modeRef.current = 'speaking';
     try {
-      await speak(text, {
+      const played = await speak(text, {
         language: 'tr-TR',
         rate: current.rate,
         pitch: current.pitch,
         preferVoiceId: current.naturalVoice ? null : current.voiceId,
-      });
-    } catch {
-      await sendBeep('closed').catch(() => {});
+      }).catch(() => false);
+      if (!played && token === speechTokenRef.current) {
+        await sendBeep('closed').catch(() => {});
+      }
     } finally {
       if (token === speechTokenRef.current && modeRef.current === 'speaking') {
         setMode('idle');
@@ -1541,6 +1542,8 @@ export default function Home() {
               }
             });
           }
+          let progressMessage = 'Yanıtını hazırlıyorum.';
+          voiceProgress?.schedule(() => progressMessage);
           const res = await askYankiSmart({
             text,
             conciseVoice: fromVoice,
@@ -1556,8 +1559,8 @@ export default function Home() {
               lastRouteModelRef.current = r.model;
               lastRouteLabelRef.current = r.label;
               replaceMessage(assistantId, { routeLabel: r.label, model: r.model });
-              if (r.kind === 'web') voiceProgress?.schedule('Web kaynaklarını kontrol ediyorum.');
-              else if (r.kind === 'deep') voiceProgress?.schedule('Daha kapsamlı bir yanıt hazırlıyorum.');
+              if (r.kind === 'web') progressMessage = 'Web kaynaklarını kontrol ediyorum.';
+              else if (r.kind === 'deep') progressMessage = 'Daha kapsamlı bir yanıt hazırlıyorum.';
             },
             onContext: (labels) => {
               if (labels.length) replaceMessage(assistantId, { routeLabel: `${lastRouteLabelRef.current ? `${lastRouteLabelRef.current} · ` : ''}Yerel: ${labels.join(' · ')}` });
@@ -2051,6 +2054,7 @@ export default function Home() {
               modeRef.current = 'idle';
               // Final sonuç zaten tanıyıcıyı bitirir. `stop()` burada
               // gereksizdir ve bazı servislerde ikinci bir finali tetikleyebilir.
+              void sendBeep('closed').catch(() => {});
               void send(transcript, true).catch((e: any) => {
                 toast(e?.message || 'Sesli istek gönderilemedi', 'error');
               });
@@ -2069,6 +2073,7 @@ export default function Home() {
                 setVoiceOpen(false);
                 // Android bazı sürümlerde partial dolu olsa da final boş gelebilir;
                 // duyulan metni kaybetmek yerine yalnızca bu durumda kullan.
+                void sendBeep('closed').catch(() => {});
                 void send(partial, true).catch((e: any) => {
                   toast(e?.message || 'Sesli istek gönderilemedi', 'error');
                 });
@@ -2208,7 +2213,7 @@ export default function Home() {
         lastGreeting: prefs.voiceGreetingLast,
         lastVocative: prefs.voiceGreetingLastVocative,
       });
-      greetingText = greeting.text;
+      greetingText = greeting.text ? `${greeting.text} Bip sesinden sonra konuş.` : '';
       await updatePrefsRef.current?.({
         voiceGreetingCount: greeting.count,
         voiceGreetingLast: greeting.lastGreeting,
@@ -2306,19 +2311,19 @@ export default function Home() {
           cancelListening({ releaseAudioRoute: false }).catch(() => {});
         },
         onFollowUpExpired: () => {
+          let notice = 'Dinleme kapandı.';
           if (pendingReminderConfirmRef.current || pendingReminderSetupRef.current) {
+            notice = 'Yanıt gelmedi. Hatırlatıcı kurulmadı. Dinleme kapandı.';
             pendingReminderConfirmRef.current = null;
             pendingReminderSetupRef.current = null;
             pushMessage({ id: uid('r-'), role: 'assistant', content: 'Hatırlatıcı için yanıt gelmedi; hiçbir hatırlatıcı kurulmadı.', timestamp: Date.now(), routeLabel: 'Hatırlatıcı' });
           }
-          // A two-beep native cue confirms the microphone is closed even when
-          // TTS is disabled or unreliable. The recognizer has already been aborted.
+          // Wait for onEnded to reset the overlay; never interrupt a new turn.
+          const generation = voiceGreetingTriggerRef.current;
           setTimeout(() => {
-            void sendBeep('closed').catch(async () => {
-              const current = prefsRef.current;
-              if (!current?.tts) return;
-              await speak('Dinleme kapandı.', { language: 'tr-TR', rate: current.rate, pitch: current.pitch }).catch(() => false);
-            });
+            if (generation !== voiceGreetingTriggerRef.current || voiceSessionRef.current !== session ||
+                busyRef.current || modeRef.current !== 'idle') return;
+            void announceVoiceStatus(notice);
           }, 0);
         },
         onEnded: () => {
@@ -2335,7 +2340,7 @@ export default function Home() {
     );
     voiceSessionRef.current = session;
     return session;
-  }, [prefs?.voiceFollowUpMs, pushMessage]);
+  }, [prefs?.voiceFollowUpMs, pushMessage, announceVoiceStatus]);
 
   /**
    * `ensureVoiceSession` ref'i — `listenOnce` bu fonksiyondan ÖNCE tanımlı
